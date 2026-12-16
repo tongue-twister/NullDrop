@@ -1,0 +1,7 @@
+{
+  "key_hex": "5555555555555555555555555555555555555555555555555555555555555555",
+  "salt_hex": "1234567890abcdef1234567890abcdef12345678",
+  "nonce_prefix_hex": "fedcba98765432",
+  "original_len": 131073,
+  "expected_total_len": 132096
+}

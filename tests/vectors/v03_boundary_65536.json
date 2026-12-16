@@ -1,0 +1,7 @@
+{
+  "key_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "salt_hex": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "nonce_prefix_hex": "cccccccccccccc",
+  "original_len": 65536,
+  "expected_total_len": 66048
+}

@@ -1,0 +1,157 @@
+//! Known-answer test vector verification for `nulldrop-crypto`.
+//! Vector format: `tests/vectors/README.md`.
+
+use std::fs;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+
+use nulldrop_crypto::format::next_purb_bucket;
+use nulldrop_crypto::open_stream;
+
+#[cfg(feature = "test-vectors")]
+use nulldrop_crypto::format::{NONCE_PREFIX_LEN, SALT_LEN};
+#[cfg(feature = "test-vectors")]
+use nulldrop_crypto::seal_stream_deterministic;
+
+struct VectorMeta {
+    key: [u8; 32],
+    #[cfg(feature = "test-vectors")]
+    salt: [u8; SALT_LEN],
+    #[cfg(feature = "test-vectors")]
+    nonce_prefix: [u8; NONCE_PREFIX_LEN],
+    original_len: u64,
+    expected_total_len: u64,
+}
+
+fn vectors_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/vectors")
+}
+
+fn extract_json_string(json: &str, field: &str) -> String {
+    let needle = format!("\"{field}\"");
+    let start = json
+        .find(&needle)
+        .unwrap_or_else(|| panic!("missing field {field}"));
+    let after_colon = &json[start + needle.len()..];
+    let colon = after_colon.find(':').expect("missing colon");
+    let after_val = after_colon[colon + 1..].trim_start();
+    assert!(
+        after_val.starts_with('"'),
+        "expected string for field {field}"
+    );
+    let rest = &after_val[1..];
+    let end = rest.find('"').expect("unterminated string");
+    rest[..end].to_string()
+}
+
+fn extract_json_u64(json: &str, field: &str) -> u64 {
+    let needle = format!("\"{field}\"");
+    let start = json
+        .find(&needle)
+        .unwrap_or_else(|| panic!("missing field {field}"));
+    let after_colon = &json[start + needle.len()..];
+    let colon = after_colon.find(':').expect("missing colon");
+    let after_val = after_colon[colon + 1..].trim_start();
+    let num_str: String = after_val
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    num_str
+        .parse::<u64>()
+        .unwrap_or_else(|e| panic!("invalid u64 for {field}: {e}"))
+}
+
+fn decode_hex_array<const N: usize>(hex_str: &str) -> [u8; N] {
+    let bytes = hex::decode(hex_str).expect("valid hex");
+    bytes
+        .try_into()
+        .unwrap_or_else(|v: Vec<u8>| panic!("expected {N} bytes, got {}", v.len()))
+}
+
+fn parse_meta(json: &str) -> VectorMeta {
+    VectorMeta {
+        key: decode_hex_array::<32>(&extract_json_string(json, "key_hex")),
+        #[cfg(feature = "test-vectors")]
+        salt: decode_hex_array::<SALT_LEN>(&extract_json_string(json, "salt_hex")),
+        #[cfg(feature = "test-vectors")]
+        nonce_prefix: decode_hex_array::<NONCE_PREFIX_LEN>(&extract_json_string(
+            json,
+            "nonce_prefix_hex",
+        )),
+        original_len: extract_json_u64(json, "original_len"),
+        expected_total_len: extract_json_u64(json, "expected_total_len"),
+    }
+}
+
+fn list_vector_stems() -> Vec<String> {
+    let dir = vectors_dir();
+    let mut stems: Vec<String> = fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", dir.display()))
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            let name = path.file_name()?.to_str()?;
+            name.strip_suffix(".json").map(ToString::to_string)
+        })
+        .collect();
+    stems.sort();
+    assert!(!stems.is_empty(), "no vector .json files found");
+    stems
+}
+
+#[test]
+fn vectors_open_and_match_inputs() {
+    let dir = vectors_dir();
+    for stem in list_vector_stems() {
+        let json_str = fs::read_to_string(dir.join(format!("{stem}.json"))).expect("read json");
+        let meta = parse_meta(&json_str);
+        let input = fs::read(dir.join(format!("{stem}.input.bin"))).expect("read input");
+        let expected = fs::read(dir.join(format!("{stem}.expected.bin"))).expect("read expected");
+
+        assert_eq!(input.len() as u64, meta.original_len, "{stem}: input len");
+        assert_eq!(
+            expected.len() as u64,
+            meta.expected_total_len,
+            "{stem}: expected len"
+        );
+        assert_eq!(
+            next_purb_bucket(meta.expected_total_len),
+            meta.expected_total_len,
+            "{stem}: expected_total_len must be a PURB bucket"
+        );
+
+        let mut opened = Vec::new();
+        open_stream(&meta.key, Cursor::new(&expected), &mut opened)
+            .unwrap_or_else(|e| panic!("{stem}: open_stream failed: {e}"));
+        assert_eq!(opened, input, "{stem}: opened plaintext mismatch");
+    }
+}
+
+#[cfg(feature = "test-vectors")]
+#[test]
+fn vectors_seal_deterministic_matches_expected() {
+    let dir = vectors_dir();
+    for stem in list_vector_stems() {
+        let json_str = fs::read_to_string(dir.join(format!("{stem}.json"))).expect("read json");
+        let meta = parse_meta(&json_str);
+        let input = fs::read(dir.join(format!("{stem}.input.bin"))).expect("read input");
+        let expected = fs::read(dir.join(format!("{stem}.expected.bin"))).expect("read expected");
+
+        let mut sealed = Vec::new();
+        seal_stream_deterministic(
+            &meta.key,
+            meta.original_len,
+            meta.salt,
+            meta.nonce_prefix,
+            Cursor::new(&input),
+            &mut sealed,
+        )
+        .unwrap_or_else(|e| panic!("{stem}: seal_stream_deterministic failed: {e}"));
+
+        assert_eq!(
+            sealed.len() as u64,
+            meta.expected_total_len,
+            "{stem}: sealed len"
+        );
+        assert_eq!(sealed, expected, "{stem}: sealed bytes mismatch");
+    }
+}

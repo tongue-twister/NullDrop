@@ -1,0 +1,7 @@
+{
+  "key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "salt_hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3",
+  "nonce_prefix_hex": "01020304050607",
+  "original_len": 0,
+  "expected_total_len": 64
+}
