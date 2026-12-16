@@ -9,7 +9,7 @@ license.workspace = true
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
-aes-gcm   = { workspace = true }
+aes-gcm   = { workspace = true, features = ["zeroize"] }
 hkdf      = { workspace = true }
 sha2      = { workspace = true }
 getrandom = { workspace = true }

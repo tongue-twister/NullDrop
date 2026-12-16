@@ -260,6 +260,9 @@ fn compute_pad_len(original_len: u64) -> Result<u64, FormatError> {
         .checked_add(original_len)
         .ok_or(FormatError::LengthPrefixInvalid)?;
     let min_chunks = unpadded_len.div_ceil(chunk_size);
+    if min_chunks > u64::from(u32::MAX) {
+        return Err(FormatError::LengthPrefixInvalid);
+    }
     let unpadded_total = (HEADER_LEN as u64)
         .checked_add(unpadded_len)
         .and_then(|v| v.checked_add((TAG_LEN as u64).checked_mul(min_chunks)?))
@@ -375,4 +378,28 @@ fn read_up_to<R: Read>(reader: &mut R, buf: &mut [u8]) -> io::Result<usize> {
 
 fn csprng_io_error(err: getrandom::Error) -> FormatError {
     FormatError::Io(io::Error::other(err.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::*;
+
+    #[test]
+    fn compute_pad_len_rejects_oversized_original_len() {
+        let err = compute_pad_len(1u64 << 56).unwrap_err();
+        assert!(
+            matches!(err, FormatError::LengthPrefixInvalid),
+            "got {err:?}"
+        );
+
+        let key = [0x11u8; 32];
+        let mut out = Vec::new();
+        let seal_err = seal_stream(&key, 1u64 << 56, Cursor::new(&[]), &mut out).unwrap_err();
+        assert!(
+            matches!(seal_err, FormatError::LengthPrefixInvalid),
+            "got {seal_err:?}"
+        );
+    }
 }
