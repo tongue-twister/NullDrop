@@ -32,19 +32,15 @@ pub enum FormatError {
     #[error("header nonce_prefix is all zeros")]
     HeaderNoncePrefixZero,
 
-    #[error("chunk index out of order")]
-    ChunkOutOfOrder,
-    #[error("chunk received after final flag")]
-    ChunkAfterFinal,
-    #[error("stream ended without final flag")]
-    StreamTruncated,
+    /// Any chunk-level failure: AEAD tag mismatch, wrong key,
+    /// reordered, duplicated, truncated, extended, zero frames,
+    /// short frame followed by more bytes. Collapsed on purpose.
     #[error("chunk authentication failed")]
     ChunkAuth,
 
-    #[error("padding malformed")]
-    PaddingMalformed,
-    #[error("tail marker out of range")]
-    TailMarkerOutOfRange,
+    /// The uint64 length prefix exceeds the total decrypted plaintext.
+    #[error("length prefix invalid")]
+    LengthPrefixInvalid,
 
     #[error("io: {0}")]
     Io(#[from] std::io::Error),

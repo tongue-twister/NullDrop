@@ -22,5 +22,5 @@ hex = { workspace = true }
 
 [features]
 default = []
-# Enable for wasm32 targets only. Adds the `js` feature of getrandom.
 wasm = ["getrandom/js"]
+test-vectors = []

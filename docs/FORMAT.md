@@ -61,72 +61,64 @@ O(chunk size) and avoid the per-message plaintext limit of GCM.
 
     nonce(12) = nonce_prefix(7) || uint32_be(index)(4) || final_flag(1)
 
-- nonce_prefix comes from stream offset 32..39.
-- index starts at 0 and MUST equal previous_index + 1.
-- final_flag is 1 on the last chunk, 0 on all others.
+- nonce_prefix is stream bytes 32..39.
+- index starts at 0 and increments by 1 per chunk.
+- final_flag is 1 on the last chunk and 0 on all others.
 
-open_stream MUST reject, each with a distinct error code:
+Chunk count is determined by EOF. Frame boundaries are fixed: every
+non-final frame is exactly 65536 + 16 bytes; the final frame is the
+remaining bytes (at least 16 for the tag). A stream with zero frames,
+or a short frame followed by more bytes, is malformed.
 
-- index != previous_index + 1              -> ERR_CHUNK_OUT_OF_ORDER
-- any chunk after a chunk with final_flag=1 -> ERR_CHUNK_AFTER_FINAL
-- stream ends without seeing final_flag=1  -> ERR_STREAM_TRUNCATED
-- AEAD tag mismatch                         -> ERR_CHUNK_AUTH
+The receiver uses final_flag = 1 for the frame at index
+chunk_count - 1 and final_flag = 0 for every earlier frame, where
+chunk_count is the number of frames read up to EOF.
 
-These four checks together detect reordering, truncation, extension,
-and chunk duplication.
+Every chunk-level failure returns FormatError::ChunkAuth. This
+includes: AEAD tag mismatch, wrong key, reordered chunk, duplicated
+chunk, truncated stream, extended stream, zero frames, and a short
+frame followed by more bytes. The cases are intentionally not
+distinguished. A receiver that reports "truncated" vs "reordered" is
+an oracle; the spec forbids the distinction.
 
-## 6. Padding (sender-side rule)
+## 6. Plaintext framing and padding (sender-side rule)
 
-Padding is encrypted. It lives inside the last chunk's plaintext. It
-never creates an extra chunk beyond what the file needs.
+The plaintext that is chunked and sealed is:
 
-Last chunk plaintext:
+    uint64_be(original_len) || file_bytes || 0x00 * pad_len
 
-    last_plaintext = tail_bytes
-                  || 0x00 * pad_len
-                  || uint16_be(len(tail_bytes))
+original_len is the exact byte length of file_bytes. pad_len is chosen
+per §7. The plaintext is then chunked uniformly into 64 KiB chunks;
+the last chunk may be short, or may be exactly 64 KiB.
 
-where:
-- tail_bytes is the actual final bytes of the file, 1..=65535 bytes.
-  If the file length is an exact multiple of 64 KiB, the last chunk is
-  a full chunk and tail_bytes may be 0 bytes (see empty-file rule).
-- pad_len is chosen so the total ciphertext length lands on the next
-  PURB bucket (see §7). pad_len is in
-  0..=(65535 - len(tail_bytes) - 2).
-- The final 2 bytes of the last chunk plaintext are always
-  uint16_be(len(tail_bytes)). open_stream reads these 2 bytes, strips
-  them, strips the pad_len zero bytes, and returns the original length.
+No tail marker. No special last-chunk handling. Empty file:
+original_len = 0, plaintext = uint64_be(0) followed by padding.
 
-Padding bytes are 0x00 but this is not a security property: they are
-inside the AEAD and indistinguishable from random after encryption.
-The uint16_be tail marker is the only structural signal, also inside
-the AEAD.
-
-Empty-file rule: a 0-byte file produces one chunk whose plaintext is
-exactly uint16_be(0), padded per §7. open_stream returns an empty file.
+Receiver: decrypts frames until EOF, concatenates plaintext, reads the
+first 8 bytes as original_len, outputs the next original_len bytes,
+discards the rest. It MUST decrypt every frame (no early stop). If
+original_len exceeds the total decrypted plaintext length, open_stream
+MUST reject with FormatError::LengthPrefixInvalid.
 
 ## 7. PURB length buckets (sender-side rule)
 
-Buckets are the PURB length set:
+Buckets: { m * 2^e | e in 0..48, m in 1..=255 }, deduplicated, sorted.
 
-    buckets = { m * 2^e | e in 0..48, m in 1..=255 }   # dedup, sorted
+Sender algorithm:
 
-Bucket selection:
+    unpadded_len   = 8 + original_len
+    unpadded_total = 40 + unpadded_len + 16 * ceil(unpadded_len / 65536)
+    bucket         = next_purb_bucket(unpadded_total)
+    find n >= ceil(unpadded_len / 65536) such that
+        padded_len = bucket - 40 - 16 * n
+        padded_len >= unpadded_len
+        ceil(padded_len / 65536) == n
+    pad_len = padded_len - unpadded_len
 
-    target_bucket = smallest bucket >= (40
-                                        + ciphertext_body_len
-                                        + 16 * chunk_count
-                                        + 2)
+Then total ciphertext length is exactly `bucket`. If no such n exists,
+fall back to pad_len = 0 and total = unpadded_total.
 
-where ciphertext_body_len is the total plaintext length, chunk_count is
-ceil((ciphertext_body_len + 2) / 65536), and +2 accounts for the tail
-marker. The sender pads the last chunk so total ciphertext length equals
-target_bucket.
-
-The receiver does not need to know the bucket rule. It reads the last 2
-bytes of the last chunk and truncates. Bucket rule is therefore
-sender-side and reviewer-side only, which means it can be refined in a
-future version without breaking wire compatibility.
+Receiver does not need the bucket rule; it reads the length prefix.
 
 ## 8. URL fragment
 
