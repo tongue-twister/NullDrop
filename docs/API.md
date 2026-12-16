@@ -1,28 +1,345 @@
 # NullDrop — Relay API v1 (normative)
 
-All responses are JSON: `{ "data": ..., "error": ..., "meta": ... }`.
+Version: 1
+Status: normative. Changes require a human-approved edit to this file
+and a security review pass.
 
-| Method | Path | Purpose |
+The relay serves plain HTTP behind an upstream TLS terminator. CORS is
+deferred to Phase 03 (out of scope for the Phase 02 relay MVP).
+
+---
+
+## 1. Conventions
+
+### 1.1 Envelope
+All JSON responses (success and error) use the envelope:
+
+```json
+{
+  "data": { ... },
+  "error": null,
+  "meta": {}
+}
+```
+
+On error:
+
+```json
+{
+  "data": null,
+  "error": { "code": "<ERROR_CODE>", "message": "<human-readable detail>" },
+  "meta": {}
+}
+```
+
+- All URLs returned in `data` are relative paths (e.g. `/v1/drops/<id>`).
+- All timestamps in JSON are RFC 3339 UTC strings (e.g. `2026-12-16T12:00:00Z`).
+  Internal storage and comparisons use Unix epoch seconds.
+- `PUT /v1/drops/:id/chunks/:index` accepts a raw `application/octet-stream`
+  body and returns the JSON envelope.
+- `GET /v1/drops/:id/chunks/:index` returns `200 OK` with raw
+  `application/octet-stream` body on success, and the JSON envelope on any
+  error.
+
+### 1.2 Drop IDs, storage keys, and logging
+- `drop_id` is 16 random bytes (128 bits) from the OS CSPRNG, encoded as
+  unpadded base64url (22 ASCII characters).
+- Every request with `:id` MUST decode `:id` and validate that it is
+  exactly 16 bytes; otherwise return `400 BAD_REQUEST`.
+- Storage primary key and filename:
+  `db_key = hex(SHA-256("nulldrop/v1/drop-id" || drop_id_bytes))` (64
+  lowercase hex characters). Comparisons use `subtle::ConstantTimeEq`.
+- Log identifier:
+  `log_hash = hex(SHA-256("nulldrop/v1/log-id" || drop_id_bytes))[0..16]`
+  (first 16 lowercase hex characters).
+- The raw `drop_id` MUST NEVER be persisted to SQLite, used as a filename,
+  or written to any log target.
+- Logging rules: log ONLY event type, `log_hash`, byte count, and
+  timestamp. Never log chunk bytes, keys, or raw drop IDs.
+
+### 1.3 Error codes and HTTP status mapping
+
+| HTTP | Code | Meaning |
 |---|---|---|
-| `POST` | `/v1/drops` | Create a drop. Body includes PoW solution. Returns `{drop_id, upload_url}`. |
-| `PUT` | `/v1/drops/:id/chunks/:index` | Append a chunk. Index must be contiguous. Rejects out-of-order. |
-| `POST` | `/v1/drops/:id/claim` | Transition `created → claimed`. Returns `{download_url, expires_at}`. |
-| `GET` | `/v1/drops/:id/chunks/:index` | Read a chunk while claimed. |
-| `DELETE` | `/v1/drops/:id` | Sender-side cancel. |
+| `400` | `BAD_REQUEST` | Malformed request, invalid `drop_id`, or invalid JSON/query |
+| `400` | `POW_INVALID` | PoW solution malformed or does not meet challenge difficulty |
+| `400` | `POW_EXPIRED` | PoW challenge unknown, expired, or already used |
+| `404` | `DROP_NOT_FOUND` | Drop does not exist (including after row deletion; no tombstones) |
+| `404` | `CHUNK_NOT_FOUND` | Chunk index `>= chunk_count` |
+| `409` | `DROP_NOT_READY` | `POST /claim` attempted while drop is not in `ready` state (e.g. `uploading`) |
+| `409` | `DROP_FINALIZED` | `PUT` chunk attempted after drop is `ready` or `claimed` |
+| `409` | `CHUNK_OUT_OF_ORDER` | `PUT` chunk `index != current chunk_count` |
+| `410` | `DROP_GONE` | Drop already `claimed` (concurrent claim loser or subsequent claim while row exists) |
+| `413` | `CHUNK_TOO_LARGE` | Chunk body is `0` bytes or `> 65592` bytes |
+| `413` | `DROP_TOO_LARGE` | Cumulative stored ciphertext bytes would exceed `NULLDROP_MAX_DROP_BYTES` |
+| `429` | `RATE_LIMITED` | Rate limit exceeded; response includes `Retry-After` header (ceil seconds) |
+| `500` | `INTERNAL_ERROR` | Unexpected server/storage error |
 
-## 1. State machine
-`created → claimed → grace (≤ 5 min) → deleted`. Deletion removes ciphertext bytes from disk within the same request, not on a later GC pass.
+---
 
-## 2. Abuse controls
-- `drop_id` = 128-bit OS CSPRNG, URL-safe. Constant-time comparison on lookup.
-- Rate limit: per-source token bucket, 10/min, 100/h. Documented as weak behind Tor.
-- Proof-of-work gate on `POST /v1/drops`: difficulty 16 leading zero bits, challenge bound to a short-lived server nonce. **This is the primary abuse lever** when IP-based limits are meaningless behind Tor.
-- Adaptive difficulty under load: if drop-creation rate exceeds threshold, difficulty rises for new challenges.
+## 2. State machine and storage
 
-See `docs/ABUSE.md` for details.
+### 2.1 States
+`uploading -> ready -> claimed -> deleted`
 
-## 3. Logging rules
-Log only: event type, hash of drop ID (not the ID), byte count, timestamp. Never log chunk bytes, keys, or raw drop IDs.
+- **`uploading`**: Created by `POST /v1/drops`. Accepts contiguous `PUT`
+  chunks starting at index `0`. Subject to unclaimed TTL
+  (`NULLDROP_UNCLAIMED_TTL_SECS`, default `86400`).
+- **`ready`**: Entered when a `PUT` chunk carries `?final=true` (requires
+  `chunk_count >= 1` including that chunk). Further `PUT` requests return
+  `409 DROP_FINALIZED`. Subject to unclaimed TTL.
+- **`claimed`**: Entered atomically from `ready` via `POST /v1/drops/:id/claim`:
+  ```sql
+  UPDATE drops
+     SET state = 'claimed', claimed_at = ?, expires_at = ?
+   WHERE db_key = ? AND state = 'ready'
+  ```
+  where `expires_at = claimed_at + min(NULLDROP_GRACE_SECS, 300)`.
+  - The single winning caller receives `200 OK`.
+  - Any concurrent loser or subsequent `POST /claim` while the row exists
+    in `claimed` receives `410 DROP_GONE`.
+  - While `state == 'claimed'` and `now < expires_at`, `GET` chunk
+    requests are repeatable (supports download resume). Reading the last
+    chunk does NOT delete the drop.
+- **`deleted`**: No tombstone row is retained. Once deleted, subsequent
+  requests for that `drop_id` return `404 DROP_NOT_FOUND`.
 
-## 4. curl transcript
-_To be added in Phase 02 (Done-means item: "curl transcript in docs/API.md reproduces every endpoint")._
+### 2.2 Deletion semantics
+- `DELETE /v1/drops/:id` is allowed in `uploading`, `ready`, and `claimed`.
+  It deletes the `drops` row, its `chunks` rows, and unlinks
+  `<data_dir>/drops/<db_key_hex>` synchronously within the same request.
+- Any request touching an expired drop (`claimed` with `now >= expires_at`,
+  or `uploading`/`ready` older than `NULLDROP_UNCLAIMED_TTL_SECS`) deletes
+  the rows and unlinks the file synchronously within that request before
+  returning `404 DROP_NOT_FOUND`.
+- A background sweeper also runs `sweep_expired(now)` every
+  `NULLDROP_SWEEP_INTERVAL_SECS` (default `10`).
+
+### 2.3 Storage layout
+- SQLite database on `<data_dir>` with `PRAGMA temp_store = MEMORY;` and
+  WAL mode enabled.
+- Chunk bytes are stored in one opaque file per drop:
+  `<data_dir>/drops/<db_key_hex>`.
+- The `chunks` table records `(db_key, idx, offset, len)` metadata.
+- Client convention: chunk `0` bytes = `40-byte preamble || frame_0`,
+  chunks `1..` = `frame_i`. The relay treats all chunk bytes as opaque and
+  never parses or inspects them.
+- Allowed chunk size per `PUT`: `1..=65592` bytes (`40 + 65536 + 16`).
+  `0` bytes or `> 65592` bytes returns `413 CHUNK_TOO_LARGE`.
+
+---
+
+## 3. Endpoints
+
+| Method | Path | Rate-limit bucket | Purpose |
+|---|---|---|---|
+| `POST` | `/v1/pow/challenge` | Challenge | Issue single-use PoW challenge |
+| `POST` | `/v1/drops` | Control | Verify/burn PoW and create drop (`uploading`) |
+| `PUT` | `/v1/drops/:id/chunks/:index` | None | Append contiguous chunk (`?final=true` -> `ready`) |
+| `POST` | `/v1/drops/:id/claim` | Control | Atomically transition `ready -> claimed` |
+| `GET` | `/v1/drops/:id/chunks/:index` | None | Download chunk while `claimed` and unexpired |
+| `DELETE` | `/v1/drops/:id` | Control | Immediately delete drop and file |
+
+### 3.1 `POST /v1/pow/challenge`
+Issues a short-lived, single-use proof-of-work challenge stored in SQLite
+`pow_challenges`.
+
+- Response `200 OK`:
+  ```json
+  {
+    "data": {
+      "nonce": "<64-char lowercase hex (32 random bytes)>",
+      "difficulty": 16,
+      "expires_at": "2026-12-16T12:02:00Z"
+    },
+    "error": null,
+    "meta": {}
+  }
+  ```
+- Challenge TTL: `120` seconds (configurable).
+- Hash rule: `SHA-256(raw_nonce_bytes(32) || uint64_be(counter))` must have
+  at least `difficulty` leading zero bits (MSB-first).
+- Adaptive difficulty (see `docs/ABUSE.md`): computed from the sliding 60s
+  window of created drops:
+  `difficulty = min(NULLDROP_POW_MAX_DIFFICULTY, NULLDROP_POW_DIFFICULTY + floor(window_count / NULLDROP_POW_ADAPTIVE_THRESHOLD))`.
+
+### 3.2 `POST /v1/drops`
+Creates a new drop in state `uploading`.
+
+- Request body:
+  ```json
+  {
+    "pow": {
+      "nonce": "<64-char hex>",
+      "counter": 12345
+    }
+  }
+  ```
+- Verification uses the challenge's stored `difficulty` (not the current
+  adaptive difficulty). The challenge is burned atomically in the same
+  SQLite transaction that inserts the drop.
+- Errors: `400 POW_INVALID` (malformed or insufficient leading zero bits),
+  `400 POW_EXPIRED` (unknown, expired, or already used), `429 RATE_LIMITED`.
+- Response `200 OK`:
+  ```json
+  {
+    "data": {
+      "drop_id": "<22-char base64url>",
+      "upload_url": "/v1/drops/<drop_id>"
+    },
+    "error": null,
+    "meta": {}
+  }
+  ```
+
+### 3.3 `PUT /v1/drops/:id/chunks/:index`
+Appends an opaque chunk to a drop in state `uploading`.
+
+- Query parameter: optional `?final=true` transitions `uploading -> ready`
+  after storing the chunk (requires `chunk_count >= 1`).
+- Request body: raw `application/octet-stream`, `1..=65592` bytes.
+- Contiguity: `:index` MUST equal the drop's current `chunk_count` (0-based);
+  otherwise `409 CHUNK_OUT_OF_ORDER`.
+- Size limits:
+  - Body `0` bytes or `> 65592` bytes -> `413 CHUNK_TOO_LARGE`.
+  - Cumulative stored bytes `> NULLDROP_MAX_DROP_BYTES` -> `413 DROP_TOO_LARGE`.
+- State checks:
+  - Missing or expired drop -> `404 DROP_NOT_FOUND`.
+  - Drop in `ready` or `claimed` -> `409 DROP_FINALIZED`.
+- Response `200 OK`:
+  ```json
+  {
+    "data": {
+      "index": 0,
+      "bytes": 65592,
+      "finalized": false
+    },
+    "error": null,
+    "meta": {}
+  }
+  ```
+
+### 3.4 `POST /v1/drops/:id/claim`
+Atomically transitions `ready -> claimed`.
+
+- State checks:
+  - Missing or expired drop -> `404 DROP_NOT_FOUND`.
+  - Drop in `uploading` -> `409 DROP_NOT_READY`.
+  - Drop already in `claimed` (or concurrent race loser) -> `410 DROP_GONE`.
+- Response `200 OK`:
+  ```json
+  {
+    "data": {
+      "download_url": "/v1/drops/<drop_id>/chunks",
+      "expires_at": "2026-12-16T12:05:00Z",
+      "chunk_count": 2,
+      "total_ciphertext_bytes": 66048
+    },
+    "error": null,
+    "meta": {}
+  }
+  ```
+
+### 3.5 `GET /v1/drops/:id/chunks/:index`
+Downloads one opaque chunk while the drop is `claimed` and unexpired.
+
+- State checks:
+  - Missing or expired drop -> `404 DROP_NOT_FOUND`.
+  - Drop not in `claimed` -> `409 DROP_NOT_READY`.
+  - `:index >= chunk_count` -> `404 CHUNK_NOT_FOUND`.
+- Response `200 OK`: `Content-Type: application/octet-stream` with raw
+  chunk bytes. Repeatable until `expires_at`.
+
+### 3.6 `DELETE /v1/drops/:id`
+Deletes a drop in `uploading`, `ready`, or `claimed` immediately.
+
+- Missing or expired drop -> `404 DROP_NOT_FOUND`.
+- Deletes DB rows and unlinks `<data_dir>/drops/<db_key_hex>` in-request.
+- Response `200 OK`:
+  ```json
+  {
+    "data": {
+      "deleted": true
+    },
+    "error": null,
+    "meta": {}
+  }
+  ```
+
+---
+
+## 4. Configuration and CLI
+
+### 4.1 Environment variables
+| Variable | Default | Notes |
+|---|---|---|
+| `NULLDROP_BIND` | `127.0.0.1:8080` | Bind address |
+| `NULLDROP_DATA_DIR` | `./data` | SQLite DB and `drops/` directory |
+| `NULLDROP_GRACE_SECS` | `300` | Startup error if `> 300` |
+| `NULLDROP_UNCLAIMED_TTL_SECS` | `86400` | TTL for `uploading`/`ready` drops |
+| `NULLDROP_MAX_DROP_BYTES` | `104857600` | Max cumulative stored ciphertext bytes (100 MiB) |
+| `NULLDROP_POW_DIFFICULTY` | `16` | Base PoW leading zero bits |
+| `NULLDROP_POW_ADAPTIVE_THRESHOLD` | `30` | Created drops per 60s window per +1 bit |
+| `NULLDROP_POW_MAX_DIFFICULTY` | `24` | Upper cap on adaptive difficulty |
+| `NULLDROP_SWEEP_INTERVAL_SECS` | `10` | Background expiry sweep interval |
+| `NULLDROP_TRUST_PROXY` | `false` | Opt-in only behind a proxy that overwrites `X-Forwarded-For` |
+
+### 4.2 Relay CLI subcommands
+- `relay serve` (default when no subcommand is given)
+- `relay admin stats` — prints aggregate counts (never raw drop IDs or content)
+- `relay admin gc` — runs an immediate `sweep_expired(now)` pass
+
+---
+
+## 5. curl transcript
+
+Reproducible end-to-end sequence against `http://127.0.0.1:8080`:
+
+```sh
+# 1. Request a PoW challenge
+CHALLENGE=$(curl -sS -X POST http://127.0.0.1:8080/v1/pow/challenge)
+echo "$CHALLENGE"
+
+# 2. Solve PoW (SHA-256(nonce_bytes || uint64_be(counter)), MSB-first leading zero bits)
+POW_BODY=$(python3 -c '
+import hashlib, json, struct, sys
+d = json.loads(sys.argv[1])["data"]
+nonce = bytes.fromhex(d["nonce"])
+diff = d["difficulty"]
+c = 0
+while True:
+    h = int.from_bytes(hashlib.sha256(nonce + struct.pack(">Q", c)).digest(), "big")
+    if h >> (256 - diff) == 0:
+        print(json.dumps({"pow": {"nonce": d["nonce"], "counter": c}}))
+        break
+    c += 1
+' "$CHALLENGE")
+
+# 3. Create drop (state = uploading)
+CREATE=$(curl -sS -X POST http://127.0.0.1:8080/v1/drops \
+  -H 'Content-Type: application/json' -d "$POW_BODY")
+echo "$CREATE"
+DROP_ID=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["data"]["drop_id"])' "$CREATE")
+
+# 4. Upload chunk 0 and finalize (state = ready)
+printf 'opaque-ciphertext-chunk-0' | curl -sS -X PUT \
+  "http://127.0.0.1:8080/v1/drops/${DROP_ID}/chunks/0?final=true" \
+  -H 'Content-Type: application/octet-stream' --data-binary @-
+
+# 5. Claim drop (state = claimed)
+curl -sS -X POST "http://127.0.0.1:8080/v1/drops/${DROP_ID}/claim"
+
+# 6. Second claim while claimed -> 410 DROP_GONE
+curl -sS -i -X POST "http://127.0.0.1:8080/v1/drops/${DROP_ID}/claim"
+
+# 7. Download chunk 0 (raw application/octet-stream)
+curl -sS "http://127.0.0.1:8080/v1/drops/${DROP_ID}/chunks/0"
+
+# 8. Delete drop immediately
+curl -sS -X DELETE "http://127.0.0.1:8080/v1/drops/${DROP_ID}"
+
+# 9. Subsequent access -> 404 DROP_NOT_FOUND
+curl -sS -i -X POST "http://127.0.0.1:8080/v1/drops/${DROP_ID}/claim"
+```
+
+_Verified outputs from running this transcript against the Phase 02 relay must be pasted here as part of Phase 02 Done-means._

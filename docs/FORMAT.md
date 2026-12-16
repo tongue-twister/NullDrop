@@ -128,7 +128,9 @@ The fragment is never sent in HTTP requests. It is the only place the
 key is stored. Clients MUST strip the fragment before building any HTTP
 request. A unit test MUST assert this for every client.
 
-## 9. Dependencies (normative allowlist)
+## 9. Dependency allowlists (normative)
+
+### 9.1 Crypto crate
 
 The crypto crate may depend on exactly these crates (workspace-pinned):
 
@@ -142,5 +144,29 @@ The crypto crate may depend on exactly these crates (workspace-pinned):
 
 Dev-dependencies: hex 0.4.x.
 
-Any addition requires a human-approved change to this section, a
-Cargo.lock diff review, and a `cargo audit --deny warnings` pass.
+### 9.2 Relay crate
+
+The relay crate may depend on exactly these crates (workspace-pinned):
+
+    axum               0.7.x
+    tokio              1.x    (features: rt-multi-thread, macros, net, signal, time)
+    rusqlite           0.32.x (features: bundled)
+    serde              1.x    (features: derive)
+    serde_json         1.x
+    clap               4.x    (features: derive)
+    tracing            0.1.x
+    tracing-subscriber 0.3.x  (features: env-filter)
+    base64             0.22.x
+    time               0.3.x  (features: formatting, parsing, macros)
+    sha2               (workspace)
+    getrandom          (workspace)
+    subtle             (workspace)
+    hex                (workspace)
+    thiserror          (workspace)
+    zeroize            (workspace)
+
+Dev-dependencies: tower 0.5.x (features: util), tempfile 3.x.
+
+Any addition to §9.1 or §9.2 requires a human-approved change to this
+section, a Cargo.lock diff review, and a `cargo audit --deny warnings`
+pass.

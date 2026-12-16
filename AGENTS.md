@@ -49,7 +49,7 @@ A file is claimed once, with a short grace period, then deleted.
 
 ## Boundaries (never touch without human approval)
 - docs/THREAT_MODEL.md
-- docs/FORMAT.md §9 (Dependencies) — additions require human approval.
+- docs/FORMAT.md §9 (§9.1–§9.2 Dependencies) — additions require human approval.
 - crates/crypto/src/format.rs
 - Cargo.lock — any change triggers a review pass.
 - any */generated/* directory

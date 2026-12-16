@@ -1,32 +1,49 @@
-# NullDrop — Abuse Controls
+# NullDrop — Abuse Controls (normative)
 
 NullDrop has no accounts and no sender authentication. Abuse controls
 therefore rely on cost-imposition, not identity. This document describes
 the controls on the relay and, honestly, where they are weak.
 
 ## 1. Unguessable drop IDs
-- `drop_id` is 128 bits from the OS CSPRNG, encoded URL-safe (base64url, no padding).
-- Lookups use constant-time comparison so response timing does not leak
-  partial matches.
-- Enumeration is infeasible: 2^128 IDs.
+- `drop_id` is 128 bits (16 bytes) from the OS CSPRNG, encoded as unpadded
+  base64url (22 characters).
+- The relay never stores or logs raw `drop_id` values:
+  - Storage key / filename: `db_key = hex(SHA-256("nulldrop/v1/drop-id" || drop_id_bytes))`.
+  - Log identifier: `log_hash = hex(SHA-256("nulldrop/v1/log-id" || drop_id_bytes))[0..16]`.
+- Lookups validate that `drop_id` decodes to exactly 16 bytes and use
+  constant-time comparison (`subtle::ConstantTimeEq`).
+- Enumeration is infeasible: $2^{128}$ IDs.
 
-## 2. Per-source token bucket
-- Two buckets per source: **10 requests / minute** and **100 requests / hour**.
-  A request must have a token available in both.
-- "Source" = peer address as seen by the relay. Stored in memory only,
-  keyed by a hash, never written to disk or logs.
-- Applies at minimum to `POST /v1/drops`. _(Proposed, pending human
-  decision: also apply to `POST /v1/drops/:id/claim`.)_
-  Chunk endpoints are bounded by the drop's own state (a chunk can only be
-  written to an existing, `created` drop, contiguously) so they cannot be used
-  to bypass the creation gate.
+## 2. Per-source token buckets
+Two independent bucket pairs are tracked per peer IP in memory:
+
+- **Control bucket:** burst `10` / `10 per 60s` and burst `100` /
+  `100 per 3600s`, shared across:
+  - `POST /v1/drops`
+  - `POST /v1/drops/:id/claim`
+  - `DELETE /v1/drops/:id`
+- **Challenge bucket:** burst `20` / `20 per 60s` and burst `200` /
+  `200 per 3600s`, applied to:
+  - `POST /v1/pow/challenge`
+- **Excluded:** `PUT /v1/drops/:id/chunks/:index` and
+  `GET /v1/drops/:id/chunks/:index` are excluded from IP rate limits; they
+  are bounded by drop state, contiguity, and `NULLDROP_MAX_DROP_BYTES`.
+
+Implementation rules:
+- Bucket key: `SHA-256(ephemeral_process_key || peer_ip_bytes)` in memory
+  only, with idle eviction. Peer IPs are never written to disk or logs.
+- Peer IP defaults to the TCP socket peer address. `NULLDROP_TRUST_PROXY=true`
+  is opt-in only and MUST only be enabled behind a trusted reverse proxy
+  that overwrites `X-Forwarded-For`.
+- Exceeding a bucket returns `429 Too Many Requests` with error code
+  `RATE_LIMITED` and a `Retry-After` header (ceiling seconds).
 
 ### Tor caveat
 Behind Tor (or any shared NAT / VPN / CGNAT), the peer address is a Tor exit
 node or a shared address. This means:
-- Many honest users share one bucket → **false positives** (legitimate users
+- Many honest users share one bucket -> **false positives** (legitimate users
   throttled).
-- An attacker can rotate circuits to obtain new exits → **false negatives**
+- An attacker can rotate circuits to obtain new exits -> **false negatives**
   (limits trivially bypassed).
 - For an onion-service deployment, every request appears to come from
   localhost; IP-based limiting is **meaningless**.
@@ -35,35 +52,51 @@ The token bucket is therefore a weak, best-effort control. It is
 documented as such and must not be relied upon. The primary lever is PoW.
 
 ## 3. Proof-of-work gate (primary control)
-`POST /v1/drops` requires a proof-of-work solution.
+`POST /v1/drops` requires a single-use proof-of-work solution.
 
-1. Client requests a challenge. The relay returns a short-lived server nonce
-   (random, single-use, expires in a short window) and the current difficulty.
-2. Client searches for a counter such that
-   `SHA-256(server_nonce || counter)` has at least `difficulty` leading zero bits.
-3. Client submits the solution with `POST /v1/drops`. The relay verifies it,
-   checks that the server nonce is unexpired and unused, then burns the nonce.
+1. Client calls `POST /v1/pow/challenge`. The relay generates a 32-byte
+   random server nonce (returned as 64 lowercase hex characters), records
+   `(nonce, difficulty, expires_at)` in SQLite `pow_challenges` with a
+   `120s` TTL (configurable), and returns `{ nonce, difficulty, expires_at }`.
+2. Client finds a `u64` counter such that
+   `SHA-256(raw_nonce_bytes(32) || uint64_be(counter))` has at least
+   `difficulty` leading zero bits (MSB-first).
+3. Client submits `{ "pow": { "nonce": "<hex>", "counter": <u64> } }` to
+   `POST /v1/drops`.
+4. The relay verifies the solution against the challenge's **stored**
+   `difficulty` (not the current adaptive difficulty) and burns the
+   challenge atomically in the same SQLite transaction that inserts the
+   drop. Expired challenges are swept.
 
-- Default difficulty: **16 leading zero bits** (~65 536 hashes on average;
-  well under a second on a laptop, measurable cost at scale).
-- Binding to a server nonce prevents precomputation and replay.
+- Malformed or invalid solution -> `400 POW_INVALID`.
+- Unknown, expired, or already-used challenge -> `400 POW_EXPIRED`.
+- Binding to a single-use server nonce prevents precomputation and replay.
 - PoW works identically over Tor because it costs compute, not identity.
 
-> The exact challenge endpoint and encoding are defined in Phase 02 and
-> recorded in `docs/API.md`.
-
 ### Adaptive difficulty
-If the global drop-creation rate exceeds a configured threshold, difficulty
-for **newly issued** challenges increases (e.g. +1 bit per step, up to a cap)
-and decays back toward the baseline when load subsides. Already-issued
-challenges keep their difficulty.
+The relay tracks a sliding 60-second window of created drops (`window_count`):
 
-## 4. Storage limits
-_(Proposed, pending human decision — not yet in API.md.)_
-- A drop has a maximum total size and a TTL even if never claimed; expired
-  drops are deleted.
-- Claimed drops are deleted at the end of the grace period (≤ 5 min), with
-  ciphertext removed from disk in the same operation.
+```text
+difficulty = min(
+    NULLDROP_POW_MAX_DIFFICULTY,
+    NULLDROP_POW_DIFFICULTY + floor(window_count / NULLDROP_POW_ADAPTIVE_THRESHOLD)
+)
+```
+
+Defaults: `NULLDROP_POW_DIFFICULTY = 16`,
+`NULLDROP_POW_ADAPTIVE_THRESHOLD = 30`, `NULLDROP_POW_MAX_DIFFICULTY = 24`.
+Already-issued challenges retain the difficulty stored when they were issued.
+
+## 4. Storage limits and TTLs
+- Per-chunk limit: `1..=65592` bytes (`413 CHUNK_TOO_LARGE` if `0` or `> 65592`).
+- Per-drop cumulative stored ciphertext limit: `NULLDROP_MAX_DROP_BYTES`
+  (default `104857600`, 100 MiB; `413 DROP_TOO_LARGE`).
+- Unclaimed TTL (`uploading` / `ready`): `NULLDROP_UNCLAIMED_TTL_SECS`
+  (default `86400`, 24 hours).
+- Claimed grace period: `min(NULLDROP_GRACE_SECS, 300)` (default `300`, 5
+  minutes; relay refuses to start if `NULLDROP_GRACE_SECS > 300`).
+- Expired drops are deleted synchronously on request and periodically by
+  `sweep_expired(now)` every `NULLDROP_SWEEP_INTERVAL_SECS` (default `10`).
 
 ## 5. What these controls do not do
 - They do not identify abusers. There is no identity to identify.
