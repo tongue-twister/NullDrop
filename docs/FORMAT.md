@@ -254,10 +254,13 @@ Runtime:
     thiserror        (workspace)
     time             (workspace)
 
-Dev-dependencies:
+Dev-dependencies (tests only; NOT in `[dependencies]`, so the `nulldrop`
+binary remains synchronous with no async runtime):
 
     tempfile         = "3"
     nulldrop-relay   (path; in-process relay with real SQLite temp DB for CLI integration tests)
+    tokio            = { workspace = true }  (must use the version already pinned in workspace Cargo.toml / Cargo.lock; must NOT add any new crate to Cargo.lock)
+    axum             = { workspace = true }  (same constraint; used only to construct and serve nulldrop_relay::build_router(AppState) in tests)
 
 Notes:
 - `ureq` MUST use `rustls` + `webpki-roots` only; no `native-tls`, no
@@ -266,8 +269,11 @@ Notes:
   features; no other HTTP client crate is permitted.
 - `qrcodegen` is pure Rust, zero dependencies, MIT (same Nayuki encoder
   project as `web/vendor/qrcodegen`).
-- No async runtime in the CLI. No HTTP client other than `ureq`. No
-  `tracing` crate in the CLI. No `--verbose` flag.
+- No async runtime in the CLI. This rule applies to the `nulldrop`
+  binary's `[dependencies]`. Test code under `[dev-dependencies]` may
+  use `tokio` + `axum` to run the in-process `nulldrop-relay`; no other
+  async crates, and no async runtime in `[dependencies]`. No HTTP client
+  other than `ureq`. No `tracing` crate in the CLI. No `--verbose` flag.
 - The fault-injecting test TCP proxy uses `std::net` only (no extra
   crate).
 - Any `Cargo.lock` diff is a review trigger as usual. No other crates
