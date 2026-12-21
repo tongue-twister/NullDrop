@@ -104,6 +104,19 @@ describe("URL fragment parsing and stripping", () => {
       "http://127.0.0.1:8080/v1/drops/AAAAAAAAAAAAAAAAAAAAAA/chunks/0?final=true"
     );
   });
+
+  it("shouldStripReceiveFragment identifies receive URLs carrying a hash", () => {
+    assert.equal(
+      urlMod.shouldStripReceiveFragment("/d/AAAAAAAAAAAAAAAAAAAAAA", "#secret"),
+      true
+    );
+    assert.equal(
+      urlMod.shouldStripReceiveFragment("/d/AAAAAAAAAAAAAAAAAAAAAA", ""),
+      false
+    );
+    assert.equal(urlMod.shouldStripReceiveFragment("/", "#secret"), false);
+    assert.equal(urlMod.shouldStripReceiveFragment("/", ""), false);
+  });
 });
 
 describe("Pure-TS SHA-256 and PoW difficulty-16 vector", () => {

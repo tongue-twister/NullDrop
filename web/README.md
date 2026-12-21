@@ -10,6 +10,12 @@ zero analytics/telemetry, zero CDN assets.
 - Node.js: `node:22.14.0-bookworm-slim` (Node 22 LTS)
 - Playwright container (for headless Chromium e2e): `mcr.microsoft.com/playwright:v1.50.0-noble`
 
+## Known devDependency advisories
+- `GHSA-7mvr-c777-76hp` on `playwright <1.55.1` / `@playwright/test 1.50.0` (high, dev-only).
+- **Impact:** Dev-only; Playwright is never bundled into `web/dist`, and `npm audit --omit=dev` reports 0 vulnerabilities.
+- **Reason:** `@playwright/test` is pinned to `1.50.0` to match `mcr.microsoft.com/playwright:v1.50.0-noble`, where browsers are pre-installed (the advisory concerns Playwright downloading browsers over unverified TLS, which does not occur in this container).
+- **Remediation:** Bump `@playwright/test` and the Playwright container image tag together, re-run `npm run test:e2e`, and update `web/package-lock.json` and this README.
+
 ## Build
 
 1. Build the WASM crypto core (generated `crates/crypto/pkg/` is not committed):

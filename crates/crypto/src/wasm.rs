@@ -2,6 +2,7 @@
 //! Compiled only for `target_arch = "wasm32"`.
 
 use wasm_bindgen::prelude::*;
+use zeroize::Zeroizing;
 
 use crate::incremental::{StreamOpener, StreamSealer};
 
@@ -10,8 +11,8 @@ const MAX_SAFE_INTEGER_F64: f64 = 9_007_199_254_740_991.0; // 2^53 - 1
 /// Generates a 32-byte random DEK using the browser CSPRNG (`crypto.getRandomValues`).
 #[wasm_bindgen(js_name = generateFileKey)]
 pub fn wasm_generate_file_key() -> Result<Vec<u8>, JsValue> {
-    let mut key = [0u8; 32];
-    getrandom::getrandom(&mut key).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let mut key = Zeroizing::new([0u8; 32]);
+    getrandom::getrandom(key.as_mut()).map_err(|e| JsValue::from_str(&e.to_string()))?;
     Ok(key.to_vec())
 }
 
@@ -24,9 +25,9 @@ pub struct WasmStreamSealer {
 impl WasmStreamSealer {
     #[wasm_bindgen(constructor)]
     pub fn new(key: &[u8], total_plaintext_len: f64) -> Result<WasmStreamSealer, JsValue> {
-        let key_arr: [u8; 32] = key
-            .try_into()
-            .map_err(|_| JsValue::from_str("key must be 32 bytes"))?;
+        let key_arr = Zeroizing::new(
+            <[u8; 32]>::try_from(key).map_err(|_| JsValue::from_str("key must be 32 bytes"))?,
+        );
         if !total_plaintext_len.is_finite()
             || total_plaintext_len < 0.0
             || total_plaintext_len > MAX_SAFE_INTEGER_F64
@@ -84,9 +85,9 @@ pub struct WasmStreamOpener {
 impl WasmStreamOpener {
     #[wasm_bindgen(constructor)]
     pub fn new(key: &[u8], preamble: &[u8]) -> Result<WasmStreamOpener, JsValue> {
-        let key_arr: [u8; 32] = key
-            .try_into()
-            .map_err(|_| JsValue::from_str("key must be 32 bytes"))?;
+        let key_arr = Zeroizing::new(
+            <[u8; 32]>::try_from(key).map_err(|_| JsValue::from_str("key must be 32 bytes"))?,
+        );
         let inner =
             StreamOpener::new(&key_arr, preamble).map_err(|e| JsValue::from_str(&e.to_string()))?;
         Ok(WasmStreamOpener { inner })

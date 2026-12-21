@@ -130,6 +130,13 @@ export function defaultFilename(dropId: string): string {
   return `nulldrop-${dropId.slice(0, 8)}.bin`;
 }
 
+export function shouldStripReceiveFragment(
+  pathname: string,
+  hash: string
+): boolean {
+  return pathname.startsWith("/d/") && hash.length > 0;
+}
+
 export function zeroize(buf: Uint8Array): void {
   buf.fill(0);
 }

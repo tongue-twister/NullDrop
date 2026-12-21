@@ -51,6 +51,7 @@ pub async fn cors_and_cache_middleware(
     next: Next,
 ) -> Response {
     let is_api = req.uri().path().starts_with("/v1/");
+    let cors_active = !state.config.cors_origins.is_empty();
     let matched_origin = req
         .headers()
         .get(axum::http::header::ORIGIN)
@@ -68,6 +69,10 @@ pub async fn cors_and_cache_middleware(
         let mut resp = StatusCode::NO_CONTENT.into_response();
         resp.headers_mut()
             .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        if cors_active {
+            resp.headers_mut()
+                .insert(VARY, HeaderValue::from_static("Origin"));
+        }
         if let Some(origin) = matched_origin {
             apply_cors_headers(&mut resp, &origin);
         }
@@ -78,6 +83,10 @@ pub async fn cors_and_cache_middleware(
     if is_api {
         resp.headers_mut()
             .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    if cors_active {
+        resp.headers_mut()
+            .insert(VARY, HeaderValue::from_static("Origin"));
     }
     if let Some(origin) = matched_origin {
         apply_cors_headers(&mut resp, &origin);
@@ -123,7 +132,9 @@ pub fn has_path_traversal(raw_path: &str) -> bool {
 /// Serves `<web_dir>/index.html` for `/` and `/d/:id` (`GET`/`HEAD` only).
 pub async fn serve_spa_index(web_dir: PathBuf, req: Request) -> Response {
     if req.method() != Method::GET && req.method() != Method::HEAD {
-        return method_not_allowed_fallback().await;
+        let mut resp = method_not_allowed_fallback().await;
+        apply_web_security_headers(&mut resp, true);
+        return resp;
     }
     let mut service = ServeFile::new(web_dir.join("index.html"));
     match service.try_call(req).await {
@@ -132,7 +143,11 @@ pub async fn serve_spa_index(web_dir: PathBuf, req: Request) -> Response {
             apply_web_security_headers(&mut resp, true);
             resp
         }
-        Err(_) => ApiError::Internal.into_response(),
+        Err(_) => {
+            let mut resp = ApiError::Internal.into_response();
+            apply_web_security_headers(&mut resp, true);
+            resp
+        }
     }
 }
 
@@ -140,7 +155,9 @@ pub async fn serve_spa_index(web_dir: PathBuf, req: Request) -> Response {
 /// directory listing, traversal rejected).
 pub async fn serve_web_asset(web_dir: PathBuf, req: Request) -> Response {
     if req.method() != Method::GET && req.method() != Method::HEAD {
-        return method_not_allowed_fallback().await;
+        let mut resp = method_not_allowed_fallback().await;
+        apply_web_security_headers(&mut resp, true);
+        return resp;
     }
     if has_path_traversal(req.uri().path()) {
         let mut resp = ApiError::BadRequest("invalid asset path".to_string()).into_response();
@@ -181,6 +198,10 @@ pub async fn serve_web_asset(web_dir: PathBuf, req: Request) -> Response {
             apply_web_security_headers(&mut resp, false);
             resp
         }
-        Err(_) => ApiError::Internal.into_response(),
+        Err(_) => {
+            let mut resp = ApiError::Internal.into_response();
+            apply_web_security_headers(&mut resp, true);
+            resp
+        }
     }
 }

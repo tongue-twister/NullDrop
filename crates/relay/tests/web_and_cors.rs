@@ -117,7 +117,7 @@ async fn static_web_spa_assets_headers_methods_and_traversal() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 
-    // POST / and POST /assets/app.js -> 405 BAD_REQUEST JSON envelope
+    // POST / and POST /assets/app.js -> 405 BAD_REQUEST JSON envelope with security headers + no-store
     for path in ["/", "/d/AAAAAAAAAAAAAAAAAAAAAA", "/assets/app.js"] {
         let resp = app
             .clone()
@@ -125,6 +125,30 @@ async fn static_web_spa_assets_headers_methods_and_traversal() {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED, "path={path}");
+        assert_eq!(
+            resp.headers().get(header::REFERRER_POLICY).unwrap(),
+            "no-referrer"
+        );
+        assert_eq!(
+            resp.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+            "nosniff"
+        );
+        assert_eq!(
+            resp.headers().get("x-robots-tag").unwrap(),
+            "noindex, nofollow"
+        );
+        assert_eq!(
+            resp.headers().get("cross-origin-opener-policy").unwrap(),
+            "same-origin"
+        );
+        assert_eq!(
+            resp.headers().get("content-security-policy").unwrap(),
+            CSP_HEADER_VALUE
+        );
+        assert_eq!(
+            resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
         let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
         let v: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["error"]["code"], "BAD_REQUEST");
@@ -277,4 +301,66 @@ fn config_rejects_wildcard_cors_origin() {
     };
     let err = cfg.validate().unwrap_err();
     assert!(matches!(err, ConfigError::Invalid(_)));
+}
+
+#[test]
+fn config_rejects_missing_web_dir() {
+    let dir = TempDir::new().unwrap();
+    let missing = dir.path().join("does-not-exist");
+    let cfg = RelayConfig {
+        web_dir: Some(missing),
+        ..RelayConfig::default()
+    };
+    let err = cfg.validate().unwrap_err();
+    assert!(matches!(err, ConfigError::Invalid(_)));
+}
+
+#[tokio::test]
+async fn cors_vary_origin_emitted_for_unmatched_static_and_matched_api() {
+    let data = TempDir::new().unwrap();
+    let web = setup_web_dir();
+    let cfg = RelayConfig {
+        data_dir: data.path().to_path_buf(),
+        web_dir: Some(web.path().to_path_buf()),
+        cors_origins: vec!["https://app.example".to_string()],
+        ..RelayConfig::default()
+    };
+    let state = AppState::new(cfg, Arc::new(FakeClock::new(1_700_000_000))).unwrap();
+    let app = build_router(state);
+
+    // Static /assets/* from non-matching Origin: Vary: Origin present, no ACAO
+    let resp = app
+        .clone()
+        .oneshot(req_with_ip(
+            Method::GET,
+            "/assets/app.js",
+            Some("https://other.example"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers().get(header::VARY).unwrap(), "Origin");
+    assert!(resp
+        .headers()
+        .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+        .is_none());
+
+    // Matching-Origin API response: both Vary: Origin and exact ACAO present
+    let resp = app
+        .clone()
+        .oneshot(req_with_ip(
+            Method::POST,
+            "/v1/pow/challenge",
+            Some("https://app.example"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers().get(header::VARY).unwrap(), "Origin");
+    assert_eq!(
+        resp.headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .unwrap(),
+        "https://app.example"
+    );
 }

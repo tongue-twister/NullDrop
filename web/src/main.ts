@@ -13,6 +13,7 @@ import {
   buildShareUrl,
   defaultFilename,
   parseReceiveLocation,
+  shouldStripReceiveFragment,
   zeroize,
 } from "./url";
 
@@ -475,6 +476,9 @@ function initReceiveView(client: RelayClient): void {
 
 function bootstrap(): void {
   if (!hasRequiredCapabilities()) {
+    if (shouldStripReceiveFragment(location.pathname, location.hash)) {
+      history.replaceState(null, "", location.pathname);
+    }
     show(byId<HTMLElement>("unsupported-view"));
     return;
   }

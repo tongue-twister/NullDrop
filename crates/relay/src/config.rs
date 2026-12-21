@@ -160,6 +160,14 @@ impl RelayConfig {
                 ));
             }
         }
+        if let Some(ref dir) = self.web_dir {
+            if !dir.is_dir() {
+                return Err(ConfigError::Invalid(format!(
+                    "NULLDROP_WEB_DIR does not exist or is not a directory: {}",
+                    dir.display()
+                )));
+            }
+        }
         Ok(())
     }
 }
