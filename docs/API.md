@@ -4,8 +4,8 @@ Version: 1
 Status: normative. Changes require a human-approved edit to this file
 and a security review pass.
 
-The relay serves plain HTTP behind an upstream TLS terminator. CORS is
-deferred to Phase 03 (out of scope for the Phase 02 relay MVP).
+The relay serves plain HTTP behind an upstream TLS terminator. Optional
+static web client serving and CORS are specified in §6.
 
 ---
 
@@ -283,6 +283,8 @@ Deletes a drop in `uploading`, `ready`, or `claimed` immediately.
 | `NULLDROP_POW_MAX_DIFFICULTY` | `24` | Upper cap on adaptive difficulty |
 | `NULLDROP_SWEEP_INTERVAL_SECS` | `10` | Background expiry sweep interval |
 | `NULLDROP_TRUST_PROXY` | `false` | Opt-in only behind a proxy that overwrites `X-Forwarded-For` |
+| `NULLDROP_WEB_DIR` | *(unset)* | Optional directory for static web client serving (disabled when unset; see §6) |
+| `NULLDROP_CORS_ORIGIN` | *(empty)* | Optional comma-separated exact CORS origin allowlist (same-origin only when empty; see §6) |
 
 ### 4.2 Relay CLI subcommands
 - `relay serve` (default when no subcommand is given)
@@ -379,3 +381,57 @@ date: Mon, 21 Dec 2026 12:50:53 GMT
 
 {"data":null,"error":{"code":"DROP_NOT_FOUND","message":"drop not found"},"meta":{}}
 ```
+
+---
+
+## 6. Web client serving and CORS (optional)
+
+The existing API behavior (endpoints, states, error codes, rate limits,
+and PoW) is unchanged by these additions.
+
+### 6.1 Static web client serving (`NULLDROP_WEB_DIR`)
+- `NULLDROP_WEB_DIR` defaults to unset (disabled).
+- When set:
+  - `GET` and `HEAD` for `/` and `/d/:id` return `index.html` (SPA
+    fallback).
+  - `GET` and `HEAD` for `/assets/*` serve static files from the
+    configured web directory.
+  - No directory listing.
+  - Path traversal is rejected (including percent-encoded `..` and
+    double-encoded sequences).
+  - Implemented via `tower-http` `ServeDir` (`fs` feature only; see
+    `docs/FORMAT.md §9.2`).
+  - Only `GET` and `HEAD` are permitted on web routes; other methods
+    return HTTP `405` with the standard JSON error envelope using the
+    existing documented `BAD_REQUEST` error code.
+
+### 6.2 CORS (`NULLDROP_CORS_ORIGIN`)
+- `NULLDROP_CORS_ORIGIN` defaults to empty (same-origin only).
+- Accepts a comma-separated list of exact origin strings.
+- When a request's `Origin` header matches an entry in the allowlist,
+  the relay emits:
+  - `Access-Control-Allow-Origin: <exact origin>`
+  - `Vary: Origin`
+  - `Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS`
+  - `Access-Control-Allow-Headers: Content-Type`
+  - `Access-Control-Expose-Headers: Retry-After`
+- No credentials (`Access-Control-Allow-Credentials` is never emitted),
+  and never `*`.
+- CORS headers are added to all matched responses, including errors.
+- If `Origin` is absent or not in the allowlist, no CORS headers are
+  emitted.
+- `OPTIONS` preflight requests are answered without rate limiting and
+  without PoW.
+- Note: CORS does not protect non-browser clients; it only permits a
+  configured browser origin to call the API.
+
+### 6.3 Security and caching headers
+- Web responses MUST include:
+  - `Referrer-Policy: no-referrer`
+  - `X-Content-Type-Options: nosniff`
+  - `X-Robots-Tag: noindex, nofollow`
+  - `Cross-Origin-Opener-Policy: same-origin`
+  - `Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'`
+- `Cache-Control: no-store` MUST be set on `index.html` and all API
+  responses; content-hashed static assets under `/assets/*` may be
+  cached.

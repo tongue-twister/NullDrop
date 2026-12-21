@@ -25,9 +25,11 @@ Two independent bucket pairs are tracked per peer IP in memory:
 - **Challenge bucket:** burst `20` / `20 per 60s` and burst `200` /
   `200 per 3600s`, applied to:
   - `POST /v1/pow/challenge`
-- **Excluded:** `PUT /v1/drops/:id/chunks/:index` and
-  `GET /v1/drops/:id/chunks/:index` are excluded from IP rate limits; they
-  are bounded by drop state, contiguity, and `NULLDROP_MAX_DROP_BYTES`.
+- **Excluded:** `PUT /v1/drops/:id/chunks/:index`,
+  `GET /v1/drops/:id/chunks/:index`, and `OPTIONS` preflight requests
+  are excluded from IP rate limits; chunk endpoints are bounded by drop
+  state, contiguity, and `NULLDROP_MAX_DROP_BYTES`. `OPTIONS` preflight
+  requests are also excluded from PoW.
 
 Implementation rules:
 - Bucket key: `SHA-256(ephemeral_process_key || peer_ip_bytes)` in memory
@@ -72,6 +74,10 @@ documented as such and must not be relied upon. The primary lever is PoW.
 - Unknown, expired, or already-used challenge -> `400 POW_EXPIRED`.
 - Binding to a single-use server nonce prevents precomputation and replay.
 - PoW works identically over Tor because it costs compute, not identity.
+- In the web client, PoW is solved in a same-origin Web Worker using a
+  vendored pure-TypeScript SHA-256 implementation; the algorithm is
+  unchanged (`SHA-256(raw_nonce_bytes(32) || uint64_be(counter))`,
+  MSB-first leading zero bits).
 
 ### Adaptive difficulty
 The relay tracks a sliding 60-second window of created drops (`window_count`):

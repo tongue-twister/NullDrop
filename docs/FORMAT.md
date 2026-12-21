@@ -128,6 +128,15 @@ The fragment is never sent in HTTP requests. It is the only place the
 key is stored. Clients MUST strip the fragment before building any HTTP
 request. A unit test MUST assert this for every client.
 
+The web receiver parses the 32-byte DEK from the fragment immediately
+on load, validates it, and strips it from the address bar via
+`history.replaceState(null, "", location.pathname)` before any network
+call. The fragment is never sent in any request. Reload without a
+fragment shows "missing decryption key" and makes no request. The
+receiver DOM never displays the key or the full link; the sender UI
+displays the share URL and QR. `Referrer-Policy: no-referrer` is
+required (meta tag and HTTP header).
+
 ## 9. Dependency allowlists (normative)
 
 ### 9.1 Crypto crate
@@ -142,7 +151,18 @@ The crypto crate may depend on exactly these crates (workspace-pinned):
     zeroize  1.x
     subtle   2.x
 
+Target-specific dependencies (`cfg(target_arch = "wasm32")` only):
+
+    wasm-bindgen 0.2.x
+    js-sys       0.3.x  (only if needed)
+
 Dev-dependencies: hex 0.4.x.
+
+Note: The WASM module is a thin adapter over a pure-Rust incremental
+API (`StreamSealer` / `StreamOpener`). `format.rs` constants, offsets,
+and error variants are unchanged. Existing `seal_stream` / `open_stream`
+behavior is unchanged and MUST be cross-checked byte-for-byte by tests
+against the incremental API and the KAT vectors.
 
 ### 9.2 Relay crate
 
@@ -158,6 +178,7 @@ The relay crate may depend on exactly these crates (workspace-pinned):
     tracing-subscriber 0.3.x  (features: env-filter)
     base64             0.22.x
     time               0.3.x  (features: formatting, parsing, macros)
+    tower-http         0.6.x  (features: fs)
     sha2               (workspace)
     getrandom          (workspace)
     subtle             (workspace)
@@ -167,6 +188,31 @@ The relay crate may depend on exactly these crates (workspace-pinned):
 
 Dev-dependencies: tower 0.5.x (features: util), tempfile 3.x.
 
-Any addition to §9.1 or §9.2 requires a human-approved change to this
-section, a Cargo.lock diff review, and a `cargo audit --deny warnings`
-pass.
+Note: `tower-http` (`fs` feature) is used only for optional static web
+serving when `NULLDROP_WEB_DIR` is set. No other `tower-http` features
+may be enabled without human approval.
+
+### 9.3 Web client dependencies (normative)
+
+- Zero runtime npm dependencies. No framework runtime, no CDN, no
+  analytics.
+- Vendored third-party code is allowed only under `web/vendor/` with
+  its `LICENSE` file and an entry in this section:
+  - QR encoder: Nayuki `qrcodegen` core (MIT), `web/vendor/qrcodegen/`,
+    rendered as inline SVG (no `<canvas>`).
+- `devDependencies` only:
+  - `typescript` 5.x
+  - `esbuild` 0.2x
+  - `@playwright/test` 1.x
+  - `@types/node` 22.x
+- `web/package-lock.json` is committed and its diff is a review trigger
+  like `Cargo.lock`.
+- Runtime/build tooling: Node 22 LTS; pin the Node image tag and the
+  `wasm-pack` version in `Dockerfile` and `web/README.md`.
+- WASM build command:
+  `wasm-pack build crates/crypto --target web --features wasm`
+  (generated `pkg/` is not committed).
+
+Any addition to §9.1, §9.2, or §9.3 requires a human-approved change to
+this section, a `Cargo.lock` or `web/package-lock.json` diff review,
+and a `cargo audit --deny warnings` pass (for Rust changes).

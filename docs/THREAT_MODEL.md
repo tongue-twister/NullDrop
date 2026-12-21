@@ -13,5 +13,13 @@ Drop ID (random), approximate file size (after padding), upload and download tim
 ## 3. What the relay must never see
 File content, file name, encryption key, sender identity, receiver identity, plaintext length beyond the padding bucket.
 
-## 4. Out of scope for MVP
+## 4. Web client
+- State lives in browser JS/WASM memory only: zero `localStorage`, `sessionStorage`, `IndexedDB`, or cookies; no service worker; no console logging of keys, URL fragments, or plaintext; no analytics or telemetry.
+- The receiver strips the URL fragment immediately on load (`history.replaceState`) and never displays the key or full link in the DOM.
+- `POST /v1/drops/:id/claim` happens only on an explicit user click ("Download & decrypt"), never on page load, so link-preview bots and prefetchers cannot burn a one-time drop.
+- The web UI footer MUST include a concise A3 disclosure: a global passive observer can correlate traffic; Tor raises the cost, it does not solve it.
+- The target environment is Tor Browser Standard (JavaScript + WebAssembly). There is no WebCrypto AEAD fallback; Safer and Safest security levels are unsupported and display a clear startup notice.
+- The v1 encrypted stream contains no filename; any default download filename is a local receiver-side convention and is never sent to the relay.
+
+## 5. Out of scope for MVP
 Tor transport, post-quantum crypto, mobile apps, group transfers, payments. All of these are phase 05+.

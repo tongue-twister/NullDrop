@@ -19,7 +19,12 @@ A file is claimed once, with a short grace period, then deleted.
 - `cargo fmt --check`
 - `cargo audit --deny warnings` — supply-chain gate, run before each phase sign-off
 - `docker compose up relay`
-- `wasm-pack build crates/crypto --target web`
+- `wasm-pack build crates/crypto --target web --features wasm`
+- `cd web && npm ci`
+- `cd web && npm run typecheck`
+- `cd web && npm run build`
+- `cd web && npm run test`
+- `cd web && npm run test:e2e`
 
 ## Architecture map
 - `crates/crypto/`: chunked AEAD, HKDF, nonce, padding. No I/O.
@@ -39,19 +44,29 @@ A file is claimed once, with a short grace period, then deleted.
    truncation, extension, and chunk duplication with distinct error codes.
 5. Padding: round ciphertext up to the next PURB length bucket.
 6. No analytics, no telemetry, no third-party SDK in any client.
+7. The web client MUST parse and strip the URL fragment immediately on
+   load and MUST never send it. Zero browser storage (localStorage,
+   sessionStorage, IndexedDB, cookies). No service worker. No console
+   logging of keys, fragments, or plaintext. No analytics, telemetry,
+   or CDN. POST /v1/drops/:id/claim happens only on an explicit user
+   click.
 
 ## Testing standards
 - Crypto and relay modules: >= 80% line coverage, known-answer vectors.
 - Any diff to Cargo.lock is a review trigger. The security review agent
   checks it for new transitive dependencies.
+- Any diff to web/package-lock.json is a review trigger, like Cargo.lock.
 - Every nonce/truncation/reordering case gets a negative test.
 - No mocking the storage layer in integration tests; use a temp DB.
+- Browser e2e tests must not depend on wall-clock sleeps for "expired"
+  UI states; use route interception for 410 and the real 404 after DELETE.
 
 ## Boundaries (never touch without human approval)
 - docs/THREAT_MODEL.md
-- docs/FORMAT.md §9 (§9.1–§9.2 Dependencies) — additions require human approval.
+- docs/FORMAT.md §9 (§9.1–§9.3 Dependencies) — additions require human approval.
 - crates/crypto/src/format.rs
 - Cargo.lock — any change triggers a review pass.
+- web/package-lock.json — any change triggers a review pass.
 - any */generated/* directory
 - .env* files
 
