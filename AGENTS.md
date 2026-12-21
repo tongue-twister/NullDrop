@@ -15,6 +15,9 @@ A file is claimed once, with a short grace period, then deleted.
 - `cargo test --workspace`
 - `cargo test -p nulldrop-crypto`
 - `cargo test -p nulldrop-crypto --features wasm` — WASM build sanity
+- `cargo test -p nulldrop-cli`
+- `cargo build -p nulldrop-cli --release`
+- `cargo run -p nulldrop-cli -- --help`
 - `cargo clippy --workspace -- -D warnings`
 - `cargo fmt --check`
 - `cargo audit --deny warnings` — supply-chain gate, run before each phase sign-off
@@ -34,8 +37,13 @@ A file is claimed once, with a short grace period, then deleted.
 - `docs/`: THREAT_MODEL.md, FORMAT.md, API.md are normative.
 
 ## Non-negotiable security rules
-1. The decryption key MUST live only in the URL fragment (#...).
-   It MUST never appear in HTTP requests, logs, or relay state.
+1. The decryption key MUST live only in the URL fragment (#...). It
+   MUST never appear in HTTP requests, logs, or relay state. Exception:
+   the CLI sender may store the DEK transiently in the owner-only
+   (0600) upload resume state file while an upload is in progress (see
+   docs/THREAT_MODEL.md §5); it is unlinked immediately on completion,
+   cancel, expiry, or unrecoverable error, and --no-resume disables
+   it.
 2. The relay MUST never log file content, keys, or raw drop IDs.
 3. A claimed drop MUST be deleted after the grace period (<= 5 min).
 4. Nonce = nonce_prefix(7) || uint32_be(index) || final_flag(1).
@@ -50,6 +58,14 @@ A file is claimed once, with a short grace period, then deleted.
    logging of keys, fragments, or plaintext. No analytics, telemetry,
    or CDN. POST /v1/drops/:id/claim happens only on an explicit user
    click.
+8. The CLI MUST strictly parse the fragment as unpadded base64url
+   decoding to exactly 32 bytes, MUST never include the fragment in any
+   HTTP request URL, MUST NOT have a --verbose flag, and MUST NOT echo
+   the fragment or full URL with fragment in errors or logs (except
+   the intentional sender share URL output/QR). Download resume state
+   MUST never contain the DEK. Partial decrypted output MUST go only to
+   an owner-only (0600) .part file and be unlinked immediately on any
+   FormatError.
 
 ## Testing standards
 - Crypto and relay modules: >= 80% line coverage, known-answer vectors.
@@ -60,10 +76,14 @@ A file is claimed once, with a short grace period, then deleted.
 - No mocking the storage layer in integration tests; use a temp DB.
 - Browser e2e tests must not depend on wall-clock sleeps for "expired"
   UI states; use route interception for 410 and the real 404 after DELETE.
+- CLI integration tests spawn the real nulldrop binary with
+  CARGO_BIN_EXE_nulldrop and an in-process nulldrop-relay using a real
+  SQLite temp DB; no sleeps; the fault-injecting TCP proxy uses std::net
+  only (no new crate).
 
 ## Boundaries (never touch without human approval)
 - docs/THREAT_MODEL.md
-- docs/FORMAT.md §9 (§9.1–§9.3 Dependencies) — additions require human approval.
+- docs/FORMAT.md §9 (§9.1–§9.4 Dependencies) — additions require human approval.
 - crates/crypto/src/format.rs
 - Cargo.lock — any change triggers a review pass.
 - web/package-lock.json — any change triggers a review pass.

@@ -137,6 +137,15 @@ receiver DOM never displays the key or the full link; the sender UI
 displays the share URL and QR. `Referrer-Policy: no-referrer` is
 required (meta tag and HTTP header).
 
+CLI clients MUST strip/reject any fragment in every built HTTP request
+URL and MUST never include the fragment in any request. CLI `receive`
+MAY accept the share URL from stdin or a TTY prompt to avoid
+shell-history exposure; accepting the URL in argv is permitted but
+documented in `--help` as a user responsibility (shell history/`ps`).
+CLI error messages and logs MUST NOT echo the fragment or the full URL
+with fragment, except the sender's intentional share URL output (stdout
+human mode / JSON success) and QR.
+
 ## 9. Dependency allowlists (normative)
 
 ### 9.1 Crypto crate
@@ -163,6 +172,17 @@ API (`StreamSealer` / `StreamOpener`). `format.rs` constants, offsets,
 and error variants are unchanged. Existing `seal_stream` / `open_stream`
 behavior is unchanged and MUST be cross-checked byte-for-byte by tests
 against the incremental API and the KAT vectors.
+
+Note (Phase 04 CLI resume helpers): Phase 04 CLI is permitted to add
+minimal resume helpers to `crates/crypto/src/incremental.rs` only:
+- `StreamSealer::salt()`, `StreamSealer::nonce_prefix()`
+- `StreamSealer::resume(key, original_len, salt, nonce_prefix, start_chunk_idx)`
+- `StreamOpener::resume(key, preamble, next_index, declared_len, emitted_file_bytes, total_decrypted_bytes)`
+  or an equivalent snapshot/restore API sufficient for CLI download resume
+
+`format.rs` MUST remain untouched. `seal_stream`/`open_stream` behavior
+and output MUST remain byte-identical (cross-check tests required in
+Phase 04). `wasm-pack` build must remain green.
 
 ### 9.2 Relay crate
 
@@ -213,6 +233,46 @@ may be enabled without human approval.
   `wasm-pack build crates/crypto --target web --features wasm`
   (generated `pkg/` is not committed).
 
-Any addition to §9.1, §9.2, or §9.3 requires a human-approved change to
-this section, a `Cargo.lock` or `web/package-lock.json` diff review,
-and a `cargo audit --deny warnings` pass (for Rust changes).
+### 9.4 CLI client dependencies (normative)
+
+The CLI crate (`crates/cli`) may depend on exactly these crates
+(workspace-pinned):
+
+Runtime:
+
+    ureq             = { version = "2", default-features = false, features = ["tls"] }
+    qrcodegen        = "1.8"
+    ctrlc            = "3"
+    nulldrop-crypto  (path)
+    clap             (workspace, features: derive)
+    serde            (workspace, features: derive)
+    serde_json       (workspace)
+    base64           (workspace)
+    hex              (workspace)
+    sha2             (workspace)
+    zeroize          (workspace)
+    thiserror        (workspace)
+    time             (workspace)
+
+Dev-dependencies:
+
+    tempfile         = "3"
+    nulldrop-relay   (path; in-process relay with real SQLite temp DB for CLI integration tests)
+
+Notes:
+- `ureq` MUST use `rustls` + `webpki-roots` only; no `native-tls`, no
+  OpenSSL, and no `tokio`. If `ureq` 2's exact feature name differs,
+  choose the minimal rustls-only feature set and report the exact
+  features; no other HTTP client crate is permitted.
+- `qrcodegen` is pure Rust, zero dependencies, MIT (same Nayuki encoder
+  project as `web/vendor/qrcodegen`).
+- No async runtime in the CLI. No HTTP client other than `ureq`. No
+  `tracing` crate in the CLI. No `--verbose` flag.
+- The fault-injecting test TCP proxy uses `std::net` only (no extra
+  crate).
+- Any `Cargo.lock` diff is a review trigger as usual. No other crates
+  without human approval.
+
+Any addition to §9.1, §9.2, §9.3, or §9.4 requires a human-approved
+change to this section, a `Cargo.lock` or `web/package-lock.json` diff
+review, and a `cargo audit --deny warnings` pass (for Rust changes).
