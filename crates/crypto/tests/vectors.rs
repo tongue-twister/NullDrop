@@ -192,5 +192,41 @@ fn vectors_seal_deterministic_matches_expected() {
         assert_eq!(offset, input.len());
         assert_eq!(inc_sealed.len() as u64, sealer.total_wire_bytes());
         assert_eq!(inc_sealed, expected, "{stem}: StreamSealer bytes mismatch");
+
+        // Cross-check interrupted-then-resumed StreamSealer at midpoint against KAT vector
+        let split_at = sealer.total_chunks() / 2;
+        let mut sealer_a = StreamSealer::new_deterministic(
+            &meta.key,
+            meta.original_len,
+            meta.salt,
+            meta.nonce_prefix,
+        )
+        .unwrap();
+        let mut resumed_sealed = Vec::new();
+        let mut off = 0usize;
+        for _ in 0..split_at {
+            let need = sealer_a.next_plaintext_needed();
+            let (chunk, _) = sealer_a.seal_next_chunk(&input[off..off + need]).unwrap();
+            off += need;
+            resumed_sealed.extend_from_slice(&chunk);
+        }
+        let mut sealer_b = StreamSealer::resume(
+            &meta.key,
+            meta.original_len,
+            meta.salt,
+            meta.nonce_prefix,
+            split_at,
+        )
+        .unwrap();
+        while !sealer_b.is_done() {
+            let need = sealer_b.next_plaintext_needed();
+            let (chunk, _) = sealer_b.seal_next_chunk(&input[off..off + need]).unwrap();
+            off += need;
+            resumed_sealed.extend_from_slice(&chunk);
+        }
+        assert_eq!(
+            resumed_sealed, expected,
+            "{stem}: resumed StreamSealer bytes mismatch"
+        );
     }
 }

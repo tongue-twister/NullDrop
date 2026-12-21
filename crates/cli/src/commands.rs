@@ -1,0 +1,847 @@
+//! Implementation of `nulldrop send`, `nulldrop receive`, and `nulldrop cancel`.
+
+use std::fs::{self, File};
+use std::io::{self, IsTerminal, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use nulldrop_crypto::format::{HEADER_LEN, NONCE_PREFIX_LEN, SALT_LEN};
+use nulldrop_crypto::{generate_file_key, StreamOpener, StreamSealer};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use time::format_description::well_known::Rfc3339;
+use time::OffsetDateTime;
+use zeroize::Zeroizing;
+
+use crate::error::CliError;
+use crate::http::RelayHttpClient;
+use crate::pow::solve_pow;
+use crate::state::{
+    create_owner_only_file, derive_state_key, hash_drop_id_for_state, open_part_for_resume,
+    part_path_for_target, read_state, remove_state, remove_states_for_drop, resolve_state_dir,
+    write_state_atomic, DownloadState, StateLock, UploadState,
+};
+use crate::ui::{render_qr_unicode, ProgressBar};
+use crate::url::{
+    build_share_url, decode_dek_fragment, default_output_filename, is_non_loopback_http,
+    parse_cancel_target, parse_share_url, resolve_host,
+};
+
+#[derive(Debug, Serialize)]
+struct SendJsonOut {
+    ok: bool,
+    drop_id: String,
+    url: String,
+    bytes: u64,
+    ciphertext_bytes: u64,
+    chunks: u32,
+}
+
+#[derive(Debug, Serialize)]
+struct ReceiveJsonOut {
+    ok: bool,
+    drop_id: String,
+    output: String,
+    bytes: u64,
+    chunks: u64,
+    sha256: String,
+}
+
+#[derive(Debug, Serialize)]
+struct CancelJsonOut {
+    ok: bool,
+    drop_id: String,
+    deleted: bool,
+}
+
+pub struct SendOptions {
+    pub file: PathBuf,
+    pub host: Option<String>,
+    pub json: bool,
+    pub no_qr: bool,
+    pub no_resume: bool,
+    pub fresh: bool,
+}
+
+pub struct ReceiveOptions {
+    pub url: Option<String>,
+    pub output: Option<PathBuf>,
+    pub host: Option<String>,
+    pub json: bool,
+    pub force: bool,
+    pub no_resume: bool,
+}
+
+pub struct CancelOptions {
+    pub target: String,
+    pub host: Option<String>,
+    pub json: bool,
+}
+
+pub fn run_send(opts: SendOptions, interrupted: &AtomicBool) -> Result<(), CliError> {
+    if opts.file.as_os_str() == "-" {
+        return Err(CliError::Usage(
+            "stdin ('-') is not supported for send; pass a regular file path".to_string(),
+        ));
+    }
+
+    let meta = fs::metadata(&opts.file)
+        .map_err(|e| CliError::General(format!("cannot stat input file: {e}")))?;
+    if !meta.is_file() {
+        return Err(CliError::Usage(
+            "send requires a regular file (directories and special files are unsupported)"
+                .to_string(),
+        ));
+    }
+
+    let canonical_path = fs::canonicalize(&opts.file)
+        .map_err(|e| CliError::General(format!("cannot canonicalize input file: {e}")))?;
+    let file_size = meta.len();
+    let file_sha256 = sha256_file(&canonical_path, interrupted)?;
+
+    let host = resolve_host(opts.host.as_deref())?;
+    warn_if_cleartext_http(&host, opts.json);
+
+    let client = RelayHttpClient::new(host.clone());
+    let state_dir = if !opts.no_resume {
+        Some(resolve_state_dir()?)
+    } else {
+        None
+    };
+    let state_key = derive_state_key("upload", &host, &canonical_path.to_string_lossy());
+    let _lock = match &state_dir {
+        Some(dir) => Some(StateLock::acquire(dir, &state_key)?),
+        None => None,
+    };
+
+    let mut resumed_from_state = false;
+    let existing_state: Option<UploadState> = match &state_dir {
+        Some(dir) => read_state(dir, &state_key)?,
+        None => None,
+    };
+
+    if opts.fresh {
+        if let Some(old) = &existing_state {
+            let _ = client.delete_drop(&old.drop_id, interrupted);
+            if let Some(dir) = &state_dir {
+                remove_state(dir, &state_key);
+            }
+        }
+    }
+
+    let FreshUpload {
+        drop_id,
+        dek,
+        mut sealer,
+        state: mut upload_state_opt,
+    } = if !opts.fresh {
+        if let Some(st) = existing_state {
+            if st.file_size != file_size || st.file_sha256 != file_sha256 {
+                return Err(CliError::General(
+                    "input file changed since previous upload; pass --fresh to start a new drop"
+                        .to_string(),
+                ));
+            }
+            let dek = decode_dek_fragment(&st.dek)?;
+            let salt = decode_fixed_hex::<SALT_LEN>(&st.salt)?;
+            let nonce_prefix = decode_fixed_hex::<NONCE_PREFIX_LEN>(&st.nonce_prefix)?;
+            let sealer =
+                StreamSealer::resume(&dek, file_size, salt, nonce_prefix, st.next_chunk_index)
+                    .map_err(CliError::from_format_error)?;
+            resumed_from_state = true;
+            if !opts.json {
+                let _ = writeln!(
+                    io::stderr(),
+                    "Resuming upload from chunk {}/{}...",
+                    st.next_chunk_index,
+                    st.total_chunks
+                );
+            }
+            FreshUpload {
+                drop_id: st.drop_id.clone(),
+                dek,
+                sealer,
+                state: Some(st),
+            }
+        } else {
+            init_fresh_upload(&FreshUploadParams {
+                client: &client,
+                host: &host,
+                file_size,
+                file_sha256: &file_sha256,
+                state_dir: state_dir.as_deref(),
+                state_key: &state_key,
+                json_mode: opts.json,
+                interrupted,
+            })?
+        }
+    } else {
+        init_fresh_upload(&FreshUploadParams {
+            client: &client,
+            host: &host,
+            file_size,
+            file_sha256: &file_sha256,
+            state_dir: state_dir.as_deref(),
+            state_key: &state_key,
+            json_mode: opts.json,
+            interrupted,
+        })?
+    };
+
+    let total_wire_bytes = sealer.total_wire_bytes();
+    let total_chunks = sealer.total_chunks();
+    let progress = ProgressBar::new("Uploading", total_wire_bytes, opts.json);
+
+    let mut file = File::open(&canonical_path)
+        .map_err(|e| CliError::General(format!("failed to open input file: {e}")))?;
+    file.seek(SeekFrom::Start(sealer.file_offset()))
+        .map_err(|e| CliError::General(format!("failed to seek input file: {e}")))?;
+
+    let mut acked_wire_bytes: u64 = u64::from(sealer.current_chunk_index()).saturating_mul(65_552);
+    if sealer.current_chunk_index() > 0 {
+        acked_wire_bytes = acked_wire_bytes.saturating_add(HEADER_LEN as u64);
+    }
+    let mut first_resumed_chunk = resumed_from_state;
+
+    while !sealer.is_done() {
+        if interrupted.load(Ordering::SeqCst) {
+            progress.finish();
+            return Err(CliError::Interrupted);
+        }
+
+        let chunk_idx = sealer.current_chunk_index();
+        let need = sealer.next_plaintext_needed();
+        let is_final = sealer.next_is_final();
+
+        let mut slice_buf = Zeroizing::new(vec![0u8; need]);
+        if need > 0 {
+            file.read_exact(&mut slice_buf)
+                .map_err(|e| CliError::General(format!("failed to read input file: {e}")))?;
+        }
+
+        let (wire_chunk, _) = sealer
+            .seal_next_chunk(&slice_buf)
+            .map_err(CliError::from_format_error)?;
+        drop(slice_buf);
+
+        match client.put_chunk(&drop_id, chunk_idx, &wire_chunk, is_final, interrupted) {
+            Ok(_) => {
+                first_resumed_chunk = false;
+                acked_wire_bytes = acked_wire_bytes.saturating_add(wire_chunk.len() as u64);
+                progress.update(acked_wire_bytes);
+
+                if let (Some(dir), Some(st)) = (&state_dir, upload_state_opt.as_mut()) {
+                    st.next_chunk_index = sealer.current_chunk_index();
+                    write_state_atomic(dir, &state_key, st)?;
+                }
+            }
+            Err(CliError::Relay {
+                status: 409,
+                ref code,
+                ..
+            }) if first_resumed_chunk && code == "CHUNK_OUT_OF_ORDER" => {
+                // Crash-window recovery: previous chunk may have been accepted right before crash.
+                // Advance to next_chunk_index + 1 at most once; if that also fails -> abort + remove state.
+                first_resumed_chunk = false;
+                if let (Some(dir), Some(st)) = (&state_dir, upload_state_opt.as_mut()) {
+                    st.next_chunk_index = sealer.current_chunk_index();
+                    write_state_atomic(dir, &state_key, st)?;
+                }
+                if sealer.is_done() {
+                    // The lost ack was on the final chunk; verify via next iteration? No, sealer is done.
+                    break;
+                }
+                let next_idx = sealer.current_chunk_index();
+                let next_need = sealer.next_plaintext_needed();
+                let next_final = sealer.next_is_final();
+                let mut next_buf = Zeroizing::new(vec![0u8; next_need]);
+                if next_need > 0 {
+                    file.read_exact(&mut next_buf).map_err(|e| {
+                        CliError::General(format!("failed to read input file: {e}"))
+                    })?;
+                }
+                let (next_wire, _) = sealer
+                    .seal_next_chunk(&next_buf)
+                    .map_err(CliError::from_format_error)?;
+                drop(next_buf);
+
+                match client.put_chunk(&drop_id, next_idx, &next_wire, next_final, interrupted) {
+                    Ok(_) => {
+                        acked_wire_bytes = acked_wire_bytes.saturating_add(next_wire.len() as u64);
+                        progress.update(acked_wire_bytes);
+                        if let (Some(dir), Some(st)) = (&state_dir, upload_state_opt.as_mut()) {
+                            st.next_chunk_index = sealer.current_chunk_index();
+                            write_state_atomic(dir, &state_key, st)?;
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(dir) = &state_dir {
+                            remove_state(dir, &state_key);
+                        }
+                        progress.finish();
+                        return Err(e);
+                    }
+                }
+            }
+            Err(CliError::Relay {
+                status: 409,
+                ref code,
+                ..
+            }) if first_resumed_chunk && code == "DROP_FINALIZED" && is_final => {
+                // Lost ack on final chunk: relay already finalized it. Treat as complete.
+                break;
+            }
+            Err(err) => {
+                if is_unrecoverable_upload_error(&err) {
+                    if let Some(dir) = &state_dir {
+                        remove_state(dir, &state_key);
+                    }
+                }
+                progress.finish();
+                return Err(err);
+            }
+        }
+    }
+
+    progress.finish();
+
+    // Delete upload resume state immediately on completion.
+    if let Some(dir) = &state_dir {
+        remove_state(dir, &state_key);
+    }
+
+    let share_url = Zeroizing::new(build_share_url(&host, &drop_id, &dek));
+    if opts.json {
+        let out = SendJsonOut {
+            ok: true,
+            drop_id,
+            url: share_url.to_string(),
+            bytes: file_size,
+            ciphertext_bytes: total_wire_bytes,
+            chunks: total_chunks,
+        };
+        let line = serde_json::to_string(&out)
+            .map_err(|e| CliError::General(format!("failed to serialize output: {e}")))?;
+        println!("{line}");
+    } else {
+        if !opts.no_qr && io::stderr().is_terminal() {
+            if let Some(qr) = render_qr_unicode(&share_url) {
+                let _ = write!(io::stderr(), "\n{qr}\n");
+            }
+        }
+        println!("{}", share_url.as_str());
+    }
+
+    Ok(())
+}
+
+struct FreshUploadParams<'a> {
+    client: &'a RelayHttpClient,
+    host: &'a str,
+    file_size: u64,
+    file_sha256: &'a str,
+    state_dir: Option<&'a Path>,
+    state_key: &'a str,
+    json_mode: bool,
+    interrupted: &'a AtomicBool,
+}
+
+struct FreshUpload {
+    drop_id: String,
+    dek: Zeroizing<[u8; 32]>,
+    sealer: StreamSealer,
+    state: Option<UploadState>,
+}
+
+fn init_fresh_upload(params: &FreshUploadParams<'_>) -> Result<FreshUpload, CliError> {
+    let dek = Zeroizing::new(generate_file_key());
+    let sealer = StreamSealer::new(&dek, params.file_size).map_err(CliError::from_format_error)?;
+    let drop_id = create_drop_with_pow(params.client, params.json_mode, params.interrupted)?;
+
+    let state = if let Some(dir) = params.state_dir {
+        let now_secs = OffsetDateTime::now_utc().unix_timestamp();
+        let st = UploadState {
+            host: params.host.to_string(),
+            drop_id: drop_id.clone(),
+            dek: URL_SAFE_NO_PAD.encode(dek.as_ref()),
+            salt: hex::encode(sealer.salt()),
+            nonce_prefix: hex::encode(sealer.nonce_prefix()),
+            file_size: params.file_size,
+            file_sha256: params.file_sha256.to_string(),
+            next_chunk_index: 0,
+            total_chunks: sealer.total_chunks(),
+            created_at: now_secs,
+        };
+        // Write initial upload state immediately after POST /v1/drops 200 and before PUT chunk 0.
+        write_state_atomic(dir, params.state_key, &st)?;
+        Some(st)
+    } else {
+        None
+    };
+
+    Ok(FreshUpload {
+        drop_id,
+        dek,
+        sealer,
+        state,
+    })
+}
+
+fn create_drop_with_pow(
+    client: &RelayHttpClient,
+    json_mode: bool,
+    interrupted: &AtomicBool,
+) -> Result<String, CliError> {
+    for attempt in 0..2 {
+        let challenge = client.post_pow_challenge(interrupted)?;
+        if !json_mode {
+            if challenge.difficulty > 16 {
+                let _ = writeln!(
+                    io::stderr(),
+                    "Solving proof-of-work (difficulty {})...",
+                    challenge.difficulty
+                );
+            } else {
+                let _ = writeln!(io::stderr(), "Solving proof-of-work...");
+            }
+        }
+        let counter = solve_pow(&challenge.nonce, challenge.difficulty, interrupted)?;
+        match client.post_drops(&challenge.nonce, counter, interrupted) {
+            Ok(created) => return Ok(created.drop_id),
+            Err(CliError::Relay {
+                status: 400,
+                ref code,
+                ..
+            }) if attempt == 0 && (code == "POW_EXPIRED" || code == "POW_INVALID") => {
+                if !json_mode {
+                    let _ = writeln!(io::stderr(), "Proof-of-work expired, retrying once...");
+                }
+                continue;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(CliError::from_relay_status(
+        400,
+        "POW_EXPIRED".to_string(),
+        "proof-of-work failed after retry".to_string(),
+    ))
+}
+
+pub fn run_receive(opts: ReceiveOptions, interrupted: &AtomicBool) -> Result<(), CliError> {
+    let raw_url = read_receive_url(opts.url.as_deref(), opts.json)?;
+    let parsed = parse_share_url(&raw_url, opts.host.as_deref())?;
+    drop(raw_url);
+
+    warn_if_cleartext_http(&parsed.host, opts.json);
+
+    let target_path = match opts.output {
+        Some(p) => p,
+        None => PathBuf::from(default_output_filename(&parsed.drop_id)),
+    };
+    if target_path.exists() && !opts.force {
+        return Err(CliError::General(format!(
+            "output file '{}' already exists (pass --force to overwrite)",
+            target_path.display()
+        )));
+    }
+    let part_path = part_path_for_target(&target_path);
+
+    let client = RelayHttpClient::new(parsed.host.clone());
+    let state_dir = if !opts.no_resume {
+        Some(resolve_state_dir()?)
+    } else {
+        None
+    };
+    let state_key = derive_state_key("download", &parsed.host, &parsed.drop_id);
+    let _lock = match &state_dir {
+        Some(dir) => Some(StateLock::acquire(dir, &state_key)?),
+        None => None,
+    };
+
+    let now_secs = OffsetDateTime::now_utc().unix_timestamp();
+    let existing_state: Option<DownloadState> = match &state_dir {
+        Some(dir) => read_state(dir, &state_key)?,
+        None => None,
+    };
+
+    let (mut dl_state, mut opener_opt, mut part_file): (DownloadState, Option<StreamOpener>, File) =
+        if let Some(st) = existing_state {
+            if now_secs >= st.expires_at {
+                let _ = fs::remove_file(&st.part_path);
+                let _ = fs::remove_file(&part_path);
+                if let Some(dir) = &state_dir {
+                    remove_state(dir, &state_key);
+                }
+                return Err(CliError::from_relay_status(
+                    410,
+                    "DROP_GONE".to_string(),
+                    "claimed drop grace period expired".to_string(),
+                ));
+            }
+
+            let opener_opt = if st.next_chunk_index > 0 {
+                let preamble = hex::decode(&st.preamble_hex).map_err(|_| {
+                    CliError::Crypto(crate::error::NON_ORACLE_CRYPTO_MSG.to_string())
+                })?;
+                let declared_len = st.declared_len.ok_or_else(|| {
+                    CliError::Crypto(crate::error::NON_ORACLE_CRYPTO_MSG.to_string())
+                })?;
+                let opener = StreamOpener::resume(
+                    &parsed.dek,
+                    &preamble,
+                    st.next_chunk_index,
+                    declared_len,
+                    st.emitted_file_bytes,
+                    st.total_decrypted_bytes,
+                )
+                .map_err(|e| {
+                    let _ = fs::remove_file(&st.part_path);
+                    if let Some(dir) = &state_dir {
+                        remove_state(dir, &state_key);
+                    }
+                    CliError::from_format_error(e)
+                })?;
+                Some(opener)
+            } else {
+                None
+            };
+
+            let mut f = open_part_for_resume(Path::new(&st.part_path))?;
+            f.set_len(st.emitted_file_bytes)
+                .map_err(|e| CliError::General(format!("failed to truncate .part file: {e}")))?;
+            f.seek(SeekFrom::Start(st.emitted_file_bytes))
+                .map_err(|e| CliError::General(format!("failed to seek .part file: {e}")))?;
+
+            if !opts.json {
+                let _ = writeln!(
+                    io::stderr(),
+                    "Resuming download from chunk {}/{}...",
+                    st.next_chunk_index,
+                    st.chunk_count
+                );
+            }
+            (st, opener_opt, f)
+        } else {
+            let claimed = client.post_claim(&parsed.drop_id, interrupted)?;
+            let expires_at = parse_rfc3339_epoch(&claimed.expires_at)?;
+            let st = DownloadState {
+                host: parsed.host.clone(),
+                drop_id_hash: hash_drop_id_for_state(&parsed.drop_id),
+                expires_at,
+                chunk_count: claimed.chunk_count,
+                total_ciphertext_bytes: claimed.total_ciphertext_bytes,
+                next_chunk_index: 0,
+                preamble_hex: String::new(),
+                declared_len: None,
+                emitted_file_bytes: 0,
+                total_decrypted_bytes: 0,
+                part_path: part_path.to_string_lossy().to_string(),
+                target_path: target_path.to_string_lossy().to_string(),
+            };
+            // Write initial receive state immediately after POST /claim 200 and before first GET.
+            if let Some(dir) = &state_dir {
+                write_state_atomic(dir, &state_key, &st)?;
+            }
+            let f = create_owner_only_file(&part_path)?;
+            (st, None, f)
+        };
+
+    if dl_state.chunk_count == 0 {
+        cleanup_receive_failure(
+            Path::new(&dl_state.part_path),
+            state_dir.as_deref(),
+            &state_key,
+        );
+        return Err(CliError::Crypto(
+            crate::error::NON_ORACLE_CRYPTO_MSG.to_string(),
+        ));
+    }
+
+    let progress = ProgressBar::new("Downloading", dl_state.total_ciphertext_bytes, opts.json);
+    let mut downloaded_cipher_bytes: u64 =
+        u64::from(dl_state.next_chunk_index).saturating_mul(65_552);
+
+    while u64::from(dl_state.next_chunk_index) < dl_state.chunk_count {
+        if interrupted.load(Ordering::SeqCst) {
+            let _ = part_file.flush();
+            progress.finish();
+            return Err(CliError::Interrupted);
+        }
+
+        let idx = dl_state.next_chunk_index;
+        let is_final = u64::from(idx) + 1 == dl_state.chunk_count;
+
+        let raw_chunk = match client.get_chunk(&parsed.drop_id, idx, interrupted) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                if matches!(
+                    err,
+                    CliError::Relay {
+                        status: 404 | 410,
+                        ..
+                    }
+                ) {
+                    cleanup_receive_failure(
+                        Path::new(&dl_state.part_path),
+                        state_dir.as_deref(),
+                        &state_key,
+                    );
+                }
+                progress.finish();
+                return Err(err);
+            }
+        };
+
+        let frame: &[u8] = if idx == 0 {
+            if raw_chunk.len() < HEADER_LEN {
+                cleanup_receive_failure(
+                    Path::new(&dl_state.part_path),
+                    state_dir.as_deref(),
+                    &state_key,
+                );
+                progress.finish();
+                return Err(CliError::Crypto(
+                    crate::error::NON_ORACLE_CRYPTO_MSG.to_string(),
+                ));
+            }
+            let (preamble, frame0) = raw_chunk.split_at(HEADER_LEN);
+            let opener = match StreamOpener::new(&parsed.dek, preamble) {
+                Ok(op) => op,
+                Err(e) => {
+                    cleanup_receive_failure(
+                        Path::new(&dl_state.part_path),
+                        state_dir.as_deref(),
+                        &state_key,
+                    );
+                    progress.finish();
+                    return Err(CliError::from_format_error(e));
+                }
+            };
+            dl_state.preamble_hex = hex::encode(preamble);
+            opener_opt = Some(opener);
+            frame0
+        } else {
+            &raw_chunk
+        };
+
+        let opener = opener_opt.as_mut().ok_or_else(|| {
+            cleanup_receive_failure(
+                Path::new(&dl_state.part_path),
+                state_dir.as_deref(),
+                &state_key,
+            );
+            CliError::Crypto(crate::error::NON_ORACLE_CRYPTO_MSG.to_string())
+        })?;
+
+        let plaintext = match opener.open_chunk(idx, frame, is_final) {
+            Ok(pt) => Zeroizing::new(pt),
+            Err(e) => {
+                cleanup_receive_failure(
+                    Path::new(&dl_state.part_path),
+                    state_dir.as_deref(),
+                    &state_key,
+                );
+                progress.finish();
+                return Err(CliError::from_format_error(e));
+            }
+        };
+
+        if !plaintext.is_empty() {
+            part_file
+                .write_all(&plaintext)
+                .map_err(|e| CliError::General(format!("failed to write .part file: {e}")))?;
+        }
+
+        dl_state.next_chunk_index = idx + 1;
+        dl_state.declared_len = opener.declared_len();
+        dl_state.emitted_file_bytes = opener.emitted_file_bytes();
+        dl_state.total_decrypted_bytes = opener.total_decrypted_bytes();
+
+        if let Some(dir) = &state_dir {
+            write_state_atomic(dir, &state_key, &dl_state)?;
+        }
+
+        downloaded_cipher_bytes = downloaded_cipher_bytes.saturating_add(raw_chunk.len() as u64);
+        progress.update(downloaded_cipher_bytes);
+    }
+
+    progress.finish();
+
+    let Some(opener) = opener_opt else {
+        cleanup_receive_failure(
+            Path::new(&dl_state.part_path),
+            state_dir.as_deref(),
+            &state_key,
+        );
+        return Err(CliError::Crypto(
+            crate::error::NON_ORACLE_CRYPTO_MSG.to_string(),
+        ));
+    };
+    if !opener.is_done() {
+        cleanup_receive_failure(
+            Path::new(&dl_state.part_path),
+            state_dir.as_deref(),
+            &state_key,
+        );
+        return Err(CliError::Crypto(
+            crate::error::NON_ORACLE_CRYPTO_MSG.to_string(),
+        ));
+    }
+
+    part_file
+        .sync_all()
+        .map_err(|e| CliError::General(format!("failed to sync .part file: {e}")))?;
+    drop(part_file);
+
+    let final_part_path = PathBuf::from(&dl_state.part_path);
+    let final_sha256 = sha256_file(&final_part_path, interrupted)?;
+
+    // Atomic promotion to target path
+    #[cfg(windows)]
+    {
+        if target_path.exists() && opts.force {
+            fs::remove_file(&target_path)
+                .map_err(|e| CliError::General(format!("failed to replace target file: {e}")))?;
+        }
+    }
+    fs::rename(&final_part_path, &target_path)
+        .map_err(|e| CliError::General(format!("failed to move decrypted file into place: {e}")))?;
+
+    // Best-effort DELETE after verified save; remove download resume state.
+    let _ = client.delete_drop(&parsed.drop_id, interrupted);
+    if let Some(dir) = &state_dir {
+        remove_state(dir, &state_key);
+    }
+
+    let output_str = target_path.to_string_lossy().to_string();
+    if opts.json {
+        let out = ReceiveJsonOut {
+            ok: true,
+            drop_id: parsed.drop_id,
+            output: output_str,
+            bytes: dl_state.emitted_file_bytes,
+            chunks: dl_state.chunk_count,
+            sha256: final_sha256,
+        };
+        let line = serde_json::to_string(&out)
+            .map_err(|e| CliError::General(format!("failed to serialize output: {e}")))?;
+        println!("{line}");
+    } else {
+        println!(
+            "Saved {} ({} bytes, sha256: {})",
+            output_str, dl_state.emitted_file_bytes, final_sha256
+        );
+    }
+
+    Ok(())
+}
+
+pub fn run_cancel(opts: CancelOptions, interrupted: &AtomicBool) -> Result<(), CliError> {
+    let (host, drop_id) = parse_cancel_target(&opts.target, opts.host.as_deref())?;
+    warn_if_cleartext_http(&host, opts.json);
+
+    let client = RelayHttpClient::new(host.clone());
+    let resp = client.delete_drop(&drop_id, interrupted)?;
+
+    if let Ok(dir) = resolve_state_dir() {
+        remove_states_for_drop(&dir, &host, &drop_id);
+    }
+
+    if opts.json {
+        let out = CancelJsonOut {
+            ok: true,
+            drop_id,
+            deleted: resp.deleted,
+        };
+        let line = serde_json::to_string(&out)
+            .map_err(|e| CliError::General(format!("failed to serialize output: {e}")))?;
+        println!("{line}");
+    } else {
+        println!("Deleted drop {drop_id}");
+    }
+
+    Ok(())
+}
+
+fn read_receive_url(arg: Option<&str>, json_mode: bool) -> Result<Zeroizing<String>, CliError> {
+    match arg {
+        Some(u) if u != "-" => Ok(Zeroizing::new(u.to_string())),
+        _ => {
+            if !json_mode && io::stdin().is_terminal() {
+                let _ = write!(io::stderr(), "Enter NullDrop share URL: ");
+                let _ = io::stderr().flush();
+            }
+            let mut line = Zeroizing::new(String::new());
+            io::stdin()
+                .read_line(&mut line)
+                .map_err(|e| CliError::General(format!("failed to read URL from stdin: {e}")))?;
+            if line.trim().is_empty() {
+                return Err(CliError::Usage("missing drop URL".to_string()));
+            }
+            Ok(line)
+        }
+    }
+}
+
+fn sha256_file(path: &Path, interrupted: &AtomicBool) -> Result<String, CliError> {
+    let mut file =
+        File::open(path).map_err(|e| CliError::General(format!("failed to open file: {e}")))?;
+    let mut hasher = Sha256::new();
+    let mut buf = Zeroizing::new(vec![0u8; 65_536]);
+    loop {
+        if interrupted.load(Ordering::SeqCst) {
+            return Err(CliError::Interrupted);
+        }
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| CliError::General(format!("failed to hash file: {e}")))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+fn decode_fixed_hex<const N: usize>(s: &str) -> Result<[u8; N], CliError> {
+    let bytes = hex::decode(s)
+        .map_err(|_| CliError::General("corrupted hex in resume state".to_string()))?;
+    bytes
+        .try_into()
+        .map_err(|_| CliError::General("corrupted length in resume state".to_string()))
+}
+
+fn parse_rfc3339_epoch(ts: &str) -> Result<i64, CliError> {
+    let dt = OffsetDateTime::parse(ts, &Rfc3339)
+        .map_err(|_| CliError::General("relay returned invalid RFC 3339 timestamp".to_string()))?;
+    Ok(dt.unix_timestamp())
+}
+
+fn cleanup_receive_failure(part_path: &Path, state_dir: Option<&Path>, state_key: &str) {
+    let _ = fs::remove_file(part_path);
+    if let Some(dir) = state_dir {
+        remove_state(dir, state_key);
+    }
+}
+
+fn is_unrecoverable_upload_error(err: &CliError) -> bool {
+    matches!(
+        err,
+        CliError::Relay {
+            status: 404 | 409 | 410 | 413,
+            ..
+        }
+    )
+}
+
+fn warn_if_cleartext_http(host: &str, json_mode: bool) {
+    if !json_mode && is_non_loopback_http(host) {
+        let _ = writeln!(
+            io::stderr(),
+            "Warning: using cleartext http:// to non-loopback host {host}"
+        );
+    }
+}

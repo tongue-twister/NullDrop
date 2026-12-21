@@ -96,6 +96,61 @@ impl StreamSealer {
         })
     }
 
+    /// Resumes an interrupted sealing session at `start_chunk_idx` using the
+    /// persisted `salt` and `nonce_prefix` from the original `StreamSealer`.
+    pub fn resume(
+        key: &[u8; 32],
+        original_len: u64,
+        salt: [u8; SALT_LEN],
+        nonce_prefix: [u8; NONCE_PREFIX_LEN],
+        start_chunk_idx: u32,
+    ) -> Result<Self, FormatError> {
+        let mut sealer = Self::init(key, original_len, salt, nonce_prefix)?;
+        if start_chunk_idx > sealer.total_chunks {
+            return Err(FormatError::ChunkAuth);
+        }
+        if start_chunk_idx == 0 {
+            return Ok(sealer);
+        }
+
+        let total_plaintext_len = sealer.remaining_total;
+        let skipped_plaintext = u64::from(start_chunk_idx)
+            .checked_mul(u64::from(CHUNK_SIZE))
+            .ok_or(FormatError::ChunkAuth)?
+            .min(total_plaintext_len);
+        let skipped_file = skipped_plaintext
+            .saturating_sub(LEN_PREFIX_SIZE as u64)
+            .min(original_len);
+
+        sealer.chunk_idx = start_chunk_idx;
+        sealer.len_prefix_pos = LEN_PREFIX_SIZE;
+        sealer.file_bytes_remaining = original_len - skipped_file;
+        sealer.remaining_total = total_plaintext_len - skipped_plaintext;
+        Ok(sealer)
+    }
+
+    /// Returns the 20-byte per-stream HKDF salt.
+    pub fn salt(&self) -> [u8; SALT_LEN] {
+        let mut out = [0u8; SALT_LEN];
+        out.copy_from_slice(&self.preamble[8..8 + SALT_LEN]);
+        out
+    }
+
+    /// Returns the 7-byte per-stream nonce prefix.
+    pub fn nonce_prefix(&self) -> [u8; NONCE_PREFIX_LEN] {
+        self.nonce_prefix
+    }
+
+    /// Returns the next chunk index to be sealed.
+    pub fn current_chunk_index(&self) -> u32 {
+        self.chunk_idx
+    }
+
+    /// Returns the number of input file bytes already consumed.
+    pub fn file_offset(&self) -> u64 {
+        self.original_len - self.file_bytes_remaining
+    }
+
     /// Exact total wire bytes across all chunks (40-byte preamble + all frames).
     pub fn total_wire_bytes(&self) -> u64 {
         self.total_wire_bytes
@@ -233,6 +288,65 @@ impl StreamOpener {
             emitted_file_bytes: 0,
             total_decrypted_bytes: 0,
         })
+    }
+
+    /// Resumes an interrupted download at `next_index` using saved non-secret
+    /// stream progress metadata.
+    pub fn resume(
+        key: &[u8; 32],
+        preamble_bytes: &[u8],
+        next_index: u32,
+        declared_len: u64,
+        emitted_file_bytes: u64,
+        total_decrypted_bytes: u64,
+    ) -> Result<Self, FormatError> {
+        let mut opener = Self::new(key, preamble_bytes)?;
+        if next_index == 0 {
+            if emitted_file_bytes != 0 || total_decrypted_bytes != 0 {
+                return Err(FormatError::ChunkAuth);
+            }
+            return Ok(opener);
+        }
+
+        let expected_decrypted = u64::from(next_index)
+            .checked_mul(u64::from(CHUNK_SIZE))
+            .ok_or(FormatError::ChunkAuth)?;
+        if total_decrypted_bytes != expected_decrypted {
+            return Err(FormatError::ChunkAuth);
+        }
+        let expected_emitted =
+            declared_len.min(total_decrypted_bytes.saturating_sub(LEN_PREFIX_SIZE as u64));
+        if emitted_file_bytes != expected_emitted {
+            return Err(FormatError::ChunkAuth);
+        }
+
+        opener.expected_index = next_index;
+        opener.len_prefix_buf = declared_len.to_be_bytes();
+        opener.len_prefix_filled = LEN_PREFIX_SIZE;
+        opener.declared_len = Some(declared_len);
+        opener.emitted_file_bytes = emitted_file_bytes;
+        opener.total_decrypted_bytes = total_decrypted_bytes;
+        Ok(opener)
+    }
+
+    /// Returns the next expected chunk index.
+    pub fn next_index(&self) -> u32 {
+        self.expected_index
+    }
+
+    /// Returns the declared original file length once chunk 0 has been opened.
+    pub fn declared_len(&self) -> Option<u64> {
+        self.declared_len
+    }
+
+    /// Returns the number of original file bytes emitted so far.
+    pub fn emitted_file_bytes(&self) -> u64 {
+        self.emitted_file_bytes
+    }
+
+    /// Returns the total decrypted plaintext bytes (including length prefix and padding) so far.
+    pub fn total_decrypted_bytes(&self) -> u64 {
+        self.total_decrypted_bytes
     }
 
     /// Returns `true` after the final chunk has been successfully opened.

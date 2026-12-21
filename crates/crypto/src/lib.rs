@@ -451,4 +451,94 @@ mod tests {
             assert_eq!(actual, expected, "byte mismatch for len={len}");
         }
     }
+
+    #[test]
+    fn incremental_resume_sealer_and_opener_match_stream_all_lengths() {
+        let key = generate_file_key();
+        let lengths: [usize; 9] = [
+            0, 1, 65_534, 65_535, 65_536, 65_537, 131_072, 131_073, 1_048_576,
+        ];
+
+        for len in lengths {
+            let input = pattern_bytes(len);
+
+            // Seal first half, interrupt, resume second half
+            let mut sealer1 = StreamSealer::new(&key, len as u64).unwrap();
+            let salt = sealer1.salt();
+            let nonce_prefix = sealer1.nonce_prefix();
+            let split_at = sealer1.total_chunks() / 2;
+
+            let mut wire_chunks: Vec<Vec<u8>> = Vec::new();
+            let mut full_stream = Vec::new();
+            let mut offset = 0usize;
+            for _ in 0..split_at {
+                let need = sealer1.next_plaintext_needed();
+                let (chunk, _) = sealer1
+                    .seal_next_chunk(&input[offset..offset + need])
+                    .unwrap();
+                offset += need;
+                full_stream.extend_from_slice(&chunk);
+                wire_chunks.push(chunk);
+            }
+            assert_eq!(offset as u64, sealer1.file_offset());
+            assert_eq!(sealer1.current_chunk_index(), split_at);
+
+            let mut sealer2 =
+                StreamSealer::resume(&key, len as u64, salt, nonce_prefix, split_at).unwrap();
+            assert_eq!(sealer2.file_offset(), offset as u64);
+            while !sealer2.is_done() {
+                let need = sealer2.next_plaintext_needed();
+                let (chunk, _) = sealer2
+                    .seal_next_chunk(&input[offset..offset + need])
+                    .unwrap();
+                offset += need;
+                full_stream.extend_from_slice(&chunk);
+                wire_chunks.push(chunk);
+            }
+            assert_eq!(offset, len);
+
+            // Must open identically via open_stream
+            let mut opened_full = Vec::new();
+            open_stream(&key, Cursor::new(&full_stream), &mut opened_full).unwrap();
+            assert_eq!(opened_full, input, "open_stream mismatch for len={len}");
+
+            // Now test StreamOpener interrupted after chunk 0 (or split_at) and resumed
+            let (preamble, frame0) = wire_chunks[0].split_at(HEADER_LEN);
+            let total = wire_chunks.len();
+            let open_split = (total / 2).max(1).min(total);
+            let mut opener1 = StreamOpener::new(&key, preamble).unwrap();
+            let mut opened_resumed = Vec::new();
+
+            for (idx, chunk) in wire_chunks.iter().enumerate().take(open_split) {
+                let frame = if idx == 0 { frame0 } else { chunk.as_slice() };
+                let is_final = idx + 1 == total;
+                let pt = opener1.open_chunk(idx as u32, frame, is_final).unwrap();
+                opened_resumed.extend_from_slice(&pt);
+            }
+
+            if open_split < total {
+                let mut opener2 = StreamOpener::resume(
+                    &key,
+                    preamble,
+                    opener1.next_index(),
+                    opener1.declared_len().unwrap(),
+                    opener1.emitted_file_bytes(),
+                    opener1.total_decrypted_bytes(),
+                )
+                .unwrap();
+                for (idx, chunk) in wire_chunks.iter().enumerate().skip(open_split) {
+                    let is_final = idx + 1 == total;
+                    let pt = opener2.open_chunk(idx as u32, chunk, is_final).unwrap();
+                    opened_resumed.extend_from_slice(&pt);
+                }
+                assert!(opener2.is_done());
+            } else {
+                assert!(opener1.is_done());
+            }
+            assert_eq!(
+                opened_resumed, input,
+                "resumed opener mismatch for len={len}"
+            );
+        }
+    }
 }
