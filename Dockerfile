@@ -1,11 +1,14 @@
-# Phase 00 placeholder build for the relay. Hardened in Phase 02.
-FROM rust:1-slim AS build
+# Multi-stage build for the NullDrop blind relay.
+# Compatible with docker-compose.yml (read_only: true, rw /data volume).
+
+FROM rust:1.89.0-bookworm AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
-RUN cargo build --release -p nulldrop-relay
+RUN cargo build --release --locked -p nulldrop-relay
 
-FROM debian:stable-slim
+FROM debian:bookworm-slim
+RUN mkdir -p /data && chown 65534:65534 /data
 COPY --from=build /src/target/release/relay /usr/local/bin/relay
 USER 65534:65534
 EXPOSE 8080

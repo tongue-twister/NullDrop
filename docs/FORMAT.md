@@ -150,7 +150,7 @@ The relay crate may depend on exactly these crates (workspace-pinned):
 
     axum               0.7.x
     tokio              1.x    (features: rt-multi-thread, macros, net, signal, time)
-    rusqlite           0.32.x (features: bundled)
+    rusqlite           0.44.x (features: bundled)
     serde              1.x    (features: derive)
     serde_json         1.x
     clap               4.x    (features: derive)
