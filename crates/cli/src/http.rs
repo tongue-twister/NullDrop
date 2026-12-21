@@ -79,6 +79,8 @@ impl RelayHttpClient {
             .timeout_connect(CONNECT_TIMEOUT)
             .timeout_read(READ_TIMEOUT)
             .timeout_write(WRITE_TIMEOUT)
+            .redirects(0)
+            .try_proxy_from_env(false)
             .build();
         Self { agent, base_host }
     }
@@ -165,6 +167,12 @@ impl RelayHttpClient {
             }
             match self.agent.get(&url).call() {
                 Ok(resp) => {
+                    if (300..=399).contains(&resp.status()) {
+                        return Err(CliError::Network(format!(
+                            "unexpected HTTP redirect ({})",
+                            resp.status()
+                        )));
+                    }
                     let mut buf = Vec::new();
                     let mut reader = resp.into_reader().take(65_592 + 1);
                     reader
@@ -239,6 +247,12 @@ impl RelayHttpClient {
             }
             match send_fn() {
                 Ok(resp) => {
+                    if (300..=399).contains(&resp.status()) {
+                        return Err(CliError::Network(format!(
+                            "unexpected HTTP redirect ({})",
+                            resp.status()
+                        )));
+                    }
                     let body = resp
                         .into_string()
                         .map_err(|e| CliError::Network(format!("failed to read response: {e}")))?;
@@ -306,7 +320,10 @@ fn parse_error_envelope(status: u16, resp: ureq::Response) -> (String, String) {
     if let Ok(body) = resp.into_string() {
         if let Ok(env) = serde_json::from_str::<ApiEnvelope<serde_json::Value>>(&body) {
             if let Some(err) = env.error {
-                return (err.code, err.message);
+                return (
+                    crate::error::sanitize_untrusted_text(&err.code),
+                    crate::error::sanitize_untrusted_text(&err.message),
+                );
             }
         }
     }

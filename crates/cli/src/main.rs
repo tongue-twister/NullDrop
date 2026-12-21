@@ -271,4 +271,62 @@ mod tests {
             EXIT_CRYPTO
         );
     }
+
+    #[test]
+    fn relay_error_sanitizes_control_and_ansi_escapes() {
+        let err = CliError::from_relay_status(
+            400,
+            "BAD\x1b[31m_REQUEST".to_string(),
+            "bad\x1b]0;pwn\x07\r\nmessage".to_string(),
+        );
+        let msg = err.user_message();
+        assert!(
+            !msg.contains('\x1b'),
+            "ESC leaked into user_message: {msg:?}"
+        );
+        assert!(
+            !msg.contains('\x07'),
+            "BEL leaked into user_message: {msg:?}"
+        );
+        assert!(!msg.contains('\r'), "CR leaked into user_message: {msg:?}");
+        assert!(!msg.contains('\n'), "LF leaked into user_message: {msg:?}");
+
+        let json = crate::error::format_json_error(&err);
+        assert!(!json.contains('\x1b'), "ESC leaked into json error");
+
+        // Documented API error codes remain unchanged and map accurately.
+        let normal = CliError::from_relay_status(
+            404,
+            "DROP_NOT_FOUND".to_string(),
+            "drop not found".to_string(),
+        );
+        assert_eq!(normal.error_code_str(), "DROP_NOT_FOUND");
+        assert_eq!(normal.exit_code(), EXIT_STATE);
+    }
+
+    #[test]
+    fn write_state_atomic_cleans_up_tmp_on_rename_failure() {
+        let dir = std::env::temp_dir().join(format!("nulldrop-state-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = "testkey";
+        // Creating a directory at the final .json path forces fs::rename(file, dir) to fail.
+        let blocking_dir = state_file_path(&dir, key);
+        std::fs::create_dir_all(&blocking_dir).unwrap();
+
+        let res =
+            crate::state::write_state_atomic(&dir, key, &serde_json::json!({"dek": "secret"}));
+        assert!(res.is_err(), "expected rename onto directory to fail");
+
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "temp state file was not cleaned up: {leftovers:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

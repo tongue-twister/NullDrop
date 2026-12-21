@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::CliError;
 
@@ -25,6 +26,12 @@ pub struct UploadState {
     pub next_chunk_index: u32,
     pub total_chunks: u32,
     pub created_at: i64,
+}
+
+impl Drop for UploadState {
+    fn drop(&mut self) {
+        self.dek.zeroize();
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -167,16 +174,26 @@ pub fn write_state_atomic<T: Serialize>(
     value: &T,
 ) -> Result<(), CliError> {
     ensure_state_dir(state_dir)?;
-    let bytes = serde_json::to_vec_pretty(value)
-        .map_err(|e| CliError::General(format!("failed to serialize state: {e}")))?;
+    let bytes = Zeroizing::new(
+        serde_json::to_vec_pretty(value)
+            .map_err(|e| CliError::General(format!("failed to serialize state: {e}")))?,
+    );
     let tmp_path = state_dir.join(format!("{key}.tmp.{}", std::process::id()));
     let final_path = state_file_path(state_dir, key);
 
     let mut file = create_owner_only_file(&tmp_path)?;
-    file.write_all(&bytes)
-        .map_err(|e| CliError::General(format!("failed to write temp state: {e}")))?;
-    file.sync_all()
-        .map_err(|e| CliError::General(format!("failed to sync temp state: {e}")))?;
+    if let Err(e) = file.write_all(&bytes) {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(CliError::General(format!(
+            "failed to write temp state: {e}"
+        )));
+    }
+    if let Err(e) = file.sync_all() {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(CliError::General(format!("failed to sync temp state: {e}")));
+    }
     drop(file);
 
     #[cfg(windows)]
@@ -185,8 +202,12 @@ pub fn write_state_atomic<T: Serialize>(
             let _ = fs::remove_file(&final_path);
         }
     }
-    fs::rename(&tmp_path, &final_path)
-        .map_err(|e| CliError::General(format!("failed to commit state file: {e}")))?;
+    if let Err(e) = fs::rename(&tmp_path, &final_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(CliError::General(format!(
+            "failed to commit state file: {e}"
+        )));
+    }
     Ok(())
 }
 
@@ -196,7 +217,8 @@ pub fn read_state<T: for<'de> Deserialize<'de>>(
 ) -> Result<Option<T>, CliError> {
     let path = state_file_path(state_dir, key);
     match fs::read(&path) {
-        Ok(bytes) => {
+        Ok(raw) => {
+            let bytes = Zeroizing::new(raw);
             let parsed = serde_json::from_slice(&bytes)
                 .map_err(|e| CliError::General(format!("corrupted resume state file: {e}")))?;
             Ok(Some(parsed))
@@ -221,7 +243,8 @@ pub fn remove_states_for_drop(state_dir: &Path, host: &str, drop_id: &str) {
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
-            if let Ok(bytes) = fs::read(&path) {
+            if let Ok(raw) = fs::read(&path) {
+                let bytes = Zeroizing::new(raw);
                 if let Ok(up) = serde_json::from_slice::<UploadState>(&bytes) {
                     if up.host == host && up.drop_id == drop_id {
                         let _ = fs::remove_file(&path);

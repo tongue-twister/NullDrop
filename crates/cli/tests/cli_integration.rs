@@ -1140,3 +1140,277 @@ async fn exit_code_mapping_and_json_errors() {
         serde_json::from_slice(&too_big_out.stderr).expect("json error on stderr");
     assert_eq!(err_json["error"]["code"], "DROP_TOO_LARGE");
 }
+
+#[test]
+fn malicious_relay_invalid_drop_id_is_rejected_without_put_or_echo() {
+    let malicious_ids = [
+        "../x",
+        "AAAAAAAAAAAAAAAAAA?q=1",
+        "AAAAAAAAAAAAAAAAAA#abc",
+        "AAAAAAAAAAAAAAAAAA xyz",
+        "AAAAAAAAAAAAAAAA\x1b[31m",
+    ];
+
+    let work = TempDir::new().expect("work dir");
+    let state_dir = TempDir::new().expect("state dir");
+    let input = work.path().join("tiny.bin");
+    write_deterministic_file(&input, 64);
+
+    for bad_id in malicious_ids {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake relay");
+        let addr = listener.local_addr().expect("fake relay addr");
+        let put_seen = Arc::new(AtomicBool::new(false));
+        let put_seen_bg = Arc::clone(&put_seen);
+        let bad_id_owned = bad_id.to_string();
+
+        let server = thread::spawn(move || {
+            for _ in 0..4 {
+                let Ok((stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut writer = stream.try_clone().expect("clone stream");
+                let mut reader = BufReader::new(stream);
+                while let Ok(Some(req)) = read_http_message(&mut reader) {
+                    let mut parts = req.first_line.split_whitespace();
+                    let method = parts.next().unwrap_or("");
+                    let path = parts.next().unwrap_or("");
+                    if method == "PUT" {
+                        put_seen_bg.store(true, Ordering::SeqCst);
+                        return;
+                    }
+                    let body = if method == "POST" && path == "/v1/pow/challenge" {
+                        r#"{"data":{"nonce":"0000000000000000000000000000000000000000000000000000000000000000","difficulty":0,"expires_at":"2099-01-01T00:00:00Z"},"error":null,"meta":{}}"#.to_string()
+                    } else if method == "POST" && path == "/v1/drops" {
+                        serde_json::json!({
+                            "data": { "drop_id": bad_id_owned, "upload_url": "/v1/drops/x" },
+                            "error": null,
+                            "meta": {}
+                        })
+                        .to_string()
+                    } else {
+                        return;
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = writer.write_all(resp.as_bytes());
+                    let _ = writer.flush();
+                    if path == "/v1/drops" {
+                        return;
+                    }
+                }
+            }
+        });
+
+        let out = run_cli(
+            &[
+                "send",
+                input.to_str().expect("utf8"),
+                "--host",
+                &format!("http://{addr}"),
+                "--no-qr",
+            ],
+            state_dir.path(),
+        );
+        let _ = TcpStream::connect(addr);
+        let _ = server.join();
+
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "expected exit 1 for malicious drop_id {bad_id:?}, got {:?}",
+            out.status
+        );
+        assert!(
+            !put_seen.load(Ordering::SeqCst),
+            "CLI must not send PUT with malicious drop_id {bad_id:?}"
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !stdout.contains(bad_id) && !stderr.contains(bad_id),
+            "CLI echoed raw malicious drop_id {bad_id:?}: stdout={stdout:?}, stderr={stderr:?}"
+        );
+        assert!(!stderr.contains('\x1b'), "raw ESC leaked to stderr");
+    }
+}
+
+#[test]
+fn relay_302_redirect_is_not_followed_and_returns_exit_3() {
+    let target_listener = TcpListener::bind("127.0.0.1:0").expect("bind redirect target");
+    let target_addr = target_listener.local_addr().expect("target addr");
+    let target_hit = Arc::new(AtomicBool::new(false));
+    let target_hit_bg = Arc::clone(&target_hit);
+    let stop_target = Arc::new(AtomicBool::new(false));
+    let stop_target_bg = Arc::clone(&stop_target);
+    let target_server = thread::spawn(move || {
+        while !stop_target_bg.load(Ordering::SeqCst) {
+            if let Ok((mut s, _)) = target_listener.accept() {
+                if stop_target_bg.load(Ordering::SeqCst) {
+                    break;
+                }
+                target_hit_bg.store(true, Ordering::SeqCst);
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            }
+        }
+    });
+
+    let relay_listener = TcpListener::bind("127.0.0.1:0").expect("bind redirect relay");
+    let relay_addr = relay_listener.local_addr().expect("relay addr");
+    let relay_server = thread::spawn(move || {
+        for _ in 0..4 {
+            let Ok((stream, _)) = relay_listener.accept() else {
+                break;
+            };
+            let mut writer = stream.try_clone().expect("clone stream");
+            let mut reader = BufReader::new(stream);
+            while let Ok(Some(req)) = read_http_message(&mut reader) {
+                let mut parts = req.first_line.split_whitespace();
+                let method = parts.next().unwrap_or("");
+                let path = parts.next().unwrap_or("");
+                if method == "POST" && path == "/v1/pow/challenge" {
+                    let body = r#"{"data":{"nonce":"0000000000000000000000000000000000000000000000000000000000000000","difficulty":0,"expires_at":"2099-01-01T00:00:00Z"},"error":null,"meta":{}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = writer.write_all(resp.as_bytes());
+                    let _ = writer.flush();
+                } else if method == "POST" && path == "/v1/drops" {
+                    let resp = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://{target_addr}/redirected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = writer.write_all(resp.as_bytes());
+                    let _ = writer.flush();
+                    return;
+                }
+            }
+        }
+    });
+
+    let work = TempDir::new().expect("work dir");
+    let state_dir = TempDir::new().expect("state dir");
+    let input = work.path().join("redir.bin");
+    write_deterministic_file(&input, 64);
+
+    let out = run_cli(
+        &[
+            "send",
+            input.to_str().expect("utf8"),
+            "--host",
+            &format!("http://{relay_addr}"),
+            "--no-qr",
+        ],
+        state_dir.path(),
+    );
+
+    stop_target.store(true, Ordering::SeqCst);
+    let _ = TcpStream::connect(target_addr);
+    let _ = TcpStream::connect(relay_addr);
+    let _ = target_server.join();
+    let _ = relay_server.join();
+
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "expected network/transport exit 3 on 302 redirect, got {:?}, stderr={}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !target_hit.load(Ordering::SeqCst),
+        "CLI must NEVER follow 302 redirects"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn corrupted_download_state_preamble_cleans_up_part_and_state() {
+    let relay = TestRelay::start(fast_relay_config()).await;
+    let work = TempDir::new().expect("work dir");
+    let state_dir = TempDir::new().expect("state dir");
+    let input = work.path().join("corrupt-resume.bin");
+    let output = work.path().join("corrupt-resume-out.bin");
+    let part_path = work.path().join("corrupt-resume-out.bin.nulldrop.part");
+
+    write_deterministic_file(&input, 65_536 * 4);
+    let send_out = run_cli(
+        &[
+            "send",
+            input.to_str().expect("utf8"),
+            "--host",
+            &relay.base_url(),
+            "--no-qr",
+        ],
+        state_dir.path(),
+    );
+    assert!(send_out.status.success());
+    let share_url = String::from_utf8(send_out.stdout)
+        .unwrap()
+        .trim()
+        .to_string();
+
+    let proxy = FaultProxy::start(
+        relay.addr,
+        ProxyFault::DropAfterNChunks {
+            method: "GET",
+            after_chunks: 2,
+        },
+    );
+    let fail_out = run_cli(
+        &[
+            "receive",
+            &share_url,
+            "--host",
+            &proxy.base_url(),
+            "-o",
+            output.to_str().expect("utf8"),
+        ],
+        state_dir.path(),
+    );
+    assert_eq!(fail_out.status.code(), Some(3));
+    assert!(part_path.exists());
+
+    // Corrupt preamble_hex in the download state JSON.
+    let states = list_state_files(state_dir.path());
+    assert_eq!(states.len(), 1);
+    let mut state_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&states[0]).expect("read state")).unwrap();
+    state_json["preamble_hex"] = serde_json::Value::String("not-valid-hex!!!".to_string());
+    fs::write(
+        &states[0],
+        serde_json::to_vec_pretty(&state_json).expect("serialize"),
+    )
+    .expect("write corrupted state");
+
+    // Re-run receive: must fail with crypto exit 4 and remove both .part and state.
+    proxy.disable_fault();
+    let corrupt_out = run_cli(
+        &[
+            "receive",
+            &share_url,
+            "--host",
+            &proxy.base_url(),
+            "-o",
+            output.to_str().expect("utf8"),
+        ],
+        state_dir.path(),
+    );
+    assert_eq!(
+        corrupt_out.status.code(),
+        Some(4),
+        "expected crypto exit 4, got {:?}, stderr={}",
+        corrupt_out.status,
+        String::from_utf8_lossy(&corrupt_out.stderr)
+    );
+    assert!(
+        !part_path.exists(),
+        "stale .part must be removed on corrupted resume preamble"
+    );
+    assert!(
+        list_state_files(state_dir.path()).is_empty(),
+        "corrupted download state must be removed"
+    );
+}

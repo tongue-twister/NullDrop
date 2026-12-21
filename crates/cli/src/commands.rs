@@ -26,7 +26,7 @@ use crate::state::{
 use crate::ui::{render_qr_unicode, ProgressBar};
 use crate::url::{
     build_share_url, decode_dek_fragment, default_output_filename, is_non_loopback_http,
-    parse_cancel_target, parse_share_url, resolve_host,
+    parse_cancel_target, parse_share_url, resolve_host, validate_drop_id,
 };
 
 #[derive(Debug, Serialize)]
@@ -409,7 +409,10 @@ fn create_drop_with_pow(
         }
         let counter = solve_pow(&challenge.nonce, challenge.difficulty, interrupted)?;
         match client.post_drops(&challenge.nonce, counter, interrupted) {
-            Ok(created) => return Ok(created.drop_id),
+            Ok(created) => {
+                return validate_drop_id(&created.drop_id)
+                    .map_err(|_| CliError::General("relay returned invalid drop_id".to_string()));
+            }
             Err(CliError::Relay {
                 status: 400,
                 ref code,
@@ -484,9 +487,19 @@ pub fn run_receive(opts: ReceiveOptions, interrupted: &AtomicBool) -> Result<(),
 
             let opener_opt = if st.next_chunk_index > 0 {
                 let preamble = hex::decode(&st.preamble_hex).map_err(|_| {
+                    cleanup_receive_failure(
+                        Path::new(&st.part_path),
+                        state_dir.as_deref(),
+                        &state_key,
+                    );
                     CliError::Crypto(crate::error::NON_ORACLE_CRYPTO_MSG.to_string())
                 })?;
                 let declared_len = st.declared_len.ok_or_else(|| {
+                    cleanup_receive_failure(
+                        Path::new(&st.part_path),
+                        state_dir.as_deref(),
+                        &state_key,
+                    );
                     CliError::Crypto(crate::error::NON_ORACLE_CRYPTO_MSG.to_string())
                 })?;
                 let opener = StreamOpener::resume(
@@ -703,12 +716,20 @@ pub fn run_receive(opts: ReceiveOptions, interrupted: &AtomicBool) -> Result<(),
     #[cfg(windows)]
     {
         if target_path.exists() && opts.force {
-            fs::remove_file(&target_path)
-                .map_err(|e| CliError::General(format!("failed to replace target file: {e}")))?;
+            if let Err(e) = fs::remove_file(&target_path) {
+                cleanup_receive_failure(&final_part_path, state_dir.as_deref(), &state_key);
+                return Err(CliError::General(format!(
+                    "failed to replace target file: {e}"
+                )));
+            }
         }
     }
-    fs::rename(&final_part_path, &target_path)
-        .map_err(|e| CliError::General(format!("failed to move decrypted file into place: {e}")))?;
+    if let Err(e) = fs::rename(&final_part_path, &target_path) {
+        cleanup_receive_failure(&final_part_path, state_dir.as_deref(), &state_key);
+        return Err(CliError::General(format!(
+            "failed to move decrypted file into place: {e}"
+        )));
+    }
 
     // Best-effort DELETE after verified save; remove download resume state.
     let _ = client.delete_drop(&parsed.drop_id, interrupted);

@@ -49,8 +49,8 @@ impl CliError {
     pub fn from_relay_status(status: u16, code: String, message: String) -> Self {
         Self::Relay {
             status,
-            code,
-            message,
+            code: sanitize_untrusted_text(&code),
+            message: sanitize_untrusted_text(&message),
         }
     }
 
@@ -83,6 +83,10 @@ impl CliError {
             Self::Relay { code, message, .. } => format!("{code}: {message}"),
         }
     }
+}
+
+pub fn sanitize_untrusted_text(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).collect()
 }
 
 pub fn map_relay_exit_code(status: u16, code: &str) -> u8 {
