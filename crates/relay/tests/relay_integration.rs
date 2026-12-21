@@ -1,0 +1,894 @@
+//! Deterministic integration tests for `nulldrop-relay`.
+//! Uses temp SQLite + temp dir + FakeClock + explicit sweep_expired(now). No sleeps.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use axum::http::{header, Method, Request, StatusCode};
+use axum::Router;
+use serde_json::{json, Value};
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+use nulldrop_relay::clock::{Clock, FakeClock};
+use nulldrop_relay::config::{ConfigError, RelayConfig, MAX_CHUNK_BYTES};
+use nulldrop_relay::handlers::{build_router, AppState};
+use nulldrop_relay::ids::parse_drop_id;
+use nulldrop_relay::pow::{decode_nonce_hex, verify_pow};
+
+const START_EPOCH: i64 = 1_700_000_000;
+
+struct TestHarness {
+    _dir: TempDir,
+    clock: Arc<FakeClock>,
+    state: AppState,
+    router: Router,
+}
+
+impl TestHarness {
+    fn new(mut config: RelayConfig) -> Self {
+        let dir = TempDir::new().expect("tempdir");
+        config.data_dir = dir.path().to_path_buf();
+        config.validate().expect("valid config");
+        let clock = Arc::new(FakeClock::new(START_EPOCH));
+        let state = AppState::new(config, clock.clone()).expect("app state");
+        let router = build_router(state.clone());
+        Self {
+            _dir: dir,
+            clock,
+            state,
+            router,
+        }
+    }
+
+    fn default_fast_pow() -> Self {
+        let cfg = RelayConfig {
+            pow_difficulty: 4,
+            pow_adaptive_threshold: 30,
+            pow_max_difficulty: 24,
+            ..RelayConfig::default()
+        };
+        Self::new(cfg)
+    }
+
+    async fn send(&self, req: Request<Body>) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+        let resp = self
+            .router
+            .clone()
+            .oneshot(req)
+            .await
+            .expect("router oneshot");
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .expect("body bytes")
+            .to_vec();
+        (status, headers, bytes)
+    }
+
+    fn req_from(&self, method: Method, uri: &str, ip: IpAddr, body: Body) -> Request<Body> {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .body(body)
+            .expect("request");
+        req.extensions_mut()
+            .insert(ConnectInfo(SocketAddr::new(ip, 12345)));
+        req
+    }
+
+    async fn get_challenge(&self, ip: IpAddr) -> (String, u8) {
+        let req = self.req_from(Method::POST, "/v1/pow/challenge", ip, Body::empty());
+        let (status, _, bytes) = self.send(req).await;
+        assert_eq!(status, StatusCode::OK);
+        let v: Value = serde_json::from_slice(&bytes).expect("json");
+        let nonce = v["data"]["nonce"].as_str().expect("nonce").to_string();
+        let diff = v["data"]["difficulty"].as_u64().expect("diff") as u8;
+        (nonce, diff)
+    }
+
+    async fn create_drop_with_ip(&self, ip: IpAddr) -> String {
+        let (nonce, diff) = self.get_challenge(ip).await;
+        let counter = solve_pow(&nonce, diff);
+        let body = serde_json::to_vec(&json!({
+            "pow": { "nonce": nonce, "counter": counter }
+        }))
+        .expect("json");
+        let req = self.req_from(Method::POST, "/v1/drops", ip, Body::from(body));
+        let (status, _, bytes) = self.send(req).await;
+        assert_eq!(status, StatusCode::OK);
+        let v: Value = serde_json::from_slice(&bytes).expect("json");
+        v["data"]["drop_id"].as_str().expect("drop_id").to_string()
+    }
+}
+
+fn solve_pow(nonce_hex: &str, difficulty: u8) -> u64 {
+    let nonce_bytes = decode_nonce_hex(nonce_hex).expect("valid nonce");
+    for c in 0u64.. {
+        if verify_pow(&nonce_bytes, c, difficulty) {
+            return c;
+        }
+    }
+    unreachable!("pow solution exists")
+}
+
+fn ip_v4(last: u8) -> IpAddr {
+    IpAddr::V4(Ipv4Addr::new(10, 0, 0, last))
+}
+
+#[tokio::test]
+async fn upload_claim_repeatable_download_and_second_claim_410() {
+    let h = TestHarness::default_fast_pow();
+    let ip = ip_v4(1);
+    let drop_id = h.create_drop_with_ip(ip).await;
+
+    // Claim while uploading -> 409 DROP_NOT_READY
+    let (status, _, bytes) = h
+        .send(h.req_from(
+            Method::POST,
+            &format!("/v1/drops/{drop_id}/claim"),
+            ip,
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "DROP_NOT_READY");
+
+    // GET while uploading -> 409 DROP_NOT_READY
+    let (status, _, bytes) = h
+        .send(h.req_from(
+            Method::GET,
+            &format!("/v1/drops/{drop_id}/chunks/0"),
+            ip,
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "DROP_NOT_READY");
+
+    // Upload chunk 0 (non-final) and chunk 1 (final=true)
+    let c0 = b"opaque-chunk-zero-bytes".to_vec();
+    let c1 = b"opaque-chunk-one-final".to_vec();
+    let (status, _, bytes) = h
+        .send(h.req_from(
+            Method::PUT,
+            &format!("/v1/drops/{drop_id}/chunks/0"),
+            ip,
+            Body::from(c0.clone()),
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["data"]["index"], 0);
+    assert_eq!(v["data"]["bytes"], c0.len());
+    assert_eq!(v["data"]["finalized"], false);
+
+    let (status, _, bytes) = h
+        .send(h.req_from(
+            Method::PUT,
+            &format!("/v1/drops/{drop_id}/chunks/1?final=true"),
+            ip,
+            Body::from(c1.clone()),
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["data"]["index"], 1);
+    assert_eq!(v["data"]["bytes"], c1.len());
+    assert_eq!(v["data"]["finalized"], true);
+
+    // GET while ready (not yet claimed) -> 409 DROP_NOT_READY
+    let (status, _, _) = h
+        .send(h.req_from(
+            Method::GET,
+            &format!("/v1/drops/{drop_id}/chunks/0"),
+            ip,
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Claim -> 200 OK
+    let (status, _, bytes) = h
+        .send(h.req_from(
+            Method::POST,
+            &format!("/v1/drops/{drop_id}/claim"),
+            ip,
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        v["data"]["download_url"],
+        format!("/v1/drops/{drop_id}/chunks")
+    );
+    assert_eq!(v["data"]["chunk_count"], 2);
+    assert_eq!(v["data"]["total_ciphertext_bytes"], c0.len() + c1.len());
+    assert!(v["data"]["expires_at"].as_str().unwrap().ends_with('Z'));
+
+    // Download chunks twice (resume support; last chunk GET does not delete)
+    for _ in 0..2 {
+        let (s0, h0, b0) = h
+            .send(h.req_from(
+                Method::GET,
+                &format!("/v1/drops/{drop_id}/chunks/0"),
+                ip,
+                Body::empty(),
+            ))
+            .await;
+        assert_eq!(s0, StatusCode::OK);
+        assert_eq!(
+            h0.get(header::CONTENT_TYPE).unwrap(),
+            "application/octet-stream"
+        );
+        assert_eq!(b0, c0);
+
+        let (s1, h1, b1) = h
+            .send(h.req_from(
+                Method::GET,
+                &format!("/v1/drops/{drop_id}/chunks/1"),
+                ip,
+                Body::empty(),
+            ))
+            .await;
+        assert_eq!(s1, StatusCode::OK);
+        assert_eq!(
+            h1.get(header::CONTENT_TYPE).unwrap(),
+            "application/octet-stream"
+        );
+        assert_eq!(b1, c1);
+    }
+
+    // Second claim while claimed -> 410 DROP_GONE
+    let (status, _, bytes) = h
+        .send(h.req_from(
+            Method::POST,
+            &format!("/v1/drops/{drop_id}/claim"),
+            ip_v4(2),
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(status, StatusCode::GONE);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "DROP_GONE");
+}
+
+#[tokio::test]
+async fn concurrent_claim_race_has_exactly_one_winner() {
+    let h = Arc::new(TestHarness::default_fast_pow());
+    let drop_id = h.create_drop_with_ip(ip_v4(1)).await;
+
+    let (status, _, _) = h
+        .send(h.req_from(
+            Method::PUT,
+            &format!("/v1/drops/{drop_id}/chunks/0?final=true"),
+            ip_v4(1),
+            Body::from(vec![0xAAu8; 64]),
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let mut handles = Vec::new();
+    for i in 0..8u8 {
+        let h_clone = Arc::clone(&h);
+        let id_clone = drop_id.clone();
+        handles.push(tokio::spawn(async move {
+            let (status, _, bytes) = h_clone
+                .send(h_clone.req_from(
+                    Method::POST,
+                    &format!("/v1/drops/{id_clone}/claim"),
+                    ip_v4(10 + i),
+                    Body::empty(),
+                ))
+                .await;
+            (status, bytes)
+        }));
+    }
+
+    let mut winners = 0usize;
+    let mut losers = 0usize;
+    for handle in handles {
+        let (status, bytes) = handle.await.unwrap();
+        match status {
+            StatusCode::OK => winners += 1,
+            StatusCode::GONE => {
+                let v: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(v["error"]["code"], "DROP_GONE");
+                losers += 1;
+            }
+            other => panic!("unexpected status in claim race: {other}"),
+        }
+    }
+
+    assert_eq!(winners, 1);
+    assert_eq!(losers, 7);
+}
+
+#[tokio::test]
+async fn grace_expiry_deletes_rows_and_unlinks_file_sync_and_sweep() {
+    let h = TestHarness::default_fast_pow();
+    let ip = ip_v4(1);
+
+    // Drop A: tested via in-request sync expiry
+    let drop_a = h.create_drop_with_ip(ip).await;
+    let key_a = parse_drop_id(&drop_a).unwrap();
+    let (s, _, _) = h
+        .send(h.req_from(
+            Method::PUT,
+            &format!("/v1/drops/{drop_a}/chunks/0?final=true"),
+            ip,
+            Body::from(vec![1u8; 32]),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _, _) = h
+        .send(h.req_from(
+            Method::POST,
+            &format!("/v1/drops/{drop_a}/claim"),
+            ip,
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(h.state.store.blob_path(&key_a.db_key).exists());
+
+    // Drop B: tested via explicit sweep_expired(now)
+    let drop_b = h.create_drop_with_ip(ip_v4(2)).await;
+    let key_b = parse_drop_id(&drop_b).unwrap();
+    let (s, _, _) = h
+        .send(h.req_from(
+            Method::PUT,
+            &format!("/v1/drops/{drop_b}/chunks/0?final=true"),
+            ip_v4(2),
+            Body::from(vec![2u8; 32]),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _, _) = h
+        .send(h.req_from(
+            Method::POST,
+            &format!("/v1/drops/{drop_b}/claim"),
+            ip_v4(2),
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(h.state.store.blob_path(&key_b.db_key).exists());
+
+    // At t + 299s, still downloadable
+    h.clock.advance(299);
+    let (s, _, _) = h
+        .send(h.req_from(
+            Method::GET,
+            &format!("/v1/drops/{drop_a}/chunks/0"),
+            ip,
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+
+    // At t + 300s (grace expired), in-request GET deletes drop A synchronously
+    h.clock.advance(1);
+    let (s, _, bytes) = h
+        .send(h.req_from(
+            Method::GET,
+            &format!("/v1/drops/{drop_a}/chunks/0"),
+            ip,
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "DROP_NOT_FOUND");
+    assert!(!h.state.store.blob_path(&key_a.db_key).exists());
+
+    // Explicit sweep deletes drop B
+    let report = h.state.sweep_expired(h.clock.now_secs()).unwrap();
+    assert_eq!(report.drops_deleted, 1);
+    assert!(!h.state.store.blob_path(&key_b.db_key).exists());
+
+    // Subsequent claim on deleted drop B -> 404 DROP_NOT_FOUND (no tombstones)
+    let (s, _, bytes) = h
+        .send(h.req_from(
+            Method::POST,
+            &format!("/v1/drops/{drop_b}/claim"),
+            ip_v4(2),
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "DROP_NOT_FOUND");
+}
+
+#[tokio::test]
+async fn unclaimed_ttl_expiry_deletes_rows_and_unlinks_file() {
+    let h = TestHarness::default_fast_pow();
+    let ip = ip_v4(1);
+    let drop_id = h.create_drop_with_ip(ip).await;
+    let key = parse_drop_id(&drop_id).unwrap();
+
+    let (s, _, _) = h
+        .send(h.req_from(
+            Method::PUT,
+            &format!("/v1/drops/{drop_id}/chunks/0?final=true"),
+            ip,
+            Body::from(vec![9u8; 48]),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(h.state.store.blob_path(&key.db_key).exists());
+
+    // Advance past 86400s unclaimed TTL
+    h.clock.advance(86_400);
+    let report = h.state.sweep_expired(h.clock.now_secs()).unwrap();
+    assert_eq!(report.drops_deleted, 1);
+    assert!(!h.state.store.blob_path(&key.db_key).exists());
+
+    let (s, _, _) = h
+        .send(h.req_from(
+            Method::POST,
+            &format!("/v1/drops/{drop_id}/claim"),
+            ip,
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn delete_removes_rows_and_file_in_all_states() {
+    let h = TestHarness::default_fast_pow();
+
+    // 1. uploading
+    let d1 = h.create_drop_with_ip(ip_v4(1)).await;
+    let k1 = parse_drop_id(&d1).unwrap();
+    let _ = h
+        .send(h.req_from(
+            Method::PUT,
+            &format!("/v1/drops/{d1}/chunks/0"),
+            ip_v4(1),
+            Body::from(vec![1u8; 16]),
+        ))
+        .await;
+    assert!(h.state.store.blob_path(&k1.db_key).exists());
+    let (s, _, bytes) = h
+        .send(h.req_from(
+            Method::DELETE,
+            &format!("/v1/drops/{d1}"),
+            ip_v4(1),
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["data"]["deleted"], true);
+    assert!(!h.state.store.blob_path(&k1.db_key).exists());
+
+    // 2. ready
+    let d2 = h.create_drop_with_ip(ip_v4(2)).await;
+    let k2 = parse_drop_id(&d2).unwrap();
+    let _ = h
+        .send(h.req_from(
+            Method::PUT,
+            &format!("/v1/drops/{d2}/chunks/0?final=true"),
+            ip_v4(2),
+            Body::from(vec![2u8; 16]),
+        ))
+        .await;
+    assert!(h.state.store.blob_path(&k2.db_key).exists());
+    let (s, _, _) = h
+        .send(h.req_from(
+            Method::DELETE,
+            &format!("/v1/drops/{d2}"),
+            ip_v4(2),
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(!h.state.store.blob_path(&k2.db_key).exists());
+
+    // 3. claimed
+    let d3 = h.create_drop_with_ip(ip_v4(3)).await;
+    let k3 = parse_drop_id(&d3).unwrap();
+    let _ = h
+        .send(h.req_from(
+            Method::PUT,
+            &format!("/v1/drops/{d3}/chunks/0?final=true"),
+            ip_v4(3),
+            Body::from(vec![3u8; 16]),
+        ))
+        .await;
+    let _ = h
+        .send(h.req_from(
+            Method::POST,
+            &format!("/v1/drops/{d3}/claim"),
+            ip_v4(3),
+            Body::empty(),
+        ))
+        .await;
+    let (s, _, _) = h
+        .send(h.req_from(
+            Method::DELETE,
+            &format!("/v1/drops/{d3}"),
+            ip_v4(3),
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(!h.state.store.blob_path(&k3.db_key).exists());
+
+    // Deleting again -> 404 DROP_NOT_FOUND
+    let (s, _, bytes) = h
+        .send(h.req_from(
+            Method::DELETE,
+            &format!("/v1/drops/{d3}"),
+            ip_v4(3),
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "DROP_NOT_FOUND");
+}
+
+#[tokio::test]
+async fn pow_invalid_expired_reused_and_adaptive_difficulty() {
+    let cfg = RelayConfig {
+        pow_difficulty: 4,
+        pow_adaptive_threshold: 2,
+        pow_max_difficulty: 6,
+        pow_ttl_secs: 120,
+        ..RelayConfig::default()
+    };
+    let h = TestHarness::new(cfg);
+
+    // Unknown nonce -> 400 POW_EXPIRED
+    let bad_body = serde_json::to_vec(&json!({
+        "pow": { "nonce": "00".repeat(32), "counter": 0 }
+    }))
+    .unwrap();
+    let (s, _, bytes) = h
+        .send(h.req_from(Method::POST, "/v1/drops", ip_v4(1), Body::from(bad_body)))
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "POW_EXPIRED");
+
+    // Malformed nonce -> 400 POW_INVALID
+    let malformed = serde_json::to_vec(&json!({
+        "pow": { "nonce": "not-hex", "counter": 0 }
+    }))
+    .unwrap();
+    let (s, _, bytes) = h
+        .send(h.req_from(Method::POST, "/v1/drops", ip_v4(1), Body::from(malformed)))
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "POW_INVALID");
+
+    // Invalid counter for valid challenge -> 400 POW_INVALID (does not burn challenge)
+    let (nonce_a, diff_a) = h.get_challenge(ip_v4(2)).await;
+    assert_eq!(diff_a, 4);
+    let nonce_bytes = decode_nonce_hex(&nonce_a).unwrap();
+    let bad_counter = (0u64..)
+        .find(|&c| !verify_pow(&nonce_bytes, c, diff_a))
+        .unwrap();
+    let body = serde_json::to_vec(&json!({
+        "pow": { "nonce": nonce_a, "counter": bad_counter }
+    }))
+    .unwrap();
+    let (s, _, bytes) = h
+        .send(h.req_from(Method::POST, "/v1/drops", ip_v4(2), Body::from(body)))
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "POW_INVALID");
+
+    // Same challenge with valid counter succeeds, then reuse fails with 400 POW_EXPIRED
+    let good_counter = solve_pow(&nonce_a, diff_a);
+    let good_body = serde_json::to_vec(&json!({
+        "pow": { "nonce": nonce_a, "counter": good_counter }
+    }))
+    .unwrap();
+    let (s, _, _) = h
+        .send(h.req_from(
+            Method::POST,
+            "/v1/drops",
+            ip_v4(2),
+            Body::from(good_body.clone()),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+
+    let (s, _, bytes) = h
+        .send(h.req_from(Method::POST, "/v1/drops", ip_v4(2), Body::from(good_body)))
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "POW_EXPIRED");
+
+    // Issue an early challenge (diff=4) before adaptive difficulty rises
+    let (early_nonce, early_diff) = h.get_challenge(ip_v4(3)).await;
+    assert_eq!(early_diff, 4);
+
+    // Create 1 more drop (total 2 in window) -> adaptive difficulty becomes 5
+    let _ = h.create_drop_with_ip(ip_v4(4)).await;
+    let (_, diff_5) = h.get_challenge(ip_v4(5)).await;
+    assert_eq!(diff_5, 5);
+
+    // Create 2 more drops (total 4 in window) -> adaptive difficulty becomes 6 (cap)
+    let _ = h.create_drop_with_ip(ip_v4(6)).await;
+    let _ = h.create_drop_with_ip(ip_v4(7)).await;
+    let (_, diff_6) = h.get_challenge(ip_v4(8)).await;
+    assert_eq!(diff_6, 6);
+
+    // Early challenge still verifies against its stored difficulty (4), not current (6)
+    let early_counter = solve_pow(&early_nonce, 4);
+    let early_body = serde_json::to_vec(&json!({
+        "pow": { "nonce": early_nonce, "counter": early_counter }
+    }))
+    .unwrap();
+    let (s, _, _) = h
+        .send(h.req_from(Method::POST, "/v1/drops", ip_v4(3), Body::from(early_body)))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+
+    // Expired challenge -> 400 POW_EXPIRED
+    let (exp_nonce, exp_diff) = h.get_challenge(ip_v4(9)).await;
+    let exp_counter = solve_pow(&exp_nonce, exp_diff);
+    h.clock.advance(120);
+    let exp_body = serde_json::to_vec(&json!({
+        "pow": { "nonce": exp_nonce, "counter": exp_counter }
+    }))
+    .unwrap();
+    let (s, _, bytes) = h
+        .send(h.req_from(Method::POST, "/v1/drops", ip_v4(9), Body::from(exp_body)))
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "POW_EXPIRED");
+}
+
+#[tokio::test]
+async fn rate_limit_challenge_control_and_chunk_exclusion() {
+    let h = TestHarness::default_fast_pow();
+    let ip = ip_v4(20);
+
+    // Challenge bucket: 20 succeed, 21st -> 429 RATE_LIMITED with Retry-After
+    for _ in 0..20 {
+        let (s, _, _) = h
+            .send(h.req_from(Method::POST, "/v1/pow/challenge", ip, Body::empty()))
+            .await;
+        assert_eq!(s, StatusCode::OK);
+    }
+    let (s, headers, bytes) = h
+        .send(h.req_from(Method::POST, "/v1/pow/challenge", ip, Body::empty()))
+        .await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
+    let retry_after: i64 = headers
+        .get(header::RETRY_AFTER)
+        .expect("Retry-After header")
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(retry_after >= 1);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "RATE_LIMITED");
+
+    // Advance clock by Retry-After -> next challenge succeeds
+    h.clock.advance(retry_after);
+    let (s, _, _) = h
+        .send(h.req_from(Method::POST, "/v1/pow/challenge", ip, Body::empty()))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+
+    // Control bucket: 10 requests succeed/processed, 11th -> 429 RATE_LIMITED
+    let ip_ctrl = ip_v4(21);
+    let fake_id = "AAAAAAAAAAAAAAAAAAAAAA"; // valid 22-char base64url (16 zero bytes)
+    for _ in 0..10 {
+        let (s, _, _) = h
+            .send(h.req_from(
+                Method::DELETE,
+                &format!("/v1/drops/{fake_id}"),
+                ip_ctrl,
+                Body::empty(),
+            ))
+            .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+    }
+    let (s, headers, bytes) = h
+        .send(h.req_from(
+            Method::DELETE,
+            &format!("/v1/drops/{fake_id}"),
+            ip_ctrl,
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
+    assert!(headers.contains_key(header::RETRY_AFTER));
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "RATE_LIMITED");
+
+    // Chunk GET/PUT excluded from rate limit: 25 GETs in same second all succeed
+    let ip_chunk = ip_v4(22);
+    let drop_id = h.create_drop_with_ip(ip_chunk).await;
+    let _ = h
+        .send(h.req_from(
+            Method::PUT,
+            &format!("/v1/drops/{drop_id}/chunks/0?final=true"),
+            ip_chunk,
+            Body::from(vec![7u8; 16]),
+        ))
+        .await;
+    let _ = h
+        .send(h.req_from(
+            Method::POST,
+            &format!("/v1/drops/{drop_id}/claim"),
+            ip_chunk,
+            Body::empty(),
+        ))
+        .await;
+    for _ in 0..25 {
+        let (s, _, _) = h
+            .send(h.req_from(
+                Method::GET,
+                &format!("/v1/drops/{drop_id}/chunks/0"),
+                ip_chunk,
+                Body::empty(),
+            ))
+            .await;
+        assert_eq!(s, StatusCode::OK);
+    }
+}
+
+#[tokio::test]
+async fn chunk_contiguity_finalized_sizes_and_not_found() {
+    let cfg = RelayConfig {
+        pow_difficulty: 4,
+        max_drop_bytes: 100,
+        ..RelayConfig::default()
+    };
+    let h = TestHarness::new(cfg);
+    let ip = ip_v4(30);
+    let drop_id = h.create_drop_with_ip(ip).await;
+
+    // Out-of-order chunk (index 1 before 0) -> 409 CHUNK_OUT_OF_ORDER
+    let (s, _, bytes) = h
+        .send(h.req_from(
+            Method::PUT,
+            &format!("/v1/drops/{drop_id}/chunks/1"),
+            ip,
+            Body::from(vec![1u8; 10]),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "CHUNK_OUT_OF_ORDER");
+
+    // 0-byte chunk -> 413 CHUNK_TOO_LARGE
+    let (s, _, bytes) = h
+        .send(h.req_from(
+            Method::PUT,
+            &format!("/v1/drops/{drop_id}/chunks/0"),
+            ip,
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "CHUNK_TOO_LARGE");
+
+    // >65592-byte chunk -> 413 CHUNK_TOO_LARGE
+    let (s, _, bytes) = h
+        .send(h.req_from(
+            Method::PUT,
+            &format!("/v1/drops/{drop_id}/chunks/0"),
+            ip,
+            Body::from(vec![0u8; MAX_CHUNK_BYTES + 1]),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "CHUNK_TOO_LARGE");
+
+    // Upload 60 bytes (ok), then 50 bytes -> exceeds max_drop_bytes=100 -> 413 DROP_TOO_LARGE
+    let (s, _, _) = h
+        .send(h.req_from(
+            Method::PUT,
+            &format!("/v1/drops/{drop_id}/chunks/0"),
+            ip,
+            Body::from(vec![1u8; 60]),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+
+    let (s, _, bytes) = h
+        .send(h.req_from(
+            Method::PUT,
+            &format!("/v1/drops/{drop_id}/chunks/1"),
+            ip,
+            Body::from(vec![2u8; 50]),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "DROP_TOO_LARGE");
+
+    // Finalize with 40 bytes (total = 100, ok)
+    let (s, _, _) = h
+        .send(h.req_from(
+            Method::PUT,
+            &format!("/v1/drops/{drop_id}/chunks/1?final=true"),
+            ip,
+            Body::from(vec![3u8; 40]),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+
+    // PUT after finalized -> 409 DROP_FINALIZED
+    let (s, _, bytes) = h
+        .send(h.req_from(
+            Method::PUT,
+            &format!("/v1/drops/{drop_id}/chunks/2"),
+            ip,
+            Body::from(vec![4u8; 1]),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "DROP_FINALIZED");
+
+    // Claim then GET out-of-range index 2 -> 404 CHUNK_NOT_FOUND
+    let (s, _, _) = h
+        .send(h.req_from(
+            Method::POST,
+            &format!("/v1/drops/{drop_id}/claim"),
+            ip,
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+
+    let (s, _, bytes) = h
+        .send(h.req_from(
+            Method::GET,
+            &format!("/v1/drops/{drop_id}/chunks/2"),
+            ip,
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "CHUNK_NOT_FOUND");
+
+    // Invalid drop_id -> 400 BAD_REQUEST
+    let (s, _, bytes) = h
+        .send(h.req_from(
+            Method::GET,
+            "/v1/drops/not-valid-id/chunks/0",
+            ip,
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "BAD_REQUEST");
+}
+
+#[test]
+fn config_rejects_grace_secs_above_300() {
+    let cfg = RelayConfig {
+        grace_secs: 301,
+        ..RelayConfig::default()
+    };
+    let err = cfg.validate().unwrap_err();
+    assert!(matches!(err, ConfigError::GraceTooLarge(301)));
+}

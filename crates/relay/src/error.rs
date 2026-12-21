@@ -1,0 +1,123 @@
+//! JSON response envelope and normative error codes (docs/API.md §1.1, §1.3).
+
+use axum::http::{header, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde::Serialize;
+
+#[derive(Debug, Serialize)]
+pub struct EmptyMeta {}
+
+#[derive(Debug, Serialize)]
+pub struct ErrorBody {
+    pub code: &'static str,
+    pub message: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Envelope<T: Serialize> {
+    pub data: Option<T>,
+    pub error: Option<ErrorBody>,
+    pub meta: EmptyMeta,
+}
+
+impl<T: Serialize> Envelope<T> {
+    pub fn ok(data: T) -> Json<Self> {
+        Json(Self {
+            data: Some(data),
+            error: None,
+            meta: EmptyMeta {},
+        })
+    }
+}
+
+#[derive(Debug)]
+pub enum ApiError {
+    BadRequest(String),
+    PowInvalid(String),
+    PowExpired(String),
+    DropNotFound,
+    ChunkNotFound,
+    DropNotReady(String),
+    DropFinalized,
+    ChunkOutOfOrder,
+    DropGone,
+    ChunkTooLarge,
+    DropTooLarge,
+    RateLimited { retry_after_secs: u64 },
+    Internal,
+}
+
+impl ApiError {
+    pub fn status(&self) -> StatusCode {
+        match self {
+            Self::BadRequest(_) | Self::PowInvalid(_) | Self::PowExpired(_) => {
+                StatusCode::BAD_REQUEST
+            }
+            Self::DropNotFound | Self::ChunkNotFound => StatusCode::NOT_FOUND,
+            Self::DropNotReady(_) | Self::DropFinalized | Self::ChunkOutOfOrder => {
+                StatusCode::CONFLICT
+            }
+            Self::DropGone => StatusCode::GONE,
+            Self::ChunkTooLarge | Self::DropTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
+            Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::BadRequest(_) => "BAD_REQUEST",
+            Self::PowInvalid(_) => "POW_INVALID",
+            Self::PowExpired(_) => "POW_EXPIRED",
+            Self::DropNotFound => "DROP_NOT_FOUND",
+            Self::ChunkNotFound => "CHUNK_NOT_FOUND",
+            Self::DropNotReady(_) => "DROP_NOT_READY",
+            Self::DropFinalized => "DROP_FINALIZED",
+            Self::ChunkOutOfOrder => "CHUNK_OUT_OF_ORDER",
+            Self::DropGone => "DROP_GONE",
+            Self::ChunkTooLarge => "CHUNK_TOO_LARGE",
+            Self::DropTooLarge => "DROP_TOO_LARGE",
+            Self::RateLimited { .. } => "RATE_LIMITED",
+            Self::Internal => "INTERNAL_ERROR",
+        }
+    }
+
+    fn message(&self) -> String {
+        match self {
+            Self::BadRequest(m) | Self::PowInvalid(m) | Self::PowExpired(m) => m.clone(),
+            Self::DropNotFound => "drop not found".to_string(),
+            Self::ChunkNotFound => "chunk not found".to_string(),
+            Self::DropNotReady(m) => m.clone(),
+            Self::DropFinalized => "drop is already finalized".to_string(),
+            Self::ChunkOutOfOrder => "chunk index does not match next expected index".to_string(),
+            Self::DropGone => "drop has already been claimed".to_string(),
+            Self::ChunkTooLarge => "chunk must be between 1 and 65592 bytes".to_string(),
+            Self::DropTooLarge => "drop exceeds maximum allowed size".to_string(),
+            Self::RateLimited { .. } => "rate limit exceeded".to_string(),
+            Self::Internal => "internal server error".to_string(),
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let status = self.status();
+        let body = Envelope::<serde_json::Value> {
+            data: None,
+            error: Some(ErrorBody {
+                code: self.code(),
+                message: self.message(),
+            }),
+            meta: EmptyMeta {},
+        };
+
+        let mut resp = (status, Json(body)).into_response();
+        if let Self::RateLimited { retry_after_secs } = self {
+            if let Ok(val) = HeaderValue::from_str(&retry_after_secs.max(1).to_string()) {
+                resp.headers_mut().insert(header::RETRY_AFTER, val);
+            }
+        }
+        resp
+    }
+}

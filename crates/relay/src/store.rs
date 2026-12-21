@@ -1,0 +1,641 @@
+//! Blind SQLite + per-drop blob file storage (docs/API.md §2).
+//!
+//! All chunk bytes are stored as opaque octets in `<data_dir>/drops/<db_key>`.
+//! The relay never parses or inspects chunk contents.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use serde::Serialize;
+
+use crate::config::{RelayConfig, MAX_GRACE_SECS};
+use crate::error::ApiError;
+use crate::ids::{ct_eq_db_key, generate_drop_id, DropKey};
+use crate::pow::{compute_adaptive_difficulty, decode_nonce_hex, generate_nonce_hex, verify_pow};
+
+const SCHEMA_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS drops (
+    db_key        TEXT PRIMARY KEY,
+    state         TEXT NOT NULL CHECK (state IN ('uploading', 'ready', 'claimed')),
+    created_at    INTEGER NOT NULL,
+    claimed_at    INTEGER,
+    expires_at    INTEGER NOT NULL,
+    chunk_count   INTEGER NOT NULL DEFAULT 0,
+    total_bytes   INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS chunks (
+    db_key  TEXT NOT NULL,
+    idx     INTEGER NOT NULL,
+    offset  INTEGER NOT NULL,
+    len     INTEGER NOT NULL,
+    PRIMARY KEY (db_key, idx),
+    FOREIGN KEY (db_key) REFERENCES drops(db_key) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS pow_challenges (
+    nonce       TEXT PRIMARY KEY,
+    difficulty  INTEGER NOT NULL,
+    created_at  INTEGER NOT NULL,
+    expires_at  INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS drop_creation_events (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at  INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_drop_creation_events_created_at
+    ON drop_creation_events(created_at);
+"#;
+
+#[derive(Debug)]
+struct DropRow {
+    db_key: String,
+    state: String,
+    expires_at: i64,
+    chunk_count: u64,
+    total_bytes: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChallengeRecord {
+    pub nonce: String,
+    pub difficulty: u8,
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct CreatedDrop {
+    pub raw_drop_id: String,
+    pub log_id: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClaimOutcome {
+    pub expires_at: i64,
+    pub chunk_count: u64,
+    pub total_ciphertext_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SweepReport {
+    pub drops_deleted: u64,
+    pub challenges_deleted: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RelayStats {
+    pub drops_uploading: u64,
+    pub drops_ready: u64,
+    pub drops_claimed: u64,
+    pub total_ciphertext_bytes: u64,
+    pub active_pow_challenges: u64,
+}
+
+#[derive(Debug)]
+pub struct Store {
+    conn: Mutex<Connection>,
+    drops_dir: PathBuf,
+    config: RelayConfig,
+}
+
+impl Store {
+    pub fn open(config: RelayConfig) -> Result<Self, ApiError> {
+        fs::create_dir_all(&config.data_dir).map_err(|_| ApiError::Internal)?;
+        let drops_dir = config.data_dir.join("drops");
+        fs::create_dir_all(&drops_dir).map_err(|_| ApiError::Internal)?;
+
+        let db_path = config.data_dir.join("relay.db");
+        let conn = Connection::open(db_path).map_err(|_| ApiError::Internal)?;
+        conn.execute_batch(
+            "PRAGMA temp_store = MEMORY;
+             PRAGMA journal_mode = WAL;
+             PRAGMA foreign_keys = ON;
+             PRAGMA busy_timeout = 5000;",
+        )
+        .map_err(|_| ApiError::Internal)?;
+        conn.execute_batch(SCHEMA_SQL)
+            .map_err(|_| ApiError::Internal)?;
+
+        Ok(Self {
+            conn: Mutex::new(conn),
+            drops_dir,
+            config,
+        })
+    }
+
+    pub fn drops_dir(&self) -> &Path {
+        &self.drops_dir
+    }
+
+    pub fn blob_path(&self, db_key: &str) -> PathBuf {
+        self.drops_dir.join(db_key)
+    }
+
+    pub fn issue_pow_challenge(&self, now_secs: i64) -> Result<ChallengeRecord, ApiError> {
+        let mut conn = self.conn.lock().map_err(|_| ApiError::Internal)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| ApiError::Internal)?;
+
+        let window_start = now_secs.saturating_sub(60);
+        tx.execute(
+            "DELETE FROM drop_creation_events WHERE created_at < ?1",
+            params![window_start],
+        )
+        .map_err(|_| ApiError::Internal)?;
+        tx.execute(
+            "DELETE FROM pow_challenges WHERE expires_at <= ?1",
+            params![now_secs],
+        )
+        .map_err(|_| ApiError::Internal)?;
+
+        let window_count: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM drop_creation_events WHERE created_at >= ?1",
+                params![window_start],
+                |row| row.get(0),
+            )
+            .map_err(|_| ApiError::Internal)?;
+
+        let difficulty = compute_adaptive_difficulty(
+            self.config.pow_difficulty,
+            self.config.pow_adaptive_threshold,
+            self.config.pow_max_difficulty,
+            u64::try_from(window_count).unwrap_or(0),
+        );
+
+        let nonce = generate_nonce_hex()?;
+        let expires_at = now_secs.saturating_add(
+            i64::try_from(self.config.pow_ttl_secs).map_err(|_| ApiError::Internal)?,
+        );
+
+        tx.execute(
+            "INSERT INTO pow_challenges (nonce, difficulty, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![&nonce, i64::from(difficulty), now_secs, expires_at],
+        )
+        .map_err(|_| ApiError::Internal)?;
+
+        tx.commit().map_err(|_| ApiError::Internal)?;
+
+        Ok(ChallengeRecord {
+            nonce,
+            difficulty,
+            expires_at,
+        })
+    }
+
+    pub fn create_drop(
+        &self,
+        nonce_hex: &str,
+        counter: u64,
+        now_secs: i64,
+    ) -> Result<CreatedDrop, ApiError> {
+        let nonce_bytes = decode_nonce_hex(nonce_hex)?;
+
+        let mut conn = self.conn.lock().map_err(|_| ApiError::Internal)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| ApiError::Internal)?;
+
+        let challenge: Option<(i64, i64)> = tx
+            .query_row(
+                "SELECT difficulty, expires_at FROM pow_challenges WHERE nonce = ?1",
+                params![nonce_hex],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|_| ApiError::Internal)?;
+
+        let Some((difficulty_i64, expires_at)) = challenge else {
+            return Err(ApiError::PowExpired(
+                "pow challenge unknown or already used".to_string(),
+            ));
+        };
+
+        if expires_at <= now_secs {
+            tx.execute(
+                "DELETE FROM pow_challenges WHERE nonce = ?1",
+                params![nonce_hex],
+            )
+            .map_err(|_| ApiError::Internal)?;
+            tx.commit().map_err(|_| ApiError::Internal)?;
+            return Err(ApiError::PowExpired("pow challenge expired".to_string()));
+        }
+
+        let difficulty = u8::try_from(difficulty_i64).map_err(|_| ApiError::Internal)?;
+        if !verify_pow(&nonce_bytes, counter, difficulty) {
+            return Err(ApiError::PowInvalid(
+                "pow solution does not meet difficulty".to_string(),
+            ));
+        }
+
+        let burned = tx
+            .execute(
+                "DELETE FROM pow_challenges WHERE nonce = ?1",
+                params![nonce_hex],
+            )
+            .map_err(|_| ApiError::Internal)?;
+        if burned != 1 {
+            return Err(ApiError::PowExpired(
+                "pow challenge already used".to_string(),
+            ));
+        }
+
+        let (raw_drop_id, drop_key) = generate_drop_id()?;
+        let drop_expires_at = now_secs.saturating_add(
+            i64::try_from(self.config.unclaimed_ttl_secs).map_err(|_| ApiError::Internal)?,
+        );
+
+        tx.execute(
+            "INSERT INTO drops (db_key, state, created_at, expires_at, chunk_count, total_bytes)
+             VALUES (?1, 'uploading', ?2, ?3, 0, 0)",
+            params![&drop_key.db_key, now_secs, drop_expires_at],
+        )
+        .map_err(|_| ApiError::Internal)?;
+
+        tx.execute(
+            "INSERT INTO drop_creation_events (created_at) VALUES (?1)",
+            params![now_secs],
+        )
+        .map_err(|_| ApiError::Internal)?;
+
+        tx.commit().map_err(|_| ApiError::Internal)?;
+
+        Ok(CreatedDrop {
+            raw_drop_id,
+            log_id: drop_key.log_id,
+        })
+    }
+
+    pub fn put_chunk(
+        &self,
+        drop_key: &DropKey,
+        index: u32,
+        bytes: &[u8],
+        finalize: bool,
+        now_secs: i64,
+    ) -> Result<(), ApiError> {
+        let chunk_len = bytes.len() as u64;
+
+        let mut conn = self.conn.lock().map_err(|_| ApiError::Internal)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| ApiError::Internal)?;
+
+        let Some(row) = fetch_drop(&tx, &drop_key.db_key)? else {
+            return Err(ApiError::DropNotFound);
+        };
+
+        if now_secs >= row.expires_at {
+            delete_drop_in_tx(&tx, &self.drops_dir, &row.db_key)?;
+            tx.commit().map_err(|_| ApiError::Internal)?;
+            tracing::info!(
+                event = "drop_expired_deleted",
+                log_id = %drop_key.log_id,
+                bytes = row.total_bytes,
+                ts = now_secs,
+                status = 404u16
+            );
+            return Err(ApiError::DropNotFound);
+        }
+
+        if row.state != "uploading" {
+            return Err(ApiError::DropFinalized);
+        }
+
+        if u64::from(index) != row.chunk_count {
+            return Err(ApiError::ChunkOutOfOrder);
+        }
+
+        let new_total = row
+            .total_bytes
+            .checked_add(chunk_len)
+            .ok_or(ApiError::DropTooLarge)?;
+        if new_total > self.config.max_drop_bytes {
+            return Err(ApiError::DropTooLarge);
+        }
+
+        let path = self.blob_path(&row.db_key);
+        write_chunk_at_offset(&path, row.total_bytes, bytes)?;
+
+        let new_count = row.chunk_count + 1;
+        let new_state = if finalize { "ready" } else { "uploading" };
+
+        tx.execute(
+            "INSERT INTO chunks (db_key, idx, offset, len) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                &row.db_key,
+                i64::from(index),
+                i64::try_from(row.total_bytes).map_err(|_| ApiError::Internal)?,
+                i64::try_from(chunk_len).map_err(|_| ApiError::Internal)?,
+            ],
+        )
+        .map_err(|_| ApiError::Internal)?;
+
+        tx.execute(
+            "UPDATE drops SET chunk_count = ?1, total_bytes = ?2, state = ?3 WHERE db_key = ?4",
+            params![
+                i64::try_from(new_count).map_err(|_| ApiError::Internal)?,
+                i64::try_from(new_total).map_err(|_| ApiError::Internal)?,
+                new_state,
+                &row.db_key,
+            ],
+        )
+        .map_err(|_| ApiError::Internal)?;
+
+        tx.commit().map_err(|_| ApiError::Internal)?;
+        Ok(())
+    }
+
+    pub fn claim_drop(&self, drop_key: &DropKey, now_secs: i64) -> Result<ClaimOutcome, ApiError> {
+        let mut conn = self.conn.lock().map_err(|_| ApiError::Internal)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| ApiError::Internal)?;
+
+        let Some(row) = fetch_drop(&tx, &drop_key.db_key)? else {
+            return Err(ApiError::DropNotFound);
+        };
+
+        if now_secs >= row.expires_at {
+            delete_drop_in_tx(&tx, &self.drops_dir, &row.db_key)?;
+            tx.commit().map_err(|_| ApiError::Internal)?;
+            tracing::info!(
+                event = "drop_expired_deleted",
+                log_id = %drop_key.log_id,
+                bytes = row.total_bytes,
+                ts = now_secs,
+                status = 404u16
+            );
+            return Err(ApiError::DropNotFound);
+        }
+
+        let grace = self.config.grace_secs.min(MAX_GRACE_SECS);
+        let new_expires_at =
+            now_secs.saturating_add(i64::try_from(grace).map_err(|_| ApiError::Internal)?);
+
+        let updated = tx
+            .execute(
+                "UPDATE drops
+                    SET state = 'claimed', claimed_at = ?1, expires_at = ?2
+                  WHERE db_key = ?3 AND state = 'ready'",
+                params![now_secs, new_expires_at, &row.db_key],
+            )
+            .map_err(|_| ApiError::Internal)?;
+
+        if updated == 1 {
+            tx.commit().map_err(|_| ApiError::Internal)?;
+            return Ok(ClaimOutcome {
+                expires_at: new_expires_at,
+                chunk_count: row.chunk_count,
+                total_ciphertext_bytes: row.total_bytes,
+            });
+        }
+
+        if row.state == "uploading" {
+            return Err(ApiError::DropNotReady(
+                "drop upload is not finalized".to_string(),
+            ));
+        }
+
+        Err(ApiError::DropGone)
+    }
+
+    pub fn get_chunk(
+        &self,
+        drop_key: &DropKey,
+        index: u32,
+        now_secs: i64,
+    ) -> Result<Vec<u8>, ApiError> {
+        let mut conn = self.conn.lock().map_err(|_| ApiError::Internal)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| ApiError::Internal)?;
+
+        let Some(row) = fetch_drop(&tx, &drop_key.db_key)? else {
+            return Err(ApiError::DropNotFound);
+        };
+
+        if now_secs >= row.expires_at {
+            delete_drop_in_tx(&tx, &self.drops_dir, &row.db_key)?;
+            tx.commit().map_err(|_| ApiError::Internal)?;
+            tracing::info!(
+                event = "drop_expired_deleted",
+                log_id = %drop_key.log_id,
+                bytes = row.total_bytes,
+                ts = now_secs,
+                status = 404u16
+            );
+            return Err(ApiError::DropNotFound);
+        }
+
+        if row.state != "claimed" {
+            return Err(ApiError::DropNotReady(
+                "drop must be claimed before download".to_string(),
+            ));
+        }
+
+        let chunk_meta: Option<(i64, i64)> = tx
+            .query_row(
+                "SELECT offset, len FROM chunks WHERE db_key = ?1 AND idx = ?2",
+                params![&row.db_key, i64::from(index)],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|_| ApiError::Internal)?;
+
+        let Some((offset_i64, len_i64)) = chunk_meta else {
+            return Err(ApiError::ChunkNotFound);
+        };
+
+        let offset = u64::try_from(offset_i64).map_err(|_| ApiError::Internal)?;
+        let len = usize::try_from(len_i64).map_err(|_| ApiError::Internal)?;
+        let path = self.blob_path(&row.db_key);
+
+        let mut file = File::open(&path).map_err(|_| ApiError::Internal)?;
+        file.seek(SeekFrom::Start(offset))
+            .map_err(|_| ApiError::Internal)?;
+        let mut buf = vec![0u8; len];
+        file.read_exact(&mut buf).map_err(|_| ApiError::Internal)?;
+
+        Ok(buf)
+    }
+
+    pub fn delete_drop(&self, drop_key: &DropKey, now_secs: i64) -> Result<u64, ApiError> {
+        let mut conn = self.conn.lock().map_err(|_| ApiError::Internal)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| ApiError::Internal)?;
+
+        let Some(row) = fetch_drop(&tx, &drop_key.db_key)? else {
+            return Err(ApiError::DropNotFound);
+        };
+
+        let expired = now_secs >= row.expires_at;
+        delete_drop_in_tx(&tx, &self.drops_dir, &row.db_key)?;
+        tx.commit().map_err(|_| ApiError::Internal)?;
+
+        if expired {
+            tracing::info!(
+                event = "drop_expired_deleted",
+                log_id = %drop_key.log_id,
+                bytes = row.total_bytes,
+                ts = now_secs,
+                status = 404u16
+            );
+            return Err(ApiError::DropNotFound);
+        }
+
+        Ok(row.total_bytes)
+    }
+
+    pub fn sweep_expired(&self, now_secs: i64) -> Result<SweepReport, ApiError> {
+        let mut conn = self.conn.lock().map_err(|_| ApiError::Internal)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| ApiError::Internal)?;
+
+        let expired_keys: Vec<String> = {
+            let mut stmt = tx
+                .prepare("SELECT db_key FROM drops WHERE expires_at <= ?1")
+                .map_err(|_| ApiError::Internal)?;
+            let rows = stmt
+                .query_map(params![now_secs], |r| r.get::<_, String>(0))
+                .map_err(|_| ApiError::Internal)?;
+            let mut out = Vec::new();
+            for item in rows {
+                out.push(item.map_err(|_| ApiError::Internal)?);
+            }
+            out
+        };
+
+        let mut drops_deleted = 0u64;
+        for key in &expired_keys {
+            delete_drop_in_tx(&tx, &self.drops_dir, key)?;
+            drops_deleted += 1;
+        }
+
+        let challenges_deleted = tx
+            .execute(
+                "DELETE FROM pow_challenges WHERE expires_at <= ?1",
+                params![now_secs],
+            )
+            .map_err(|_| ApiError::Internal)? as u64;
+
+        let window_start = now_secs.saturating_sub(60);
+        tx.execute(
+            "DELETE FROM drop_creation_events WHERE created_at < ?1",
+            params![window_start],
+        )
+        .map_err(|_| ApiError::Internal)?;
+
+        tx.commit().map_err(|_| ApiError::Internal)?;
+
+        Ok(SweepReport {
+            drops_deleted,
+            challenges_deleted,
+        })
+    }
+
+    pub fn stats(&self, now_secs: i64) -> Result<RelayStats, ApiError> {
+        let conn = self.conn.lock().map_err(|_| ApiError::Internal)?;
+
+        let count_state = |state: &str| -> Result<u64, ApiError> {
+            let n: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM drops WHERE state = ?1 AND expires_at > ?2",
+                    params![state, now_secs],
+                    |r| r.get(0),
+                )
+                .map_err(|_| ApiError::Internal)?;
+            Ok(u64::try_from(n).unwrap_or(0))
+        };
+
+        let total_bytes_i64: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(total_bytes), 0) FROM drops WHERE expires_at > ?1",
+                params![now_secs],
+                |r| r.get(0),
+            )
+            .map_err(|_| ApiError::Internal)?;
+
+        let active_challenges_i64: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pow_challenges WHERE expires_at > ?1",
+                params![now_secs],
+                |r| r.get(0),
+            )
+            .map_err(|_| ApiError::Internal)?;
+
+        Ok(RelayStats {
+            drops_uploading: count_state("uploading")?,
+            drops_ready: count_state("ready")?,
+            drops_claimed: count_state("claimed")?,
+            total_ciphertext_bytes: u64::try_from(total_bytes_i64).unwrap_or(0),
+            active_pow_challenges: u64::try_from(active_challenges_i64).unwrap_or(0),
+        })
+    }
+}
+
+fn fetch_drop(tx: &rusqlite::Transaction<'_>, db_key: &str) -> Result<Option<DropRow>, ApiError> {
+    let row = tx
+        .query_row(
+            "SELECT db_key, state, expires_at, chunk_count, total_bytes
+               FROM drops
+              WHERE db_key = ?1",
+            params![db_key],
+            |r| {
+                Ok(DropRow {
+                    db_key: r.get(0)?,
+                    state: r.get(1)?,
+                    expires_at: r.get(2)?,
+                    chunk_count: u64::try_from(r.get::<_, i64>(3)?).unwrap_or(0),
+                    total_bytes: u64::try_from(r.get::<_, i64>(4)?).unwrap_or(0),
+                })
+            },
+        )
+        .optional()
+        .map_err(|_| ApiError::Internal)?;
+
+    match row {
+        Some(found) if ct_eq_db_key(&found.db_key, db_key) => Ok(Some(found)),
+        _ => Ok(None),
+    }
+}
+
+fn delete_drop_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    drops_dir: &Path,
+    db_key: &str,
+) -> Result<(), ApiError> {
+    tx.execute("DELETE FROM drops WHERE db_key = ?1", params![db_key])
+        .map_err(|_| ApiError::Internal)?;
+    let path = drops_dir.join(db_key);
+    match fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(ApiError::Internal),
+    }
+}
+
+fn write_chunk_at_offset(path: &Path, offset: u64, bytes: &[u8]) -> Result<(), ApiError> {
+    let mut file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(path)
+        .map_err(|_| ApiError::Internal)?;
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|_| ApiError::Internal)?;
+    if file.write_all(bytes).is_err() {
+        let _ = file.set_len(offset);
+        return Err(ApiError::Internal);
+    }
+    Ok(())
+}

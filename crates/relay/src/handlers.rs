@@ -1,0 +1,352 @@
+//! Axum HTTP router and endpoint handlers (docs/API.md §3).
+//!
+//! Logging allowlist: event type, log_id, byte count, timestamp, status code.
+//! Never log raw drop_id, db_key, peer IP, or chunk bytes.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{post, put};
+use axum::Router;
+use serde::{Deserialize, Serialize};
+
+use crate::clock::{format_rfc3339, Clock};
+use crate::config::{RelayConfig, MAX_CHUNK_BYTES};
+use crate::error::{ApiError, Envelope};
+use crate::ids::parse_drop_id;
+use crate::ratelimit::{BucketKind, RateLimiter};
+use crate::store::{Store, SweepReport};
+
+const MAX_JSON_BODY_BYTES: usize = 4 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct AppState {
+    pub store: Arc<Store>,
+    pub clock: Arc<dyn Clock>,
+    pub rate_limiter: Arc<RateLimiter>,
+    pub config: Arc<RelayConfig>,
+}
+
+impl AppState {
+    pub fn new(config: RelayConfig, clock: Arc<dyn Clock>) -> Result<Self, ApiError> {
+        let store = Arc::new(Store::open(config.clone())?);
+        let rate_limiter = Arc::new(RateLimiter::new()?);
+        Ok(Self {
+            store,
+            clock,
+            rate_limiter,
+            config: Arc::new(config),
+        })
+    }
+
+    pub fn sweep_expired(&self, now_secs: i64) -> Result<SweepReport, ApiError> {
+        let report = self.store.sweep_expired(now_secs)?;
+        self.rate_limiter.evict_idle(now_secs);
+        Ok(report)
+    }
+}
+
+pub fn build_router(state: AppState) -> Router {
+    Router::new()
+        .route("/v1/pow/challenge", post(post_pow_challenge))
+        .route("/v1/drops", post(post_drops))
+        .route("/v1/drops/:id/chunks/:index", put(put_chunk).get(get_chunk))
+        .route("/v1/drops/:id/claim", post(post_claim))
+        .route("/v1/drops/:id", axum::routing::delete(delete_drop))
+        .with_state(state)
+}
+
+#[derive(Debug, Serialize)]
+struct PowChallengeResponse {
+    nonce: String,
+    difficulty: u8,
+    expires_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateDropRequest {
+    pow: PowSolution,
+}
+
+#[derive(Debug, Deserialize)]
+struct PowSolution {
+    nonce: String,
+    counter: u64,
+}
+
+#[derive(Debug, Serialize)]
+struct CreateDropResponse {
+    drop_id: String,
+    upload_url: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct PutChunkQuery {
+    #[serde(rename = "final", default)]
+    is_final: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+struct PutChunkResponse {
+    index: u32,
+    bytes: usize,
+    finalized: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct ClaimResponse {
+    download_url: String,
+    expires_at: String,
+    chunk_count: u64,
+    total_ciphertext_bytes: u64,
+}
+
+#[derive(Debug, Serialize)]
+struct DeleteResponse {
+    deleted: bool,
+}
+
+fn extract_peer_ip(
+    headers: &HeaderMap,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
+    trust_proxy: bool,
+) -> IpAddr {
+    if trust_proxy {
+        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+            if let Some(first) = xff.split(',').next() {
+                if let Ok(ip) = first.trim().parse::<IpAddr>() {
+                    return ip;
+                }
+            }
+        }
+    }
+    connect_info
+        .map(|ci| ci.0.ip())
+        .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
+}
+
+async fn post_pow_challenge(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
+) -> Result<Response, ApiError> {
+    let now = state.clock.now_secs();
+    let peer_ip = extract_peer_ip(&headers, connect_info, state.config.trust_proxy);
+    if let Err(err) = state
+        .rate_limiter
+        .check(BucketKind::Challenge, peer_ip, now)
+    {
+        tracing::info!(event = "rate_limited", ts = now, status = 429u16);
+        return Err(err);
+    }
+
+    let store = Arc::clone(&state.store);
+    let record = tokio::task::spawn_blocking(move || store.issue_pow_challenge(now))
+        .await
+        .map_err(|_| ApiError::Internal)??;
+
+    let expires_at = format_rfc3339(record.expires_at).ok_or(ApiError::Internal)?;
+    tracing::info!(event = "pow_challenge_issued", ts = now, status = 200u16);
+
+    Ok(Envelope::ok(PowChallengeResponse {
+        nonce: record.nonce,
+        difficulty: record.difficulty,
+        expires_at,
+    })
+    .into_response())
+}
+
+async fn post_drops(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
+    body: Body,
+) -> Result<Response, ApiError> {
+    let now = state.clock.now_secs();
+    let peer_ip = extract_peer_ip(&headers, connect_info, state.config.trust_proxy);
+    if let Err(err) = state.rate_limiter.check(BucketKind::Control, peer_ip, now) {
+        tracing::info!(event = "rate_limited", ts = now, status = 429u16);
+        return Err(err);
+    }
+
+    let raw = axum::body::to_bytes(body, MAX_JSON_BODY_BYTES)
+        .await
+        .map_err(|_| ApiError::BadRequest("invalid request body".to_string()))?;
+    let req: CreateDropRequest = serde_json::from_slice(&raw)
+        .map_err(|_| ApiError::PowInvalid("malformed pow request body".to_string()))?;
+
+    let store = Arc::clone(&state.store);
+    let created = tokio::task::spawn_blocking(move || {
+        store.create_drop(&req.pow.nonce, req.pow.counter, now)
+    })
+    .await
+    .map_err(|_| ApiError::Internal)??;
+
+    tracing::info!(
+        event = "drop_created",
+        log_id = %created.log_id,
+        bytes = 0u64,
+        ts = now,
+        status = 200u16
+    );
+
+    let upload_url = format!("/v1/drops/{}", created.raw_drop_id);
+    Ok(Envelope::ok(CreateDropResponse {
+        drop_id: created.raw_drop_id,
+        upload_url,
+    })
+    .into_response())
+}
+
+async fn put_chunk(
+    State(state): State<AppState>,
+    Path((raw_id, index_str)): Path<(String, String)>,
+    query: Result<Query<PutChunkQuery>, axum::extract::rejection::QueryRejection>,
+    body: Body,
+) -> Result<Response, ApiError> {
+    let now = state.clock.now_secs();
+    let drop_key = parse_drop_id(&raw_id)?;
+    let index = index_str
+        .parse::<u32>()
+        .map_err(|_| ApiError::BadRequest("invalid chunk index".to_string()))?;
+    let finalize = query
+        .map_err(|_| ApiError::BadRequest("invalid query parameters".to_string()))?
+        .0
+        .is_final
+        .unwrap_or(false);
+
+    let bytes = axum::body::to_bytes(body, MAX_CHUNK_BYTES)
+        .await
+        .map_err(|_| ApiError::ChunkTooLarge)?;
+    if bytes.is_empty() || bytes.len() > MAX_CHUNK_BYTES {
+        return Err(ApiError::ChunkTooLarge);
+    }
+
+    let byte_len = bytes.len();
+    let log_id = drop_key.log_id.clone();
+    let store = Arc::clone(&state.store);
+    tokio::task::spawn_blocking(move || store.put_chunk(&drop_key, index, &bytes, finalize, now))
+        .await
+        .map_err(|_| ApiError::Internal)??;
+
+    tracing::info!(
+        event = "chunk_uploaded",
+        log_id = %log_id,
+        bytes = byte_len as u64,
+        ts = now,
+        status = 200u16
+    );
+
+    Ok(Envelope::ok(PutChunkResponse {
+        index,
+        bytes: byte_len,
+        finalized: finalize,
+    })
+    .into_response())
+}
+
+async fn post_claim(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
+    Path(raw_id): Path<String>,
+) -> Result<Response, ApiError> {
+    let now = state.clock.now_secs();
+    let peer_ip = extract_peer_ip(&headers, connect_info, state.config.trust_proxy);
+    if let Err(err) = state.rate_limiter.check(BucketKind::Control, peer_ip, now) {
+        tracing::info!(event = "rate_limited", ts = now, status = 429u16);
+        return Err(err);
+    }
+
+    let drop_key = parse_drop_id(&raw_id)?;
+    let log_id = drop_key.log_id.clone();
+    let store = Arc::clone(&state.store);
+    let outcome = tokio::task::spawn_blocking(move || store.claim_drop(&drop_key, now))
+        .await
+        .map_err(|_| ApiError::Internal)??;
+
+    let expires_at = format_rfc3339(outcome.expires_at).ok_or(ApiError::Internal)?;
+    tracing::info!(
+        event = "drop_claimed",
+        log_id = %log_id,
+        bytes = outcome.total_ciphertext_bytes,
+        ts = now,
+        status = 200u16
+    );
+
+    Ok(Envelope::ok(ClaimResponse {
+        download_url: format!("/v1/drops/{raw_id}/chunks"),
+        expires_at,
+        chunk_count: outcome.chunk_count,
+        total_ciphertext_bytes: outcome.total_ciphertext_bytes,
+    })
+    .into_response())
+}
+
+async fn get_chunk(
+    State(state): State<AppState>,
+    Path((raw_id, index_str)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    let now = state.clock.now_secs();
+    let drop_key = parse_drop_id(&raw_id)?;
+    let index = index_str
+        .parse::<u32>()
+        .map_err(|_| ApiError::BadRequest("invalid chunk index".to_string()))?;
+
+    let log_id = drop_key.log_id.clone();
+    let store = Arc::clone(&state.store);
+    let data = tokio::task::spawn_blocking(move || store.get_chunk(&drop_key, index, now))
+        .await
+        .map_err(|_| ApiError::Internal)??;
+
+    let byte_len = data.len() as u64;
+    tracing::info!(
+        event = "chunk_downloaded",
+        log_id = %log_id,
+        bytes = byte_len,
+        ts = now,
+        status = 200u16
+    );
+
+    let mut resp = (StatusCode::OK, data).into_response();
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    Ok(resp)
+}
+
+async fn delete_drop(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
+    Path(raw_id): Path<String>,
+) -> Result<Response, ApiError> {
+    let now = state.clock.now_secs();
+    let peer_ip = extract_peer_ip(&headers, connect_info, state.config.trust_proxy);
+    if let Err(err) = state.rate_limiter.check(BucketKind::Control, peer_ip, now) {
+        tracing::info!(event = "rate_limited", ts = now, status = 429u16);
+        return Err(err);
+    }
+
+    let drop_key = parse_drop_id(&raw_id)?;
+    let log_id = drop_key.log_id.clone();
+    let store = Arc::clone(&state.store);
+    let bytes = tokio::task::spawn_blocking(move || store.delete_drop(&drop_key, now))
+        .await
+        .map_err(|_| ApiError::Internal)??;
+
+    tracing::info!(
+        event = "drop_deleted",
+        log_id = %log_id,
+        bytes = bytes,
+        ts = now,
+        status = 200u16
+    );
+
+    Ok(Envelope::ok(DeleteResponse { deleted: true }).into_response())
+}

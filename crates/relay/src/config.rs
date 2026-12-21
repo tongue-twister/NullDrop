@@ -1,0 +1,169 @@
+//! Relay configuration loaded from environment variables (docs/API.md §4.1).
+
+use std::env;
+use std::path::PathBuf;
+
+use thiserror::Error;
+
+pub const MAX_GRACE_SECS: u64 = 300;
+pub const MAX_CHUNK_BYTES: usize = 65_592;
+pub const DEFAULT_POW_TTL_SECS: u64 = 120;
+
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("NULLDROP_GRACE_SECS ({0}) exceeds maximum allowed 300 seconds")]
+    GraceTooLarge(u64),
+    #[error("invalid environment variable {var}: {reason}")]
+    InvalidEnv { var: &'static str, reason: String },
+    #[error("invalid configuration: {0}")]
+    Invalid(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct RelayConfig {
+    pub bind: String,
+    pub data_dir: PathBuf,
+    pub grace_secs: u64,
+    pub unclaimed_ttl_secs: u64,
+    pub max_drop_bytes: u64,
+    pub pow_difficulty: u8,
+    pub pow_adaptive_threshold: u64,
+    pub pow_max_difficulty: u8,
+    pub pow_ttl_secs: u64,
+    pub sweep_interval_secs: u64,
+    pub trust_proxy: bool,
+}
+
+impl Default for RelayConfig {
+    fn default() -> Self {
+        Self {
+            bind: "127.0.0.1:8080".to_string(),
+            data_dir: PathBuf::from("./data"),
+            grace_secs: 300,
+            unclaimed_ttl_secs: 86_400,
+            max_drop_bytes: 104_857_600,
+            pow_difficulty: 16,
+            pow_adaptive_threshold: 30,
+            pow_max_difficulty: 24,
+            pow_ttl_secs: DEFAULT_POW_TTL_SECS,
+            sweep_interval_secs: 10,
+            trust_proxy: false,
+        }
+    }
+}
+
+impl RelayConfig {
+    pub fn from_env() -> Result<Self, ConfigError> {
+        let mut cfg = Self::default();
+
+        if let Ok(v) = env::var("NULLDROP_BIND") {
+            if !v.is_empty() {
+                cfg.bind = v;
+            }
+        }
+        if let Ok(v) = env::var("NULLDROP_DATA_DIR") {
+            if !v.is_empty() {
+                cfg.data_dir = PathBuf::from(v);
+            }
+        }
+        if let Some(v) = parse_env_u64("NULLDROP_GRACE_SECS")? {
+            cfg.grace_secs = v;
+        }
+        if let Some(v) = parse_env_u64("NULLDROP_UNCLAIMED_TTL_SECS")? {
+            cfg.unclaimed_ttl_secs = v;
+        }
+        if let Some(v) = parse_env_u64("NULLDROP_MAX_DROP_BYTES")? {
+            cfg.max_drop_bytes = v;
+        }
+        if let Some(v) = parse_env_u8("NULLDROP_POW_DIFFICULTY")? {
+            cfg.pow_difficulty = v;
+        }
+        if let Some(v) = parse_env_u64("NULLDROP_POW_ADAPTIVE_THRESHOLD")? {
+            cfg.pow_adaptive_threshold = v;
+        }
+        if let Some(v) = parse_env_u8("NULLDROP_POW_MAX_DIFFICULTY")? {
+            cfg.pow_max_difficulty = v;
+        }
+        if let Some(v) = parse_env_u64("NULLDROP_POW_TTL_SECS")? {
+            cfg.pow_ttl_secs = v;
+        }
+        if let Some(v) = parse_env_u64("NULLDROP_SWEEP_INTERVAL_SECS")? {
+            cfg.sweep_interval_secs = v;
+        }
+        if let Some(v) = parse_env_bool("NULLDROP_TRUST_PROXY")? {
+            cfg.trust_proxy = v;
+        }
+
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.grace_secs > MAX_GRACE_SECS {
+            return Err(ConfigError::GraceTooLarge(self.grace_secs));
+        }
+        if self.pow_adaptive_threshold == 0 {
+            return Err(ConfigError::Invalid(
+                "NULLDROP_POW_ADAPTIVE_THRESHOLD must be >= 1".to_string(),
+            ));
+        }
+        if self.pow_max_difficulty < self.pow_difficulty {
+            return Err(ConfigError::Invalid(
+                "NULLDROP_POW_MAX_DIFFICULTY must be >= NULLDROP_POW_DIFFICULTY".to_string(),
+            ));
+        }
+        if self.sweep_interval_secs == 0 {
+            return Err(ConfigError::Invalid(
+                "NULLDROP_SWEEP_INTERVAL_SECS must be >= 1".to_string(),
+            ));
+        }
+        if self.pow_ttl_secs == 0 {
+            return Err(ConfigError::Invalid(
+                "NULLDROP_POW_TTL_SECS must be >= 1".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn parse_env_u64(var: &'static str) -> Result<Option<u64>, ConfigError> {
+    match env::var(var) {
+        Ok(val) if !val.is_empty() => {
+            val.parse::<u64>()
+                .map(Some)
+                .map_err(|e| ConfigError::InvalidEnv {
+                    var,
+                    reason: e.to_string(),
+                })
+        }
+        _ => Ok(None),
+    }
+}
+
+fn parse_env_u8(var: &'static str) -> Result<Option<u8>, ConfigError> {
+    match env::var(var) {
+        Ok(val) if !val.is_empty() => {
+            val.parse::<u8>()
+                .map(Some)
+                .map_err(|e| ConfigError::InvalidEnv {
+                    var,
+                    reason: e.to_string(),
+                })
+        }
+        _ => Ok(None),
+    }
+}
+
+fn parse_env_bool(var: &'static str) -> Result<Option<bool>, ConfigError> {
+    match env::var(var) {
+        Ok(val) if !val.is_empty() => match val.to_ascii_lowercase().as_str() {
+            "true" | "1" => Ok(Some(true)),
+            "false" | "0" => Ok(Some(false)),
+            _ => Err(ConfigError::InvalidEnv {
+                var,
+                reason: "expected true/false".to_string(),
+            }),
+        },
+        _ => Ok(None),
+    }
+}
