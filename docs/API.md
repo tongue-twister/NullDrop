@@ -285,6 +285,7 @@ Deletes a drop in `uploading`, `ready`, or `claimed` immediately.
 | `NULLDROP_TRUST_PROXY` | `false` | Opt-in only behind a proxy that overwrites `X-Forwarded-For` |
 | `NULLDROP_WEB_DIR` | *(unset)* | Optional directory for static web client serving (disabled when unset; see §6) |
 | `NULLDROP_CORS_ORIGIN` | *(empty)* | Optional comma-separated exact CORS origin allowlist (same-origin only when empty; see §6) |
+| `NULLDROP_DISABLE_IP_RATE_LIMIT` | `false` | When `true`, bypass the Control and Challenge per-IP token buckets. PoW remains mandatory (challenge required, adaptive difficulty applies) and startup validation is unchanged (does not relax PoW difficulty or any other validation). Intended for `.onion` deployments where every request arrives from the local Tor sidecar (`127.0.0.1`) and per-IP limiting is meaningless. |
 
 ### 4.2 Relay CLI subcommands
 - `relay serve` (default when no subcommand is given)
@@ -435,3 +436,7 @@ and PoW) is unchanged by these additions.
 - `Cache-Control: no-store` MUST be set on `index.html` and all API
   responses; content-hashed static assets under `/assets/*` may be
   cached.
+
+### 6.4 Onion-service deployments
+See `docs/ABUSE.md §2` for why IP-based rate limiting collapses behind an
+`.onion` service and why `NULLDROP_DISABLE_IP_RATE_LIMIT` exists.

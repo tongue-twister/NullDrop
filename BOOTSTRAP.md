@@ -182,7 +182,7 @@ Node relay, Redis, SvelteKit, Next.js, any analytics SDK, any CDN-loaded font or
 | 02 | Relay MVP | 1–2 weeks | `curl` transcript reproduces every endpoint; grace deletion verified |
 | 03 | Web client | 1–2 weeks | 10 MB round-trip in headless Chromium, byte-identical SHA-256 |
 | 04 | CLI client | 1 week | `nulldrop send` / `receive` round-trip, resume works |
-| 05 | Tor + PQ crypto | 2–3 weeks | ML-KEM-768 + PQXDH, Tor transport |
+| 05 | Tor transport | 2–3 weeks | CLI Tor SOCKS5h + relay .onion (PQ crypto deferred per docs/THREAT_MODEL.md) |
 | 06 | Payments and Pro | 1 week | Free/Pro/Business limits, offline license codes |
 
 **Rule:** a phase does not start until the previous phase's "Done means" checklist is fully green and a human has signed off.

@@ -66,6 +66,12 @@ A file is claimed once, with a short grace period, then deleted.
    MUST never contain the DEK. Partial decrypted output MUST go only to
    an owner-only (0600) .part file and be unlinked immediately on any
    FormatError.
+9. When the CLI is invoked in Tor mode (--tor, --tor-proxy, or
+   NULLDROP_TOR_PROXY set), all HTTP requests MUST go through the
+   configured SOCKS5h proxy. No silent fallback to direct connection;
+   if the proxy is unreachable the CLI MUST exit with a network error.
+   .onion hostnames MUST be rejected unless Tor mode is active.
+   socks5:// (local DNS) MUST be rejected; only socks5h:// is accepted.
 
 ## Testing standards
 - Crypto and relay modules: >= 80% line coverage, known-answer vectors.

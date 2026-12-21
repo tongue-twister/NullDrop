@@ -7,6 +7,9 @@
 - **A2 — Malicious or compromised relay.** Sees stored ciphertext, drop IDs, sizes, timestamps, claim counts, and peer addresses. Mitigation: key lives in URL fragment only, blind storage, deletion after claim. Deletion is unlink-based; SSD wear-leveling and copy-on-write filesystem remnants are outside the relay's threat model boundary (A2 does not cover physical media recovery).
 - **A3 — Global passive observer.** Can correlate traffic at both endpoints. Mitigation: Tor raises the cost. **This is acknowledged, not solved.** Say so in every UI and doc.
 
+### Post-quantum security of file content
+NullDrop v1 encrypts file content with AES-256-GCM keyed by a 32-byte random DEK delivered out-of-band via the URL fragment. Under Grover's algorithm a 256-bit symmetric key retains about 128 bits of security, which is PQ-safe for the file content under the current threat model. There is no key-exchange handshake in v1; PQXDH and ML-KEM-768 from Signal-style messaging protocols do not apply to a one-shot symmetric drop. If a future version adds receiver-addressed drops or interactive key exchange, that is a v2 wire-format change and out of scope for the v1 MVP. PQ crypto is therefore deferred out of Phase 05.
+
 ## 2. What the relay may see
 Drop ID (random), approximate file size (after padding), upload and download timestamps, claim count, peer address or Tor exit node.
 
@@ -18,7 +21,7 @@ File content, file name, encryption key, sender identity, receiver identity, pla
 - The receiver strips the URL fragment immediately on load (`history.replaceState`) and never displays the key or full link in the DOM.
 - `POST /v1/drops/:id/claim` happens only on an explicit user click ("Download & decrypt"), never on page load, so link-preview bots and prefetchers cannot burn a one-time drop.
 - The web UI footer MUST include a concise A3 disclosure: a global passive observer can correlate traffic; Tor raises the cost, it does not solve it.
-- The target environment is Tor Browser Standard (JavaScript + WebAssembly). There is no WebCrypto AEAD fallback; Safer and Safest security levels are unsupported and display a clear startup notice.
+- The target environment is Tor Browser Standard (JavaScript + WebAssembly). There is no WebCrypto AEAD fallback; Safer and Safest security levels are unsupported and display a clear startup notice. Tor routing for the web client is provided by Tor Browser itself; the web client makes no transport changes for Tor mode.
 - The v1 encrypted stream contains no filename; any default download filename is a local receiver-side convention and is never sent to the relay.
 
 ## 5. CLI client
@@ -28,8 +31,8 @@ File content, file name, encryption key, sender identity, receiver identity, pla
 - No `--verbose` flag in Phase 04 MVP; error messages never echo the fragment or full URL with fragment (except intentional sender share URL output and QR).
 - Partial decrypted output is written only to an owner-only (`0600`) `<target>.nulldrop.part` temp file in the target directory; on any `FormatError`, the `.part` file and resume state are unlinked immediately so unauthenticated plaintext is never left at the target path. On success, `sync_all` + atomic rename; an existing target is refused unless `--force` is passed.
 - Cleartext `http://` to non-loopback hosts prints a clear warning; loopback (`127.0.0.1`, `localhost`, `::1`, `[::1]`) is exempt.
-- Phase 04 has NO Tor/SOCKS proxy support (Phase 05), and the CLI does NOT read `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` environment variables.
+- Phase 05 adds opt-in Tor support in the CLI via `--tor` / `--tor-proxy` / `NULLDROP_TOR_PROXY` (SOCKS5h); ambient `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` remain ignored; Tor mode is fail-closed. `.onion` URLs are rejected unless Tor mode is active.
 - `--help` includes a concise A3 reminder: global passive traffic correlation is acknowledged; Tor raises the cost, it does not solve it.
 
 ## 6. Out of scope for MVP
-Tor transport, post-quantum crypto, mobile apps, group transfers, payments. All of these are phase 05+.
+Post-quantum crypto (deferred per the note above; v1 file content is already PQ-safe), addressed ML-KEM-768 drops (v2 wire format), mobile apps, group transfers, payments. All of these are phase 06+ or deferred.

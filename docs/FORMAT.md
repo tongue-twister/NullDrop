@@ -240,7 +240,7 @@ The CLI crate (`crates/cli`) may depend on exactly these crates
 
 Runtime:
 
-    ureq             = { version = "2", default-features = false, features = ["tls"] }
+    ureq             = { version = "2", default-features = false, features = ["tls", "socks-proxy"] }
     qrcodegen        = "1.8"
     ctrlc            = "3"
     nulldrop-crypto  (path)
@@ -266,7 +266,9 @@ Notes:
 - `ureq` MUST use `rustls` + `webpki-roots` only; no `native-tls`, no
   OpenSSL, and no `tokio`. If `ureq` 2's exact feature name differs,
   choose the minimal rustls-only feature set and report the exact
-  features; no other HTTP client crate is permitted.
+  features; no other HTTP client crate is permitted. The `socks-proxy`
+  feature is used only for Phase 05 Tor mode via `socks5h://`;
+  `socks5://` (local DNS) is rejected by the CLI.
 - `qrcodegen` is pure Rust, zero dependencies, MIT (same Nayuki encoder
   project as `web/vendor/qrcodegen`).
 - No async runtime in the CLI. This rule applies to the `nulldrop`

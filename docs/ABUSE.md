@@ -53,6 +53,13 @@ node or a shared address. This means:
 The token bucket is therefore a weak, best-effort control. It is
 documented as such and must not be relied upon. The primary lever is PoW.
 
+When the relay is deployed as an `.onion` hidden service, all requests
+arrive from `127.0.0.1` (the local Tor sidecar). Per-IP buckets collapse
+to a single shared bucket, which would self-DoS legitimate users under
+light load. For `.onion` deployments, set
+`NULLDROP_DISABLE_IP_RATE_LIMIT=true` to disable IP-based limiting; PoW
+(with adaptive difficulty) remains the primary abuse lever.
+
 ## 3. Proof-of-work gate (primary control)
 `POST /v1/drops` requires a single-use proof-of-work solution.
 
