@@ -1,0 +1,132 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { after, before, describe, it } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { build } from "esbuild";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const webRoot = resolve(__dirname, "..", "..");
+
+let tmpDir;
+let urlMod;
+let shaMod;
+
+before(async () => {
+  tmpDir = mkdtempSync(join(tmpdir(), "nulldrop-web-unit-"));
+  const urlOut = join(tmpDir, "url.mjs");
+  const shaOut = join(tmpDir, "sha256.mjs");
+
+  await build({
+    entryPoints: [resolve(webRoot, "src", "url.ts")],
+    outfile: urlOut,
+    bundle: true,
+    format: "esm",
+    target: "es2022",
+  });
+
+  await build({
+    entryPoints: [resolve(webRoot, "src", "sha256.ts")],
+    outfile: shaOut,
+    bundle: true,
+    format: "esm",
+    target: "es2022",
+  });
+
+  urlMod = await import(pathToFileURL(urlOut).href);
+  shaMod = await import(pathToFileURL(shaOut).href);
+});
+
+after(() => {
+  if (tmpDir) {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+describe("URL fragment parsing and stripping", () => {
+  it("parses valid /d/<id>#<base64url(32-byte DEK)>", () => {
+    const key = new Uint8Array(32);
+    for (let i = 0; i < 32; i++) key[i] = (i * 7 + 3) & 0xff;
+    const frag = urlMod.base64UrlEncode(key);
+    assert.equal(frag.length, 43);
+
+    const parsed = urlMod.parseReceiveLocation(
+      "/d/AAAAAAAAAAAAAAAAAAAAAA",
+      `#${frag}`
+    );
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.dropId, "AAAAAAAAAAAAAAAAAAAAAA");
+    assert.deepEqual(parsed.key, key);
+  });
+
+  it("rejects missing, short, and malformed fragments", () => {
+    const missing = urlMod.parseReceiveLocation("/d/AAAAAAAAAAAAAAAAAAAAAA", "");
+    assert.equal(missing.ok, false);
+
+    const short = urlMod.parseReceiveLocation(
+      "/d/AAAAAAAAAAAAAAAAAAAAAA",
+      "#AAAA"
+    );
+    assert.equal(short.ok, false);
+
+    const badChars = urlMod.parseReceiveLocation(
+      "/d/AAAAAAAAAAAAAAAAAAAAAA",
+      `#${"+".repeat(43)}`
+    );
+    assert.equal(badChars.ok, false);
+
+    const badPath = urlMod.parseReceiveLocation("/invalid", `#${"A".repeat(43)}`);
+    assert.equal(badPath.ok, false);
+  });
+
+  it("buildApiUrl never emits a URL fragment", () => {
+    const keyFrag = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmno01";
+    const u1 = urlMod.buildApiUrl(
+      `https://relay.example#${keyFrag}`,
+      `/v1/drops/AAAAAAAAAAAAAAAAAAAAAA/claim#${keyFrag}`
+    );
+    assert.equal(u1.includes("#"), false);
+    assert.equal(u1.includes(keyFrag), false);
+    assert.equal(
+      u1,
+      "https://relay.example/v1/drops/AAAAAAAAAAAAAAAAAAAAAA/claim"
+    );
+
+    const u2 = urlMod.buildApiUrl(
+      "http://127.0.0.1:8080/",
+      "/v1/drops/AAAAAAAAAAAAAAAAAAAAAA/chunks/0?final=true#secret"
+    );
+    assert.equal(u2.includes("#"), false);
+    assert.equal(u2.includes("secret"), false);
+    assert.equal(
+      u2,
+      "http://127.0.0.1:8080/v1/drops/AAAAAAAAAAAAAAAAAAAAAA/chunks/0?final=true"
+    );
+  });
+});
+
+describe("Pure-TS SHA-256 and PoW difficulty-16 vector", () => {
+  it("matches NIST SHA-256 test vector for 'abc'", () => {
+    const digest = shaMod.sha256(new TextEncoder().encode("abc"));
+    const hex = Buffer.from(digest).toString("hex");
+    assert.equal(
+      hex,
+      "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+  });
+
+  it("verifies and solves a known difficulty-16 PoW vector matching the relay", () => {
+    // Known verified difficulty-16 challenge + counter from Phase 02 relay live transcript
+    const nonceHex =
+      "7eb6b86ae828435b961ce8cd97085285e1e930f12d42665cdf95a620ae36d60f";
+    const expectedCounter = 92187;
+    const nonceBytes = shaMod.hexToBytes(nonceHex);
+
+    assert.equal(shaMod.verifyPowDigest(nonceBytes, expectedCounter, 16), true);
+    assert.equal(shaMod.verifyPowDigest(nonceBytes, expectedCounter - 1, 16), false);
+
+    const solved = shaMod.solvePow(nonceHex, 16);
+    assert.equal(solved, expectedCounter);
+  });
+});

@@ -9,6 +9,7 @@ services:
     environment:
       NULLDROP_BIND: "0.0.0.0:8080"
       NULLDROP_DATA_DIR: "/data"
+      NULLDROP_WEB_DIR: "/srv/web"
     volumes:
       - relay-data:/data
     read_only: true

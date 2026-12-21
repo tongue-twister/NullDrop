@@ -5,13 +5,13 @@ use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
-use nulldrop_crypto::format::next_purb_bucket;
-use nulldrop_crypto::open_stream;
+use nulldrop_crypto::format::{next_purb_bucket, CHUNK_SIZE, HEADER_LEN, TAG_LEN};
+use nulldrop_crypto::{open_stream, StreamOpener};
 
 #[cfg(feature = "test-vectors")]
 use nulldrop_crypto::format::{NONCE_PREFIX_LEN, SALT_LEN};
 #[cfg(feature = "test-vectors")]
-use nulldrop_crypto::seal_stream_deterministic;
+use nulldrop_crypto::{seal_stream_deterministic, StreamSealer};
 
 struct VectorMeta {
     key: [u8; 32],
@@ -123,6 +123,23 @@ fn vectors_open_and_match_inputs() {
         open_stream(&meta.key, Cursor::new(&expected), &mut opened)
             .unwrap_or_else(|e| panic!("{stem}: open_stream failed: {e}"));
         assert_eq!(opened, input, "{stem}: opened plaintext mismatch");
+
+        // Cross-check incremental StreamOpener against the KAT vector
+        let (preamble, rest) = expected.split_at(HEADER_LEN);
+        let frame_max = CHUNK_SIZE as usize + TAG_LEN;
+        let frames: Vec<&[u8]> = rest.chunks(frame_max).collect();
+        let mut opener = StreamOpener::new(&meta.key, preamble)
+            .unwrap_or_else(|e| panic!("{stem}: StreamOpener::new failed: {e}"));
+        let mut opened_inc = Vec::new();
+        for (idx, frame) in frames.iter().enumerate() {
+            let is_final = idx + 1 == frames.len();
+            let pt = opener
+                .open_chunk(idx as u32, frame, is_final)
+                .unwrap_or_else(|e| panic!("{stem}: open_chunk({idx}) failed: {e}"));
+            opened_inc.extend_from_slice(&pt);
+        }
+        assert!(opener.is_done());
+        assert_eq!(opened_inc, input, "{stem}: StreamOpener plaintext mismatch");
     }
 }
 
@@ -153,5 +170,27 @@ fn vectors_seal_deterministic_matches_expected() {
             "{stem}: sealed len"
         );
         assert_eq!(sealed, expected, "{stem}: sealed bytes mismatch");
+
+        // Cross-check incremental StreamSealer against the KAT vector
+        let mut sealer = StreamSealer::new_deterministic(
+            &meta.key,
+            meta.original_len,
+            meta.salt,
+            meta.nonce_prefix,
+        )
+        .unwrap_or_else(|e| panic!("{stem}: StreamSealer::new_deterministic failed: {e}"));
+        let mut inc_sealed = Vec::new();
+        let mut offset = 0usize;
+        while !sealer.is_done() {
+            let need = sealer.next_plaintext_needed();
+            let (chunk, _) = sealer
+                .seal_next_chunk(&input[offset..offset + need])
+                .unwrap_or_else(|e| panic!("{stem}: seal_next_chunk failed: {e}"));
+            offset += need;
+            inc_sealed.extend_from_slice(&chunk);
+        }
+        assert_eq!(offset, input.len());
+        assert_eq!(inc_sealed.len() as u64, sealer.total_wire_bytes());
+        assert_eq!(inc_sealed, expected, "{stem}: StreamSealer bytes mismatch");
     }
 }

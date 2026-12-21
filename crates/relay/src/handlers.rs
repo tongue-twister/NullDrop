@@ -10,8 +10,9 @@ use axum::body::Body;
 use axum::extract::rejection::PathRejection;
 use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::middleware;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{post, put};
+use axum::routing::{any, post, put};
 use axum::Router;
 use serde::{Deserialize, Serialize};
 
@@ -52,7 +53,7 @@ impl AppState {
 }
 
 pub fn build_router(state: AppState) -> Router {
-    Router::new()
+    let mut router = Router::new()
         .route(
             "/v1/pow/challenge",
             post(post_pow_challenge).fallback(method_not_allowed_fallback),
@@ -74,8 +75,33 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/v1/drops/:id",
             axum::routing::delete(delete_drop).fallback(method_not_allowed_fallback),
-        )
+        );
+
+    if let Some(web_dir) = state.config.web_dir.clone() {
+        let dir_root = web_dir.clone();
+        let dir_drop = web_dir.clone();
+        let dir_assets = web_dir;
+        router = router
+            .route(
+                "/",
+                any(move |req| crate::web::serve_spa_index(dir_root.clone(), req)),
+            )
+            .route(
+                "/d/:id",
+                any(move |req| crate::web::serve_spa_index(dir_drop.clone(), req)),
+            )
+            .route(
+                "/assets/*path",
+                any(move |req| crate::web::serve_web_asset(dir_assets.clone(), req)),
+            );
+    }
+
+    router
         .fallback(not_found_fallback)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::web::cors_and_cache_middleware,
+        ))
         .with_state(state)
 }
 
@@ -83,7 +109,7 @@ async fn not_found_fallback() -> ApiError {
     ApiError::DropNotFound
 }
 
-async fn method_not_allowed_fallback() -> Response {
+pub(crate) async fn method_not_allowed_fallback() -> Response {
     let body = Envelope::<serde_json::Value> {
         data: None,
         error: Some(ErrorBody {

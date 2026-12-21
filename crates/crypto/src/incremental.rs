@@ -1,0 +1,327 @@
+//! Stateful, chunk-by-chunk STREAM sealer and opener with O(chunk) memory.
+//! Normative spec: docs/FORMAT.md.
+
+use aes_gcm::aead::{Aead, Payload};
+use aes_gcm::{Aes256Gcm, Nonce};
+use zeroize::Zeroizing;
+
+use crate::format::{FormatError, CHUNK_SIZE, HEADER_LEN, NONCE_PREFIX_LEN, SALT_LEN, TAG_LEN};
+use crate::stream::{
+    build_nonce, build_preamble, compute_pad_len, csprng_io_error, derive_cipher,
+    is_all_zero_nonce_prefix, validate_preamble, FRAME_MAX_LEN, LEN_PREFIX_SIZE,
+};
+
+/// Stateful incremental sealer producing chunk 0 = `preamble || frame_0`
+/// and subsequent chunks = `frame_i`.
+pub struct StreamSealer {
+    cipher: Aes256Gcm,
+    preamble: [u8; HEADER_LEN],
+    nonce_prefix: [u8; NONCE_PREFIX_LEN],
+    original_len: u64,
+    total_chunks: u32,
+    total_wire_bytes: u64,
+    chunk_idx: u32,
+    len_prefix_pos: usize,
+    file_bytes_remaining: u64,
+    remaining_total: u64,
+}
+
+impl StreamSealer {
+    /// Creates a new sealer with a fresh random 20-byte salt and non-zero 7-byte nonce prefix.
+    pub fn new(key: &[u8; 32], original_len: u64) -> Result<Self, FormatError> {
+        let mut salt = [0u8; SALT_LEN];
+        getrandom::getrandom(&mut salt).map_err(csprng_io_error)?;
+
+        let mut nonce_prefix = [0u8; NONCE_PREFIX_LEN];
+        loop {
+            getrandom::getrandom(&mut nonce_prefix).map_err(csprng_io_error)?;
+            if !is_all_zero_nonce_prefix(&nonce_prefix) {
+                break;
+            }
+        }
+
+        Self::init(key, original_len, salt, nonce_prefix)
+    }
+
+    /// Deterministic constructor for KAT vector cross-checking.
+    #[cfg(feature = "test-vectors")]
+    pub fn new_deterministic(
+        key: &[u8; 32],
+        original_len: u64,
+        salt: [u8; SALT_LEN],
+        nonce_prefix: [u8; NONCE_PREFIX_LEN],
+    ) -> Result<Self, FormatError> {
+        Self::init(key, original_len, salt, nonce_prefix)
+    }
+
+    fn init(
+        key: &[u8; 32],
+        original_len: u64,
+        salt: [u8; SALT_LEN],
+        nonce_prefix: [u8; NONCE_PREFIX_LEN],
+    ) -> Result<Self, FormatError> {
+        if is_all_zero_nonce_prefix(&nonce_prefix) {
+            return Err(FormatError::HeaderNoncePrefixZero);
+        }
+
+        let preamble = build_preamble(&salt, &nonce_prefix);
+        let cipher = derive_cipher(key, &salt)?;
+        let pad_len = compute_pad_len(original_len)?;
+
+        let total_plaintext_len = (LEN_PREFIX_SIZE as u64)
+            .checked_add(original_len)
+            .and_then(|v| v.checked_add(pad_len))
+            .ok_or(FormatError::LengthPrefixInvalid)?;
+        let chunk_size_u64 = u64::from(CHUNK_SIZE);
+        let total_chunks_u64 = total_plaintext_len.div_ceil(chunk_size_u64);
+        let total_chunks =
+            u32::try_from(total_chunks_u64).map_err(|_| FormatError::LengthPrefixInvalid)?;
+
+        let total_wire_bytes = (HEADER_LEN as u64)
+            .checked_add(total_plaintext_len)
+            .and_then(|v| v.checked_add((TAG_LEN as u64).checked_mul(total_chunks_u64)?))
+            .ok_or(FormatError::LengthPrefixInvalid)?;
+
+        Ok(Self {
+            cipher,
+            preamble,
+            nonce_prefix,
+            original_len,
+            total_chunks,
+            total_wire_bytes,
+            chunk_idx: 0,
+            len_prefix_pos: 0,
+            file_bytes_remaining: original_len,
+            remaining_total: total_plaintext_len,
+        })
+    }
+
+    /// Exact total wire bytes across all chunks (40-byte preamble + all frames).
+    pub fn total_wire_bytes(&self) -> u64 {
+        self.total_wire_bytes
+    }
+
+    /// Exact total chunk count (`>= 1`).
+    pub fn total_chunks(&self) -> u32 {
+        self.total_chunks
+    }
+
+    /// Returns `true` once all chunks have been emitted.
+    pub fn is_done(&self) -> bool {
+        self.chunk_idx >= self.total_chunks
+    }
+
+    /// Returns `true` if the next chunk to be emitted is the final chunk.
+    pub fn next_is_final(&self) -> bool {
+        !self.is_done() && self.chunk_idx + 1 == self.total_chunks
+    }
+
+    /// Exact number of file plaintext bytes expected by the next `seal_next_chunk` call.
+    pub fn next_plaintext_needed(&self) -> usize {
+        if self.is_done() {
+            return 0;
+        }
+        let this_len = self.remaining_total.min(u64::from(CHUNK_SIZE)) as usize;
+        let len_prefix_here = (LEN_PREFIX_SIZE - self.len_prefix_pos).min(this_len);
+        let space_for_file = this_len - len_prefix_here;
+        self.file_bytes_remaining.min(space_for_file as u64) as usize
+    }
+
+    /// Seals the next chunk from `plaintext_slice` (which MUST have length
+    /// equal to `next_plaintext_needed()`).
+    ///
+    /// Chunk 0 returns `40-byte preamble || frame_0`; subsequent chunks return `frame_i`.
+    /// Also returns `is_final` for this chunk.
+    pub fn seal_next_chunk(
+        &mut self,
+        plaintext_slice: &[u8],
+    ) -> Result<(Vec<u8>, bool), FormatError> {
+        if self.is_done() {
+            return Err(FormatError::ChunkAuth);
+        }
+
+        let expected = self.next_plaintext_needed();
+        if plaintext_slice.len() != expected {
+            return Err(FormatError::ChunkAuth);
+        }
+
+        let this_len = self.remaining_total.min(u64::from(CHUNK_SIZE)) as usize;
+        let mut chunk_buf = Zeroizing::new(vec![0u8; this_len]);
+        let mut offset = 0usize;
+
+        if self.len_prefix_pos < LEN_PREFIX_SIZE && offset < this_len {
+            let len_prefix = self.original_len.to_be_bytes();
+            let take = (LEN_PREFIX_SIZE - self.len_prefix_pos).min(this_len - offset);
+            chunk_buf[offset..offset + take]
+                .copy_from_slice(&len_prefix[self.len_prefix_pos..self.len_prefix_pos + take]);
+            self.len_prefix_pos += take;
+            offset += take;
+        }
+
+        if !plaintext_slice.is_empty() {
+            chunk_buf[offset..offset + plaintext_slice.len()].copy_from_slice(plaintext_slice);
+            self.file_bytes_remaining -= plaintext_slice.len() as u64;
+            offset += plaintext_slice.len();
+        }
+
+        // Remaining bytes in chunk_buf[offset..this_len] are already 0x00 padding.
+        let _ = offset;
+
+        let is_final = self.chunk_idx + 1 == self.total_chunks;
+        let nonce_bytes = build_nonce(&self.nonce_prefix, self.chunk_idx, is_final);
+        let nonce = Nonce::from_slice(&nonce_bytes);
+        let ciphertext = self
+            .cipher
+            .encrypt(
+                nonce,
+                Payload {
+                    msg: &chunk_buf[..this_len],
+                    aad: &self.preamble,
+                },
+            )
+            .map_err(|_| FormatError::ChunkAuth)?;
+
+        let out = if self.chunk_idx == 0 {
+            let mut combined = Vec::with_capacity(HEADER_LEN + ciphertext.len());
+            combined.extend_from_slice(&self.preamble);
+            combined.extend_from_slice(&ciphertext);
+            combined
+        } else {
+            ciphertext
+        };
+
+        self.chunk_idx += 1;
+        self.remaining_total -= this_len as u64;
+
+        Ok((out, is_final))
+    }
+}
+
+/// Stateful incremental opener validating the 40-byte preamble and decrypting
+/// frames `0..N-1` in order with O(chunk) memory.
+pub struct StreamOpener {
+    cipher: Aes256Gcm,
+    preamble: [u8; HEADER_LEN],
+    nonce_prefix: [u8; NONCE_PREFIX_LEN],
+    expected_index: u32,
+    done: bool,
+    len_prefix_buf: [u8; LEN_PREFIX_SIZE],
+    len_prefix_filled: usize,
+    declared_len: Option<u64>,
+    emitted_file_bytes: u64,
+    total_decrypted_bytes: u64,
+}
+
+impl StreamOpener {
+    /// Validates the 40-byte preamble and initializes the stream cipher.
+    pub fn new(key: &[u8; 32], preamble_bytes: &[u8]) -> Result<Self, FormatError> {
+        let preamble: [u8; HEADER_LEN] = preamble_bytes
+            .try_into()
+            .map_err(|_| FormatError::ChunkAuth)?;
+        let (salt, nonce_prefix) = validate_preamble(&preamble)?;
+        let cipher = derive_cipher(key, &salt)?;
+
+        Ok(Self {
+            cipher,
+            preamble,
+            nonce_prefix,
+            expected_index: 0,
+            done: false,
+            len_prefix_buf: [0u8; LEN_PREFIX_SIZE],
+            len_prefix_filled: 0,
+            declared_len: None,
+            emitted_file_bytes: 0,
+            total_decrypted_bytes: 0,
+        })
+    }
+
+    /// Returns `true` after the final chunk has been successfully opened.
+    pub fn is_done(&self) -> bool {
+        self.done
+    }
+
+    /// Opens and authenticates frame `index`, returning only the file plaintext
+    /// bytes belonging to this chunk (length prefix and padding stripped).
+    pub fn open_chunk(
+        &mut self,
+        index: u32,
+        frame: &[u8],
+        is_final: bool,
+    ) -> Result<Vec<u8>, FormatError> {
+        if self.done || index != self.expected_index {
+            return Err(FormatError::ChunkAuth);
+        }
+        if frame.len() < TAG_LEN || frame.len() > FRAME_MAX_LEN {
+            return Err(FormatError::ChunkAuth);
+        }
+        if !is_final && frame.len() != FRAME_MAX_LEN {
+            return Err(FormatError::ChunkAuth);
+        }
+
+        let nonce_bytes = build_nonce(&self.nonce_prefix, index, is_final);
+        let nonce = Nonce::from_slice(&nonce_bytes);
+        let plaintext = Zeroizing::new(
+            self.cipher
+                .decrypt(
+                    nonce,
+                    Payload {
+                        msg: frame,
+                        aad: &self.preamble,
+                    },
+                )
+                .map_err(|_| FormatError::ChunkAuth)?,
+        );
+
+        self.total_decrypted_bytes = self
+            .total_decrypted_bytes
+            .checked_add(plaintext.len() as u64)
+            .ok_or(FormatError::LengthPrefixInvalid)?;
+
+        let mut slice: &[u8] = &plaintext;
+        if self.len_prefix_filled < LEN_PREFIX_SIZE {
+            let need = LEN_PREFIX_SIZE - self.len_prefix_filled;
+            let take = need.min(slice.len());
+            self.len_prefix_buf[self.len_prefix_filled..self.len_prefix_filled + take]
+                .copy_from_slice(&slice[..take]);
+            self.len_prefix_filled += take;
+            slice = &slice[take..];
+
+            if self.len_prefix_filled == LEN_PREFIX_SIZE {
+                self.declared_len = Some(u64::from_be_bytes(self.len_prefix_buf));
+            }
+        }
+
+        let mut out = Vec::new();
+        if let Some(target_len) = self.declared_len {
+            if self.emitted_file_bytes < target_len && !slice.is_empty() {
+                let remaining = target_len - self.emitted_file_bytes;
+                let to_emit = usize::try_from(remaining)
+                    .unwrap_or(usize::MAX)
+                    .min(slice.len());
+                out.extend_from_slice(&slice[..to_emit]);
+                self.emitted_file_bytes += to_emit as u64;
+            }
+        }
+
+        if is_final {
+            self.done = true;
+            let Some(target_len) = self.declared_len else {
+                return Err(FormatError::LengthPrefixInvalid);
+            };
+            let available_body = self
+                .total_decrypted_bytes
+                .checked_sub(LEN_PREFIX_SIZE as u64)
+                .ok_or(FormatError::LengthPrefixInvalid)?;
+            if target_len > available_body {
+                return Err(FormatError::LengthPrefixInvalid);
+            }
+        } else {
+            self.expected_index = self
+                .expected_index
+                .checked_add(1)
+                .ok_or(FormatError::ChunkAuth)?;
+        }
+
+        Ok(out)
+    }
+}

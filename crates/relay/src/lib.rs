@@ -12,6 +12,7 @@ pub mod ids;
 pub mod pow;
 pub mod ratelimit;
 pub mod store;
+pub mod web;
 
 pub use clock::{Clock, FakeClock, SystemClock};
 pub use config::RelayConfig;

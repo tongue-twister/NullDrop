@@ -5,9 +5,13 @@
 #![forbid(unsafe_code)]
 
 pub mod format;
+mod incremental;
 mod stream;
+#[cfg(target_arch = "wasm32")]
+mod wasm;
 
 pub use format::FormatError;
+pub use incremental::{StreamOpener, StreamSealer};
 pub use stream::{generate_file_key, open_stream, seal_stream};
 
 #[cfg(feature = "test-vectors")]
@@ -351,6 +355,100 @@ mod tests {
             open_stream(&key, Cursor::new(&sealed), &mut opened)
                 .unwrap_or_else(|e| panic!("open failed for len={len}: {e}"));
             assert_eq!(opened, input, "round-trip mismatch for len={len}");
+        }
+    }
+
+    #[test]
+    fn incremental_sealer_and_opener_cross_check_all_lengths() {
+        let key = generate_file_key();
+        let lengths: [usize; 9] = [
+            0, 1, 65_534, 65_535, 65_536, 65_537, 131_072, 131_073, 1_048_576,
+        ];
+
+        for len in lengths {
+            let input = pattern_bytes(len);
+            let mut sealer = StreamSealer::new(&key, len as u64)
+                .unwrap_or_else(|e| panic!("StreamSealer::new failed for len={len}: {e}"));
+
+            let mut wire_chunks: Vec<Vec<u8>> = Vec::new();
+            let mut full_stream = Vec::new();
+            let mut offset = 0usize;
+            while !sealer.is_done() {
+                let need = sealer.next_plaintext_needed();
+                let next_final = sealer.next_is_final();
+                let (chunk, is_final) = sealer
+                    .seal_next_chunk(&input[offset..offset + need])
+                    .unwrap_or_else(|e| panic!("seal_next_chunk failed for len={len}: {e}"));
+                assert_eq!(is_final, next_final);
+                offset += need;
+                full_stream.extend_from_slice(&chunk);
+                wire_chunks.push(chunk);
+            }
+            assert_eq!(offset, len);
+            assert_eq!(wire_chunks.len() as u32, sealer.total_chunks());
+            assert_eq!(full_stream.len() as u64, sealer.total_wire_bytes());
+
+            // 1. Open with existing open_stream -> byte-identical plaintext
+            let mut opened_stream = Vec::new();
+            open_stream(&key, Cursor::new(&full_stream), &mut opened_stream)
+                .unwrap_or_else(|e| panic!("open_stream failed for len={len}: {e}"));
+            assert_eq!(opened_stream, input);
+
+            // 2. Open with incremental StreamOpener -> byte-identical plaintext
+            let (preamble, frame0) = wire_chunks[0].split_at(HEADER_LEN);
+            let mut opener = StreamOpener::new(&key, preamble)
+                .unwrap_or_else(|e| panic!("StreamOpener::new failed for len={len}: {e}"));
+            let mut opened_inc = Vec::new();
+            let total = wire_chunks.len();
+            for (idx, chunk) in wire_chunks.iter().enumerate() {
+                let frame = if idx == 0 { frame0 } else { chunk.as_slice() };
+                let is_final = idx + 1 == total;
+                let pt = opener
+                    .open_chunk(idx as u32, frame, is_final)
+                    .unwrap_or_else(|e| panic!("open_chunk failed for len={len} idx={idx}: {e}"));
+                opened_inc.extend_from_slice(&pt);
+            }
+            assert!(opener.is_done());
+            assert_eq!(opened_inc, input);
+        }
+    }
+
+    #[cfg(feature = "test-vectors")]
+    #[test]
+    fn incremental_deterministic_matches_seal_stream_byte_for_byte() {
+        let key = [0x33u8; 32];
+        let salt = [0x44u8; SALT_LEN];
+        let nonce_prefix = [0x55u8; NONCE_PREFIX_LEN];
+        let lengths: [usize; 9] = [
+            0, 1, 65_534, 65_535, 65_536, 65_537, 131_072, 131_073, 1_048_576,
+        ];
+
+        for len in lengths {
+            let input = pattern_bytes(len);
+            let mut expected = Vec::new();
+            seal_stream_deterministic(
+                &key,
+                len as u64,
+                salt,
+                nonce_prefix,
+                Cursor::new(&input),
+                &mut expected,
+            )
+            .unwrap();
+
+            let mut sealer =
+                StreamSealer::new_deterministic(&key, len as u64, salt, nonce_prefix).unwrap();
+            let mut actual = Vec::new();
+            let mut offset = 0usize;
+            while !sealer.is_done() {
+                let need = sealer.next_plaintext_needed();
+                let (chunk, _) = sealer
+                    .seal_next_chunk(&input[offset..offset + need])
+                    .unwrap();
+                offset += need;
+                actual.extend_from_slice(&chunk);
+            }
+            assert_eq!(actual, expected, "byte mismatch for len={len}");
         }
     }
 }

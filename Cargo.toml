@@ -27,4 +27,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 base64             = "0.22"
 time               = { version = "0.3", features = ["formatting", "parsing", "macros"] }
 tower              = { version = "0.5", features = ["util"] }
+tower-http         = { version = "0.6", features = ["fs"] }
 tempfile           = "3"
+wasm-bindgen       = "0.2"

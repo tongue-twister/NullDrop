@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'"
+    />
+    <title>NullDrop — One-time encrypted file drop</title>
+    <link rel="stylesheet" href="/assets/styles.css" />
+  </head>
+  <body>
+    <main class="container">
+      <header class="header">
+        <h1>NullDrop</h1>
+        <p class="subtitle">One-time, end-to-end encrypted file drop. Blind relay.</p>
+      </header>
+
+      <section id="unsupported-view" class="card hidden" role="alert">
+        <h2>Browser not supported</h2>
+        <p>
+          NullDrop requires JavaScript, WebAssembly, and WebCrypto
+          (<code>crypto.subtle</code>). In Tor Browser, please use
+          <strong>Standard</strong> security level. Safer and Safest levels are
+          not supported.
+        </p>
+      </section>
+
+      <section id="send-view" class="card hidden">
+        <h2>Send a file</h2>
+        <p class="hint">
+          Your file is encrypted in your browser before upload. The decryption
+          key lives only in the share link fragment and is never sent to the
+          relay.
+        </p>
+
+        <div id="send-form">
+          <label class="file-label" for="file-input">Choose a file</label>
+          <input id="file-input" type="file" />
+          <div class="actions">
+            <button id="send-btn" type="button" disabled>Encrypt &amp; upload</button>
+            <button id="cancel-btn" type="button" class="secondary hidden">Cancel</button>
+          </div>
+          <p id="send-warning" class="warn hidden">
+            Keep this tab open until the upload finishes.
+          </p>
+        </div>
+
+        <div id="send-progress-wrap" class="progress-wrap hidden">
+          <progress id="send-progress" max="100" value="0"></progress>
+          <p id="send-status" class="status" role="status"></p>
+        </div>
+
+        <div id="send-result" class="result hidden">
+          <h3>Share link (one-time)</h3>
+          <p class="warn">
+            Anyone with this link can download the file once. The key is in the
+            <code>#</code> fragment and never leaves your device.
+          </p>
+          <div class="share-row">
+            <input id="share-url" type="text" readonly aria-label="Share URL" />
+            <button id="copy-btn" type="button">Copy</button>
+          </div>
+          <div id="qr-container" class="qr-box"></div>
+          <div class="actions">
+            <button id="send-another-btn" type="button" class="secondary">
+              Send another file
+            </button>
+          </div>
+        </div>
+
+        <p id="send-error" class="error hidden" role="alert"></p>
+      </section>
+
+      <section id="receive-view" class="card hidden">
+        <h2>Receive a file</h2>
+        <p id="receive-intro" class="hint">
+          This is a one-time encrypted drop. Clicking below claims the link and
+          starts decryption in your browser.
+        </p>
+
+        <div id="receive-controls">
+          <label for="filename-input">Save as (local only, never sent to relay)</label>
+          <input id="filename-input" type="text" />
+          <div class="actions">
+            <button id="claim-btn" type="button">Download &amp; decrypt</button>
+          </div>
+          <p id="receive-warning" class="warn hidden">
+            Drop claimed. Do not reload this tab until the download finishes.
+          </p>
+        </div>
+
+        <div id="receive-progress-wrap" class="progress-wrap hidden">
+          <progress id="receive-progress" max="100" value="0"></progress>
+          <p id="receive-status" class="status" role="status"></p>
+        </div>
+
+        <p id="receive-done" class="success hidden" role="status"></p>
+        <p id="receive-error" class="error hidden" role="alert"></p>
+      </section>
+
+      <footer class="footer">
+        <p>
+          <strong>Threat model notice (A3):</strong> A global passive observer
+          watching both sender and receiver can correlate traffic timing. Tor
+          raises the cost of traffic correlation, but does not solve it.
+        </p>
+      </footer>
+    </main>
+
+    <script type="module" src="/assets/app.js"></script>
+  </body>
+</html>

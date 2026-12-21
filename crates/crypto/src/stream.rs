@@ -15,9 +15,9 @@ use crate::format::{
     NONCE_PREFIX_OFFSET, RESERVED2_OFFSET, RESERVED_OFFSET, SALT_LEN, TAG_LEN, VERSION,
 };
 
-const CHUNK_SIZE_USIZE: usize = CHUNK_SIZE as usize;
-const FRAME_MAX_LEN: usize = CHUNK_SIZE_USIZE + TAG_LEN;
-const LEN_PREFIX_SIZE: usize = 8;
+pub(crate) const CHUNK_SIZE_USIZE: usize = CHUNK_SIZE as usize;
+pub(crate) const FRAME_MAX_LEN: usize = CHUNK_SIZE_USIZE + TAG_LEN;
+pub(crate) const LEN_PREFIX_SIZE: usize = 8;
 const NONCE_LEN: usize = 12;
 
 /// Generates a 32-byte random data encryption key (DEK) from the OS CSPRNG.
@@ -254,7 +254,7 @@ fn seal_stream_inner<R: Read, W: Write>(
     Ok(())
 }
 
-fn compute_pad_len(original_len: u64) -> Result<u64, FormatError> {
+pub(crate) fn compute_pad_len(original_len: u64) -> Result<u64, FormatError> {
     let chunk_size = u64::from(CHUNK_SIZE);
     let unpadded_len = (LEN_PREFIX_SIZE as u64)
         .checked_add(original_len)
@@ -289,7 +289,7 @@ fn compute_pad_len(original_len: u64) -> Result<u64, FormatError> {
     Ok(0)
 }
 
-fn build_preamble(
+pub(crate) fn build_preamble(
     salt: &[u8; SALT_LEN],
     nonce_prefix: &[u8; NONCE_PREFIX_LEN],
 ) -> [u8; HEADER_LEN] {
@@ -306,7 +306,7 @@ fn build_preamble(
     preamble
 }
 
-fn validate_preamble(
+pub(crate) fn validate_preamble(
     preamble: &[u8; HEADER_LEN],
 ) -> Result<([u8; SALT_LEN], [u8; NONCE_PREFIX_LEN]), FormatError> {
     if preamble[0..4] != MAGIC {
@@ -339,7 +339,10 @@ fn validate_preamble(
     Ok((salt, nonce_prefix))
 }
 
-fn derive_cipher(key: &[u8; 32], salt: &[u8; SALT_LEN]) -> Result<Aes256Gcm, FormatError> {
+pub(crate) fn derive_cipher(
+    key: &[u8; 32],
+    salt: &[u8; SALT_LEN],
+) -> Result<Aes256Gcm, FormatError> {
     let hk = Hkdf::<Sha256>::new(Some(salt), key);
     let mut stream_key = Zeroizing::new([0u8; 32]);
     hk.expand(HKDF_INFO, stream_key.as_mut())
@@ -347,7 +350,7 @@ fn derive_cipher(key: &[u8; 32], salt: &[u8; SALT_LEN]) -> Result<Aes256Gcm, For
     Aes256Gcm::new_from_slice(stream_key.as_ref()).map_err(|_| FormatError::ChunkAuth)
 }
 
-fn build_nonce(
+pub(crate) fn build_nonce(
     nonce_prefix: &[u8; NONCE_PREFIX_LEN],
     index: u32,
     is_final: bool,
@@ -359,7 +362,7 @@ fn build_nonce(
     nonce
 }
 
-fn is_all_zero_nonce_prefix(nonce_prefix: &[u8; NONCE_PREFIX_LEN]) -> bool {
+pub(crate) fn is_all_zero_nonce_prefix(nonce_prefix: &[u8; NONCE_PREFIX_LEN]) -> bool {
     bool::from(nonce_prefix.ct_eq(&[0u8; NONCE_PREFIX_LEN]))
 }
 
@@ -376,7 +379,7 @@ fn read_up_to<R: Read>(reader: &mut R, buf: &mut [u8]) -> io::Result<usize> {
     Ok(total)
 }
 
-fn csprng_io_error(err: getrandom::Error) -> FormatError {
+pub(crate) fn csprng_io_error(err: getrandom::Error) -> FormatError {
     FormatError::Io(io::Error::other(err.to_string()))
 }
 

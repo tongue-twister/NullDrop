@@ -32,6 +32,8 @@ pub struct RelayConfig {
     pub pow_ttl_secs: u64,
     pub sweep_interval_secs: u64,
     pub trust_proxy: bool,
+    pub web_dir: Option<PathBuf>,
+    pub cors_origins: Vec<String>,
 }
 
 impl Default for RelayConfig {
@@ -48,6 +50,8 @@ impl Default for RelayConfig {
             pow_ttl_secs: DEFAULT_POW_TTL_SECS,
             sweep_interval_secs: 10,
             trust_proxy: false,
+            web_dir: None,
+            cors_origins: Vec::new(),
         }
     }
 }
@@ -93,6 +97,18 @@ impl RelayConfig {
         if let Some(v) = parse_env_bool("NULLDROP_TRUST_PROXY")? {
             cfg.trust_proxy = v;
         }
+        if let Ok(v) = env::var("NULLDROP_WEB_DIR") {
+            if !v.is_empty() {
+                cfg.web_dir = Some(PathBuf::from(v));
+            }
+        }
+        if let Ok(v) = env::var("NULLDROP_CORS_ORIGIN") {
+            cfg.cors_origins = v
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+        }
 
         cfg.validate()?;
         Ok(cfg)
@@ -136,6 +152,13 @@ impl RelayConfig {
             return Err(ConfigError::Invalid(
                 "NULLDROP_POW_TTL_SECS must be >= 1".to_string(),
             ));
+        }
+        for origin in &self.cors_origins {
+            if origin == "*" {
+                return Err(ConfigError::Invalid(
+                    "NULLDROP_CORS_ORIGIN must not contain wildcard '*'".to_string(),
+                ));
+            }
         }
         Ok(())
     }
