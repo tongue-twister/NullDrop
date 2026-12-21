@@ -342,4 +342,40 @@ curl -sS -X DELETE "http://127.0.0.1:8080/v1/drops/${DROP_ID}"
 curl -sS -i -X POST "http://127.0.0.1:8080/v1/drops/${DROP_ID}/claim"
 ```
 
-_Verified outputs from running this transcript against the Phase 02 relay must be pasted here as part of Phase 02 Done-means._
+### Verified output (Phase 02 relay)
+
+```text
+# 1. POST /v1/pow/challenge
+{"data":{"nonce":"254574ef8ad38d61bd10eb195800d3130c6377bcf1e48faa733bf864534ded27","difficulty":16,"expires_at":"2026-12-21T12:52:53Z"},"error":null,"meta":{}}
+
+# 3. POST /v1/drops
+{"data":{"drop_id":"UM-7wchov9wK-qOXoZ2W_A","upload_url":"/v1/drops/UM-7wchov9wK-qOXoZ2W_A"},"error":null,"meta":{}}
+
+# 4. PUT /v1/drops/<id>/chunks/0?final=true
+{"data":{"index":0,"bytes":25,"finalized":true},"error":null,"meta":{}}
+
+# 5. POST /v1/drops/<id>/claim
+{"data":{"download_url":"/v1/drops/UM-7wchov9wK-qOXoZ2W_A/chunks","expires_at":"2026-12-21T12:55:53Z","chunk_count":1,"total_ciphertext_bytes":25},"error":null,"meta":{}}
+
+# 6. Second POST /v1/drops/<id>/claim -> 410 DROP_GONE
+HTTP/1.1 410 Gone
+content-type: application/json
+content-length: 94
+date: Mon, 21 Dec 2026 12:50:53 GMT
+
+{"data":null,"error":{"code":"DROP_GONE","message":"drop has already been claimed"},"meta":{}}
+
+# 7. GET /v1/drops/<id>/chunks/0
+opaque-ciphertext-chunk-0
+
+# 8. DELETE /v1/drops/<id>
+{"data":{"deleted":true},"error":null,"meta":{}}
+
+# 9. Subsequent POST /v1/drops/<id>/claim -> 404 DROP_NOT_FOUND
+HTTP/1.1 404 Not Found
+content-type: application/json
+content-length: 84
+date: Mon, 21 Dec 2026 12:50:53 GMT
+
+{"data":null,"error":{"code":"DROP_NOT_FOUND","message":"drop not found"},"meta":{}}
+```
