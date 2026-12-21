@@ -37,6 +37,7 @@ SECURITY NOTES:
 #[derive(Debug, Parser)]
 #[command(
     name = "nulldrop",
+    version,
     about = "NullDrop one-time end-to-end encrypted file drop CLI",
     after_help = AFTER_HELP
 )]

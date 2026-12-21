@@ -1,0 +1,141 @@
+# Changelog
+
+All notable changes to NullDrop are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [1.0.0] - 2026-12-21
+
+First MVP release of NullDrop: a one-time, end-to-end encrypted file drop with
+a blind relay, browser client, single-binary CLI, and opt-in Tor transport.
+
+### Added
+
+#### Crypto core (`crates/crypto`, Phase 01)
+- STREAM-based authenticated encryption with AES-256-GCM (96-bit nonce, 128-bit
+  tag, 64 KiB plaintext chunks) and per-stream HKDF-SHA256 key derivation from
+  a 32-byte random DEK (`info = "nulldrop/v1/segment"`).
+- 40-byte plaintext preamble (`magic = "NDRP"`, `version = 0x01`, `chunk_size =
+  65536`, 20-byte random `salt`, 4-byte zero `reserved`, 7-byte non-zero random
+  `nonce_prefix`, 1-byte zero `reserved2`) passed as AAD to every chunk.
+- `uint64_be` length-prefix plaintext framing with PURB length-bucket padding
+  (`m * 2^e`, `1 <= m <= 255`) so total ciphertext length lands on the target
+  PURB bucket.
+- Six distinct header validation errors (`HeaderMagic`, `HeaderVersion`,
+  `HeaderChunkSize`, `HeaderReservedNonzero`, `HeaderReserved2Nonzero`,
+  `HeaderNoncePrefixZero`) and collapsed non-oracle `ChunkAuth` error for all
+  chunk-level failures (wrong key, tampered tag, reordering, duplication,
+  truncation, extension, zero frames).
+- Independent Python-generated Known-Answer Test (KAT) vectors under
+  `tests/vectors/` cross-checked against `seal_stream_deterministic` and
+  `open_stream`.
+- Stateful `O(chunk)` incremental API (`StreamSealer` / `StreamOpener`) with
+  `wasm-bindgen` WASM adapter (Phase 03) and chunk-level resume helpers
+  (`StreamSealer::resume`, `StreamOpener::resume`, Phase 04), cross-checked
+  byte-for-byte against `seal_stream` / `open_stream`.
+
+#### Blind relay (`crates/relay`, Phase 02)
+- Rust (`axum` + `rusqlite` bundled SQLite) blind relay serving plain HTTP
+  behind an upstream TLS terminator or Tor sidecar, with `relay serve`,
+  `relay admin stats`, and `relay admin gc` subcommands.
+- State machine `uploading -> ready -> claimed -> deleted` with atomic
+  single-winner claim (`UPDATE ... WHERE db_key = ? AND state = 'ready'`),
+  repeatable chunk downloads during the grace period (`<= 300s`), synchronous
+  in-request deletion + file unlink on `DELETE` or expired access, and periodic
+  background expiry sweep.
+- Opaque chunk storage (`<data_dir>/drops/<db_key_hex>`) with zero crypto-core
+  dependency; raw `drop_id` is never persisted or logged (128-bit CSPRNG IDs
+  hashed to `db_key` and truncated `log_hash`; constant-time comparison).
+- Proof-of-work gate (`POST /v1/pow/challenge`, `SHA-256(nonce || uint64_be(counter))`,
+  single-use, atomically burned on `POST /v1/drops`, adaptive difficulty under
+  load) and per-IP in-memory dual token-bucket rate limits (Control & Challenge
+  buckets; chunk endpoints excluded).
+- Allowlisted structured logging only (event type, `log_hash`, byte count,
+  timestamp, status code).
+- Optional static web serving (`NULLDROP_WEB_DIR`, `tower-http` `fs` only,
+  SPA fallback for `/` and `/d/:id`, traversal rejection, `GET`/`HEAD` only),
+  exact-origin CORS (`NULLDROP_CORS_ORIGIN`, never `*`, no credentials), and
+  strict security headers (CSP, `Referrer-Policy: no-referrer`, `nosniff`,
+  `noindex, nofollow`, `COOP: same-origin`, `Cache-Control: no-store`).
+- Docker multi-stage build (`Dockerfile`) compatible with `read_only: true` and
+  `/data` rw volume (`docker-compose.yml`).
+
+#### Web client (`web/`, Phase 03)
+- Vanilla TypeScript + WebCrypto + WASM browser client with zero runtime npm
+  dependencies, no framework runtime, no CDN, no analytics, and no service worker.
+- Immediate URL fragment parsing (strict 32-byte unpadded base64url DEK) and
+  stripping via `history.replaceState` before any network request; zero browser
+  storage (`localStorage`, `sessionStorage`, `IndexedDB`, cookies); no console
+  logging of secrets, fragments, or plaintext.
+- Explicit user click ("Download & decrypt") required before `POST /claim`;
+  same-origin Web Worker for PoW solving; vendored MIT Nayuki `qrcodegen`
+  rendered as inline SVG (no `<canvas>`); Tor Browser Standard startup check;
+  A3 traffic-correlation disclosure in the footer.
+- Playwright headless Chromium e2e suite verifying 10 MB round-trip SHA-256,
+  real 404 + route-intercepted 410 expiry UX, zero fragment leakage across all
+  HTTP requests, empty browser storage, and security headers.
+
+#### CLI client (`crates/cli`, Phase 04)
+- Single synchronous static binary (`nulldrop`) using `ureq` (rustls +
+  `webpki-roots` only; no `tokio` or async runtime in `[dependencies]`, no
+  OpenSSL, no `--verbose` flag).
+- Subcommands `send`, `receive`, and `cancel` with `--host`, `--json`,
+  `--no-qr`, `--no-resume`, `--fresh`, `-o`/`--output`, and `--force`.
+- Strict 32-byte unpadded base64url fragment validation, fragment-free API URL
+  builder, `zeroize::Zeroizing` on secrets/plaintext buffers, stdin/TTY URL
+  input option, TTY-aware progress bar and Unicode half-block QR on `stderr`,
+  structured `--json` output/error envelopes, and documented exit codes
+  (`0/1/2/3/4/5/6/130`).
+- Owner-only (`0700` dir / `0600` file) atomic resume state with per-key lock:
+  upload state holds transient DEK (unlinked immediately on completion, cancel,
+  expiry, or unrecoverable error; `--no-resume` disables it); download state
+  never stores the DEK.
+- Owner-only (`0600`) `.part` decryption file atomically promoted on verified
+  completion and immediately unlinked on any `FormatError` with non-oracle
+  error message.
+- Upload 409 crash-window recovery (`CHUNK_OUT_OF_ORDER` `+1` retry; final-chunk
+  `DROP_FINALIZED` treated as complete), `SIGINT` state/part preservation (exit
+  `130`, no remote `DELETE`), and integration tests covering 100 MB round-trip
+  and deterministic 50% upload/download interrupt & resume.
+
+#### Tor transport (Phase 05)
+- Opt-in CLI Tor SOCKS5h support via `--tor` (default `socks5h://127.0.0.1:9050`),
+  `--tor-proxy <addr>`, and `NULLDROP_TOR_PROXY` (accepts `socks5h://host:port`
+  or bare `host:port`), powered by `ureq`'s `socks-proxy` feature (`socks`
+  crate); ambient `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` remain ignored.
+- Fail-closed semantics: unreachable proxy exits `3` with zero direct TCP
+  fallback; `socks5://` (local DNS) and all non-`socks5h` schemes rejected with
+  exit `2`; `.onion` URLs rejected pre-DNS with exit `2` unless Tor mode is
+  active; `.onion` hosts exempt from cleartext `http://` warning; Tor timeouts
+  `45s` connect / `120s` read / `120s` write.
+- Relay `NULLDROP_DISABLE_IP_RATE_LIMIT` (`bool`, default `false`) for `.onion`
+  deployments where all requests arrive from the local Tor sidecar; PoW remains
+  mandatory; `relay_started` log adds allowlisted `rate_limit_disabled` boolean.
+- Docker Compose `tor` profile (`docker compose --profile tor up -d`) using
+  pinned `osminogin/tor-simple:0.4.8.16`, persistent `tor-data` volume, zero
+  host ports, forwarding hidden service port `80 -> relay:8080`.
+- Pure-`std::net` fake SOCKS5 integration tests verifying `ATYP = 0x03` remote
+  DNS resolution, full `send`/`receive`/`cancel` round-trip, fail-closed exit
+  `3` with zero direct relay connections, and `.onion` / scheme rejections.
+
+### Security
+- Independent security review passes completed and signed off for Phases 01
+  (`phase-01-complete`), 02 (`phase-02-complete`), 03 (`phase-03-complete`),
+  04 (`phase-04-complete`), and 05 (`phase-05-complete`), with targeted
+  follow-up fixes applied in `phase-01.1`, `phase-03.1`, `phase-04.1`, and
+  `phase-05.1`.
+- Supply-chain gate (`cargo audit --deny warnings`) clean across all workspace
+  dependencies; every dependency addition governed by normative allowlists in
+  `docs/FORMAT.md §9`.
+
+### Deferred (out of v1.0.0 MVP)
+- **Post-quantum key exchange (ML-KEM-768 / PQXDH):** Deferred per
+  `docs/THREAT_MODEL.md §1`. NullDrop v1 encrypts file content with AES-256-GCM
+  keyed by a 32-byte out-of-band DEK (about 128-bit security under Grover's
+  algorithm) with no interactive key-exchange handshake; receiver-addressed PQ
+  drops would be a v2 wire-format change.
+- **Payments / Pro licenses (Phase 06):** Deferred out of the v1.0.0 MVP;
+  conflicts with the no-account / no-identity model and will be reconsidered
+  separately.
+- **Mobile apps, group transfers, I2P, embedded Tor (`arti`).**

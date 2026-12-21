@@ -175,15 +175,17 @@ Node relay, Redis, SvelteKit, Next.js, any analytics SDK, any CDN-loaded font or
 
 ## Part 7 — Phase plan
 
-| Phase | Name | Duration | Done means |
-|---|---|---|---|
-| 00 | Foundation | 1 week | File tree exists, normative docs drafted, stack locked |
-| 01 | Crypto core | 1–2 weeks | `crates/crypto` passes known-answer + negative tests |
-| 02 | Relay MVP | 1–2 weeks | `curl` transcript reproduces every endpoint; grace deletion verified |
-| 03 | Web client | 1–2 weeks | 10 MB round-trip in headless Chromium, byte-identical SHA-256 |
-| 04 | CLI client | 1 week | `nulldrop send` / `receive` round-trip, resume works |
-| 05 | Tor transport | 2–3 weeks | CLI Tor SOCKS5h + relay .onion (PQ crypto deferred per docs/THREAT_MODEL.md) |
-| 06 | Payments and Pro | 1 week | Free/Pro/Business limits, offline license codes |
+| Phase | Name | Duration | Status | Done means |
+|---|---|---|---|---|
+| 00 | Foundation | 1 week | complete (tagged) | File tree exists, normative docs drafted, stack locked |
+| 01 | Crypto core | 1–2 weeks | complete (tagged) | `crates/crypto` passes known-answer + negative tests |
+| 02 | Relay MVP | 1–2 weeks | complete (tagged) | `curl` transcript reproduces every endpoint; grace deletion verified |
+| 03 | Web client | 1–2 weeks | complete (tagged) | 10 MB round-trip in headless Chromium, byte-identical SHA-256 |
+| 04 | CLI client | 1 week | complete (tagged) | `nulldrop send` / `receive` round-trip, resume works |
+| 05 | Tor transport | 2–3 weeks | complete (tagged) | CLI Tor SOCKS5h + relay .onion (PQ crypto deferred per docs/THREAT_MODEL.md) |
+| 06 | Payments and Pro | 1 week | future / post-MVP | Free/Pro/Business limits, offline license codes |
+
+> **Note on Phase 06:** Phase 06 (payments) is out of the v1.0.0 MVP; it conflicts with the no-account/no-identity model and would require an identifier. It will be reconsidered separately; v1.0.0 ships free, self-hosted, open source.
 
 **Rule:** a phase does not start until the previous phase's "Done means" checklist is fully green and a human has signed off.
 
