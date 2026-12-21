@@ -99,8 +99,23 @@ impl RelayConfig {
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.grace_secs == 0 {
+            return Err(ConfigError::Invalid(
+                "NULLDROP_GRACE_SECS must be >= 1".to_string(),
+            ));
+        }
         if self.grace_secs > MAX_GRACE_SECS {
             return Err(ConfigError::GraceTooLarge(self.grace_secs));
+        }
+        if self.unclaimed_ttl_secs == 0 {
+            return Err(ConfigError::Invalid(
+                "NULLDROP_UNCLAIMED_TTL_SECS must be >= 1".to_string(),
+            ));
+        }
+        if self.max_drop_bytes == 0 {
+            return Err(ConfigError::Invalid(
+                "NULLDROP_MAX_DROP_BYTES must be >= 1".to_string(),
+            ));
         }
         if self.pow_adaptive_threshold == 0 {
             return Err(ConfigError::Invalid(
@@ -136,7 +151,11 @@ fn parse_env_u64(var: &'static str) -> Result<Option<u64>, ConfigError> {
                     reason: e.to_string(),
                 })
         }
-        _ => Ok(None),
+        Ok(_) | Err(env::VarError::NotPresent) => Ok(None),
+        Err(env::VarError::NotUnicode(_)) => Err(ConfigError::InvalidEnv {
+            var,
+            reason: "value is not valid UTF-8".to_string(),
+        }),
     }
 }
 
@@ -150,7 +169,11 @@ fn parse_env_u8(var: &'static str) -> Result<Option<u8>, ConfigError> {
                     reason: e.to_string(),
                 })
         }
-        _ => Ok(None),
+        Ok(_) | Err(env::VarError::NotPresent) => Ok(None),
+        Err(env::VarError::NotUnicode(_)) => Err(ConfigError::InvalidEnv {
+            var,
+            reason: "value is not valid UTF-8".to_string(),
+        }),
     }
 }
 
@@ -164,6 +187,10 @@ fn parse_env_bool(var: &'static str) -> Result<Option<bool>, ConfigError> {
                 reason: "expected true/false".to_string(),
             }),
         },
-        _ => Ok(None),
+        Ok(_) | Err(env::VarError::NotPresent) => Ok(None),
+        Err(env::VarError::NotUnicode(_)) => Err(ConfigError::InvalidEnv {
+            var,
+            reason: "value is not valid UTF-8".to_string(),
+        }),
     }
 }

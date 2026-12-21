@@ -14,10 +14,18 @@ pub fn generate_nonce_hex() -> Result<String, ApiError> {
     Ok(hex::encode(bytes))
 }
 
-/// Validates and decodes a 64-char hex PoW nonce into 32 raw bytes.
+/// Validates and decodes a 64-char lowercase hex PoW nonce into 32 raw bytes.
 pub fn decode_nonce_hex(nonce_hex: &str) -> Result<[u8; POW_NONCE_BYTES], ApiError> {
     if nonce_hex.len() != POW_NONCE_HEX_LEN {
         return Err(ApiError::PowInvalid("invalid pow nonce length".to_string()));
+    }
+    if !nonce_hex
+        .bytes()
+        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(ApiError::PowInvalid(
+            "pow nonce must be lowercase hex".to_string(),
+        ));
     }
     let bytes = hex::decode(nonce_hex)
         .map_err(|_| ApiError::PowInvalid("invalid pow nonce hex".to_string()))?;

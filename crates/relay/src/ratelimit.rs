@@ -13,7 +13,8 @@ use zeroize::Zeroizing;
 use crate::error::ApiError;
 
 const IDLE_EVICT_SECS: i64 = 3_600;
-const EVICT_THRESHOLD: usize = 1_024;
+const EVICT_INTERVAL_SECS: i64 = 60;
+const MAX_BUCKETS: usize = 65_536;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BucketKind {
@@ -94,10 +95,63 @@ impl DualBucket {
 }
 
 #[derive(Debug)]
+struct BucketMap {
+    entries: HashMap<[u8; 32], DualBucket>,
+    last_evict_secs: i64,
+}
+
+impl BucketMap {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            last_evict_secs: i64::MIN,
+        }
+    }
+
+    fn evict_idle_if_due(&mut self, now_secs: i64) {
+        if now_secs.saturating_sub(self.last_evict_secs) >= EVICT_INTERVAL_SECS {
+            self.evict_idle_now(now_secs);
+        }
+    }
+
+    fn evict_idle_now(&mut self, now_secs: i64) {
+        self.entries
+            .retain(|_, b| now_secs.saturating_sub(b.last_seen) <= IDLE_EVICT_SECS);
+        self.last_evict_secs = now_secs;
+    }
+
+    fn enforce_cap(&mut self, now_secs: i64) {
+        if self.entries.len() < MAX_BUCKETS {
+            return;
+        }
+        if self.last_evict_secs != now_secs {
+            self.evict_idle_now(now_secs);
+        }
+        if self.entries.len() < MAX_BUCKETS {
+            return;
+        }
+        let evict_count = (MAX_BUCKETS / 8).max(1);
+        let mut by_age: Vec<([u8; 32], i64)> = self
+            .entries
+            .iter()
+            .map(|(&k, b)| (k, b.last_seen))
+            .collect();
+        if evict_count < by_age.len() {
+            by_age.select_nth_unstable_by_key(evict_count, |&(_, ts)| ts);
+            for (old_key, _) in &by_age[..evict_count] {
+                self.entries.remove(old_key);
+            }
+        } else {
+            self.entries.clear();
+        }
+    }
+}
+
+#[derive(Debug)]
 pub struct RateLimiter {
     ephemeral_key: Zeroizing<[u8; 32]>,
-    control: Mutex<HashMap<[u8; 32], DualBucket>>,
-    challenge: Mutex<HashMap<[u8; 32], DualBucket>>,
+    control: Mutex<BucketMap>,
+    challenge: Mutex<BucketMap>,
 }
 
 impl RateLimiter {
@@ -106,8 +160,8 @@ impl RateLimiter {
         getrandom::getrandom(key.as_mut()).map_err(|_| ApiError::Internal)?;
         Ok(Self {
             ephemeral_key: key,
-            control: Mutex::new(HashMap::new()),
-            challenge: Mutex::new(HashMap::new()),
+            control: Mutex::new(BucketMap::new()),
+            challenge: Mutex::new(BucketMap::new()),
         })
     }
 
@@ -118,12 +172,14 @@ impl RateLimiter {
             BucketKind::Challenge => (&self.challenge, 20.0, 200.0),
         };
 
-        let mut map = map_mutex.lock().map_err(|_| ApiError::Internal)?;
-        if map.len() >= EVICT_THRESHOLD {
-            map.retain(|_, b| now_secs.saturating_sub(b.last_seen) <= IDLE_EVICT_SECS);
+        let mut state = map_mutex.lock().map_err(|_| ApiError::Internal)?;
+        state.evict_idle_if_due(now_secs);
+        if !state.entries.contains_key(&key) {
+            state.enforce_cap(now_secs);
         }
 
-        let entry = map
+        let entry = state
+            .entries
             .entry(key)
             .or_insert_with(|| DualBucket::new(min_cap, hour_cap, now_secs));
 
@@ -133,11 +189,11 @@ impl RateLimiter {
     }
 
     pub fn evict_idle(&self, now_secs: i64) {
-        if let Ok(mut map) = self.control.lock() {
-            map.retain(|_, b| now_secs.saturating_sub(b.last_seen) <= IDLE_EVICT_SECS);
+        if let Ok(mut state) = self.control.lock() {
+            state.evict_idle_now(now_secs);
         }
-        if let Ok(mut map) = self.challenge.lock() {
-            map.retain(|_, b| now_secs.saturating_sub(b.last_seen) <= IDLE_EVICT_SECS);
+        if let Ok(mut state) = self.challenge.lock() {
+            state.evict_idle_now(now_secs);
         }
     }
 
@@ -152,5 +208,32 @@ impl RateLimiter {
         let mut out = [0u8; 32];
         out.copy_from_slice(&digest);
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv4Addr;
+
+    use super::*;
+
+    #[test]
+    fn map_stays_bounded_under_many_distinct_ips() {
+        let rl = RateLimiter::new().expect("rate limiter");
+        let total = MAX_BUCKETS + 5_000;
+        let base_ts = 1_700_000_000i64;
+        for i in 0..total {
+            let ip = IpAddr::V4(Ipv4Addr::from((i as u32).wrapping_add(1)));
+            // Advance timestamp slowly within 1 hour so idle eviction does not clear them.
+            let ts = base_ts + (i as i64 / 200);
+            rl.check(BucketKind::Control, ip, ts)
+                .expect("first request per IP should pass");
+        }
+        let len = rl.control.lock().expect("lock").entries.len();
+        assert!(
+            len <= MAX_BUCKETS,
+            "expected len <= {MAX_BUCKETS}, got {len}"
+        );
+        assert!(len > 0);
     }
 }

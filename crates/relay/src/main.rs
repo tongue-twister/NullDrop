@@ -126,10 +126,14 @@ async fn run_serve(config: RelayConfig) -> ExitCode {
             interval.tick().await;
             let now = sweep_state.clock.now_secs();
             let s = sweep_state.clone();
-            if let Ok(Ok(report)) = tokio::task::spawn_blocking(move || s.sweep_expired(now)).await
-            {
-                if report.drops_deleted > 0 || report.challenges_deleted > 0 {
-                    tracing::info!(event = "sweep_completed", ts = now, status = 200u16);
+            match tokio::task::spawn_blocking(move || s.sweep_expired(now)).await {
+                Ok(Ok(report)) => {
+                    if report.drops_deleted > 0 || report.challenges_deleted > 0 {
+                        tracing::info!(event = "sweep_completed", ts = now, status = 200u16);
+                    }
+                }
+                _ => {
+                    tracing::warn!(event = "sweep_failed", ts = now, status = 500u16);
                 }
             }
         }

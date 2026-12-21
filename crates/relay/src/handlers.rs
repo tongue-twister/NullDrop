@@ -7,6 +7,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use axum::body::Body;
+use axum::extract::rejection::PathRejection;
 use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -16,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::clock::{format_rfc3339, Clock};
 use crate::config::{RelayConfig, MAX_CHUNK_BYTES};
-use crate::error::{ApiError, Envelope};
+use crate::error::{ApiError, EmptyMeta, Envelope, ErrorBody};
 use crate::ids::parse_drop_id;
 use crate::ratelimit::{BucketKind, RateLimiter};
 use crate::store::{Store, SweepReport};
@@ -52,12 +53,46 @@ impl AppState {
 
 pub fn build_router(state: AppState) -> Router {
     Router::new()
-        .route("/v1/pow/challenge", post(post_pow_challenge))
-        .route("/v1/drops", post(post_drops))
-        .route("/v1/drops/:id/chunks/:index", put(put_chunk).get(get_chunk))
-        .route("/v1/drops/:id/claim", post(post_claim))
-        .route("/v1/drops/:id", axum::routing::delete(delete_drop))
+        .route(
+            "/v1/pow/challenge",
+            post(post_pow_challenge).fallback(method_not_allowed_fallback),
+        )
+        .route(
+            "/v1/drops",
+            post(post_drops).fallback(method_not_allowed_fallback),
+        )
+        .route(
+            "/v1/drops/:id/chunks/:index",
+            put(put_chunk)
+                .get(get_chunk)
+                .fallback(method_not_allowed_fallback),
+        )
+        .route(
+            "/v1/drops/:id/claim",
+            post(post_claim).fallback(method_not_allowed_fallback),
+        )
+        .route(
+            "/v1/drops/:id",
+            axum::routing::delete(delete_drop).fallback(method_not_allowed_fallback),
+        )
+        .fallback(not_found_fallback)
         .with_state(state)
+}
+
+async fn not_found_fallback() -> ApiError {
+    ApiError::DropNotFound
+}
+
+async fn method_not_allowed_fallback() -> Response {
+    let body = Envelope::<serde_json::Value> {
+        data: None,
+        error: Some(ErrorBody {
+            code: "BAD_REQUEST",
+            message: "method not allowed".to_string(),
+        }),
+        meta: EmptyMeta {},
+    };
+    (StatusCode::METHOD_NOT_ALLOWED, axum::Json(body)).into_response()
 }
 
 #[derive(Debug, Serialize)]
@@ -116,9 +151,14 @@ fn extract_peer_ip(
     trust_proxy: bool,
 ) -> IpAddr {
     if trust_proxy {
-        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-            if let Some(first) = xff.split(',').next() {
-                if let Ok(ip) = first.trim().parse::<IpAddr>() {
+        if let Some(xff) = headers
+            .get_all("x-forwarded-for")
+            .iter()
+            .next_back()
+            .and_then(|v| v.to_str().ok())
+        {
+            if let Some(last) = xff.rsplit(',').next() {
+                if let Ok(ip) = last.trim().parse::<IpAddr>() {
                     return ip;
                 }
             }
@@ -176,8 +216,13 @@ async fn post_drops(
     let raw = axum::body::to_bytes(body, MAX_JSON_BODY_BYTES)
         .await
         .map_err(|_| ApiError::BadRequest("invalid request body".to_string()))?;
-    let req: CreateDropRequest = serde_json::from_slice(&raw)
-        .map_err(|_| ApiError::PowInvalid("malformed pow request body".to_string()))?;
+    let req: CreateDropRequest = serde_json::from_slice(&raw).map_err(|err| {
+        if err.is_syntax() || err.is_eof() {
+            ApiError::BadRequest("malformed JSON body".to_string())
+        } else {
+            ApiError::PowInvalid("malformed pow request body".to_string())
+        }
+    })?;
 
     let store = Arc::clone(&state.store);
     let created = tokio::task::spawn_blocking(move || {
@@ -204,11 +249,13 @@ async fn post_drops(
 
 async fn put_chunk(
     State(state): State<AppState>,
-    Path((raw_id, index_str)): Path<(String, String)>,
+    path: Result<Path<(String, String)>, PathRejection>,
     query: Result<Query<PutChunkQuery>, axum::extract::rejection::QueryRejection>,
     body: Body,
 ) -> Result<Response, ApiError> {
     let now = state.clock.now_secs();
+    let Path((raw_id, index_str)) =
+        path.map_err(|_| ApiError::BadRequest("invalid path parameter".to_string()))?;
     let drop_key = parse_drop_id(&raw_id)?;
     let index = index_str
         .parse::<u32>()
@@ -253,7 +300,7 @@ async fn post_claim(
     State(state): State<AppState>,
     headers: HeaderMap,
     connect_info: Option<ConnectInfo<SocketAddr>>,
-    Path(raw_id): Path<String>,
+    path: Result<Path<String>, PathRejection>,
 ) -> Result<Response, ApiError> {
     let now = state.clock.now_secs();
     let peer_ip = extract_peer_ip(&headers, connect_info, state.config.trust_proxy);
@@ -262,6 +309,8 @@ async fn post_claim(
         return Err(err);
     }
 
+    let Path(raw_id) =
+        path.map_err(|_| ApiError::BadRequest("invalid path parameter".to_string()))?;
     let drop_key = parse_drop_id(&raw_id)?;
     let log_id = drop_key.log_id.clone();
     let store = Arc::clone(&state.store);
@@ -289,9 +338,11 @@ async fn post_claim(
 
 async fn get_chunk(
     State(state): State<AppState>,
-    Path((raw_id, index_str)): Path<(String, String)>,
+    path: Result<Path<(String, String)>, PathRejection>,
 ) -> Result<Response, ApiError> {
     let now = state.clock.now_secs();
+    let Path((raw_id, index_str)) =
+        path.map_err(|_| ApiError::BadRequest("invalid path parameter".to_string()))?;
     let drop_key = parse_drop_id(&raw_id)?;
     let index = index_str
         .parse::<u32>()
@@ -324,7 +375,7 @@ async fn delete_drop(
     State(state): State<AppState>,
     headers: HeaderMap,
     connect_info: Option<ConnectInfo<SocketAddr>>,
-    Path(raw_id): Path<String>,
+    path: Result<Path<String>, PathRejection>,
 ) -> Result<Response, ApiError> {
     let now = state.clock.now_secs();
     let peer_ip = extract_peer_ip(&headers, connect_info, state.config.trust_proxy);
@@ -333,6 +384,8 @@ async fn delete_drop(
         return Err(err);
     }
 
+    let Path(raw_id) =
+        path.map_err(|_| ApiError::BadRequest("invalid path parameter".to_string()))?;
     let drop_key = parse_drop_id(&raw_id)?;
     let log_id = drop_key.log_id.clone();
     let store = Arc::clone(&state.store);

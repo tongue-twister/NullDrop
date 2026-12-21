@@ -327,29 +327,38 @@ impl Store {
         let new_count = row.chunk_count + 1;
         let new_state = if finalize { "ready" } else { "uploading" };
 
-        tx.execute(
-            "INSERT INTO chunks (db_key, idx, offset, len) VALUES (?1, ?2, ?3, ?4)",
-            params![
-                &row.db_key,
-                i64::from(index),
-                i64::try_from(row.total_bytes).map_err(|_| ApiError::Internal)?,
-                i64::try_from(chunk_len).map_err(|_| ApiError::Internal)?,
-            ],
-        )
-        .map_err(|_| ApiError::Internal)?;
+        let db_result: Result<(), ApiError> = (|| {
+            tx.execute(
+                "INSERT INTO chunks (db_key, idx, offset, len) VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    &row.db_key,
+                    i64::from(index),
+                    i64::try_from(row.total_bytes).map_err(|_| ApiError::Internal)?,
+                    i64::try_from(chunk_len).map_err(|_| ApiError::Internal)?,
+                ],
+            )
+            .map_err(|_| ApiError::Internal)?;
 
-        tx.execute(
-            "UPDATE drops SET chunk_count = ?1, total_bytes = ?2, state = ?3 WHERE db_key = ?4",
-            params![
-                i64::try_from(new_count).map_err(|_| ApiError::Internal)?,
-                i64::try_from(new_total).map_err(|_| ApiError::Internal)?,
-                new_state,
-                &row.db_key,
-            ],
-        )
-        .map_err(|_| ApiError::Internal)?;
+            tx.execute(
+                "UPDATE drops SET chunk_count = ?1, total_bytes = ?2, state = ?3 WHERE db_key = ?4",
+                params![
+                    i64::try_from(new_count).map_err(|_| ApiError::Internal)?,
+                    i64::try_from(new_total).map_err(|_| ApiError::Internal)?,
+                    new_state,
+                    &row.db_key,
+                ],
+            )
+            .map_err(|_| ApiError::Internal)?;
 
-        tx.commit().map_err(|_| ApiError::Internal)?;
+            tx.commit().map_err(|_| ApiError::Internal)?;
+            Ok(())
+        })();
+
+        if let Err(err) = db_result {
+            rollback_blob_write(&path, row.total_bytes);
+            return Err(err);
+        }
+
         Ok(())
     }
 
@@ -497,12 +506,9 @@ impl Store {
 
     pub fn sweep_expired(&self, now_secs: i64) -> Result<SweepReport, ApiError> {
         let mut conn = self.conn.lock().map_err(|_| ApiError::Internal)?;
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| ApiError::Internal)?;
 
         let expired_keys: Vec<String> = {
-            let mut stmt = tx
+            let mut stmt = conn
                 .prepare("SELECT db_key FROM drops WHERE expires_at <= ?1")
                 .map_err(|_| ApiError::Internal)?;
             let rows = stmt
@@ -517,9 +523,41 @@ impl Store {
 
         let mut drops_deleted = 0u64;
         for key in &expired_keys {
-            delete_drop_in_tx(&tx, &self.drops_dir, key)?;
-            drops_deleted += 1;
+            let path = self.blob_path(key);
+            match fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => {
+                    tracing::warn!(
+                        event = "sweep_unlink_failed",
+                        ts = now_secs,
+                        status = 500u16
+                    );
+                    continue;
+                }
+            }
+
+            let deleted_rows = (|| -> Result<usize, rusqlite::Error> {
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let n = tx.execute("DELETE FROM drops WHERE db_key = ?1", params![key])?;
+                tx.commit()?;
+                Ok(n)
+            })();
+            match deleted_rows {
+                Ok(n) => drops_deleted += n as u64,
+                Err(_) => {
+                    tracing::warn!(
+                        event = "sweep_delete_failed",
+                        ts = now_secs,
+                        status = 500u16
+                    );
+                }
+            }
         }
+
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| ApiError::Internal)?;
 
         let challenges_deleted = tx
             .execute(
@@ -638,4 +676,12 @@ fn write_chunk_at_offset(path: &Path, offset: u64, bytes: &[u8]) -> Result<(), A
         return Err(ApiError::Internal);
     }
     Ok(())
+}
+
+fn rollback_blob_write(path: &Path, prev_len: u64) {
+    if prev_len == 0 {
+        let _ = fs::remove_file(path);
+    } else if let Ok(file) = OpenOptions::new().write(true).open(path) {
+        let _ = file.set_len(prev_len);
+    }
 }
