@@ -8,6 +8,7 @@ use zeroize::Zeroizing;
 use crate::error::CliError;
 
 pub const DEFAULT_HOST: &str = "http://127.0.0.1:8080";
+pub const DEFAULT_TOR_PROXY: &str = "socks5h://127.0.0.1:9050";
 pub const DROP_ID_ENCODED_LEN: usize = 22;
 pub const DROP_ID_RAW_BYTES: usize = 16;
 pub const DEK_RAW_BYTES: usize = 32;
@@ -70,16 +71,162 @@ pub fn normalize_base_host(raw: &str) -> Result<String, CliError> {
     Ok(format!("{scheme}{authority}"))
 }
 
-/// Returns `true` if `base_host` uses cleartext `http://` to a non-loopback host.
+/// Returns `true` if `base_host` targets a `.onion` hostname (case-insensitive).
+pub fn is_onion_host(base_host: &str) -> bool {
+    let authority = base_host
+        .strip_prefix("https://")
+        .or_else(|| base_host.strip_prefix("http://"))
+        .unwrap_or(base_host);
+    let host_only = extract_host_from_authority(authority);
+    let lower = host_only.to_ascii_lowercase();
+    lower.ends_with(".onion") && lower.len() > ".onion".len()
+}
+
+/// Enforces the `.onion` Tor policy before any DNS lookup, TCP connect, or
+/// cleartext warning.
+pub fn check_onion_policy(base_host: &str, tor_active: bool) -> Result<(), CliError> {
+    if !tor_active && is_onion_host(base_host) {
+        return Err(CliError::Usage(
+            "*.onion URLs require Tor (--tor)".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Resolves Tor proxy configuration:
+/// `--tor-proxy` > `NULLDROP_TOR_PROXY` > default `socks5h://127.0.0.1:9050` (when `--tor` is set).
+/// Passing `--tor-proxy` or setting a non-empty `NULLDROP_TOR_PROXY` implies Tor mode is active.
+pub fn resolve_tor_proxy(
+    tor_flag: bool,
+    tor_proxy_flag: Option<&str>,
+) -> Result<Option<String>, CliError> {
+    let env_val = match std::env::var("NULLDROP_TOR_PROXY") {
+        Ok(v) if !v.trim().is_empty() => Some(v),
+        Ok(_) | Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err(CliError::Usage(
+                "NULLDROP_TOR_PROXY is not valid UTF-8".to_string(),
+            ));
+        }
+    };
+    resolve_tor_proxy_from(tor_flag, tor_proxy_flag, env_val.as_deref())
+}
+
+/// Pure helper for resolving Tor proxy settings (testable without mutating process env).
+pub fn resolve_tor_proxy_from(
+    tor_flag: bool,
+    tor_proxy_flag: Option<&str>,
+    env_tor_proxy: Option<&str>,
+) -> Result<Option<String>, CliError> {
+    if let Some(raw) = tor_proxy_flag {
+        return Ok(Some(parse_tor_proxy_addr(raw)?));
+    }
+    if let Some(raw) = env_tor_proxy {
+        if !raw.trim().is_empty() {
+            return Ok(Some(parse_tor_proxy_addr(raw)?));
+        }
+    }
+    if tor_flag {
+        return Ok(Some(DEFAULT_TOR_PROXY.to_string()));
+    }
+    Ok(None)
+}
+
+/// Validates and normalizes a Tor proxy address.
+/// Accepts `socks5h://host:port` or bare `host:port` (normalized to `socks5h://host:port`).
+/// Rejects all other schemes (`socks5://`, `http://`, `https://`, `socks4://`, etc.)
+/// with exit code 2 (`CliError::Usage`) without echoing raw untrusted input.
+pub fn parse_tor_proxy_addr(raw: &str) -> Result<String, CliError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(CliError::Usage(
+            "Tor proxy address must not be empty".to_string(),
+        ));
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(CliError::Usage(
+            "Tor proxy address contains invalid characters".to_string(),
+        ));
+    }
+
+    let authority = if let Some((scheme, rest)) = trimmed.split_once("://") {
+        if !scheme.eq_ignore_ascii_case("socks5h") {
+            return Err(CliError::Usage(
+                "invalid Tor proxy scheme: only socks5h:// is accepted (socks5:// local DNS and other schemes are rejected)".to_string(),
+            ));
+        }
+        rest
+    } else {
+        trimmed
+    };
+
+    if authority.is_empty()
+        || authority.contains('/')
+        || authority.contains('?')
+        || authority.contains('#')
+        || authority.contains('@')
+    {
+        return Err(CliError::Usage(
+            "invalid Tor proxy address: expected socks5h://host:port or host:port".to_string(),
+        ));
+    }
+
+    let (host, port_str) = if authority.starts_with('[') {
+        let Some((h, rest)) = authority.split_once(']') else {
+            return Err(CliError::Usage(
+                "invalid Tor proxy IPv6 address: missing closing ']'".to_string(),
+            ));
+        };
+        let Some(p) = rest.strip_prefix(':') else {
+            return Err(CliError::Usage(
+                "invalid Tor proxy address: missing port (expected [host]:port)".to_string(),
+            ));
+        };
+        (&h[1..], p)
+    } else {
+        let Some((h, p)) = authority.rsplit_once(':') else {
+            return Err(CliError::Usage(
+                "invalid Tor proxy address: missing port (expected host:port)".to_string(),
+            ));
+        };
+        if h.contains(':') {
+            return Err(CliError::Usage(
+                "invalid Tor proxy IPv6 address: enclose IPv6 host in brackets ([::1]:9050)"
+                    .to_string(),
+            ));
+        }
+        (h, p)
+    };
+
+    if host.is_empty() {
+        return Err(CliError::Usage(
+            "invalid Tor proxy address: missing host".to_string(),
+        ));
+    }
+    let port: u16 = port_str.parse().map_err(|_| {
+        CliError::Usage("invalid Tor proxy address: port must be 1..=65535".to_string())
+    })?;
+    if port == 0 {
+        return Err(CliError::Usage(
+            "invalid Tor proxy address: port must be 1..=65535".to_string(),
+        ));
+    }
+
+    Ok(format!("socks5h://{authority}"))
+}
+
+/// Returns `true` if `base_host` uses cleartext `http://` to a non-loopback,
+/// non-`.onion` host.
 pub fn is_non_loopback_http(base_host: &str) -> bool {
     let Some(authority) = base_host.strip_prefix("http://") else {
         return false;
     };
     let host_only = extract_host_from_authority(authority);
-    !matches!(
-        host_only.to_ascii_lowercase().as_str(),
-        "127.0.0.1" | "localhost" | "::1" | "[::1]"
-    )
+    let lower = host_only.to_ascii_lowercase();
+    if lower.ends_with(".onion") && lower.len() > ".onion".len() {
+        return false;
+    }
+    !matches!(lower.as_str(), "127.0.0.1" | "localhost" | "::1" | "[::1]")
 }
 
 fn extract_host_from_authority(authority: &str) -> &str {

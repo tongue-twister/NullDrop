@@ -150,22 +150,31 @@ impl BucketMap {
 #[derive(Debug)]
 pub struct RateLimiter {
     ephemeral_key: Zeroizing<[u8; 32]>,
+    disabled: bool,
     control: Mutex<BucketMap>,
     challenge: Mutex<BucketMap>,
 }
 
 impl RateLimiter {
     pub fn new() -> Result<Self, ApiError> {
+        Self::new_with_disabled(false)
+    }
+
+    pub fn new_with_disabled(disabled: bool) -> Result<Self, ApiError> {
         let mut key = Zeroizing::new([0u8; 32]);
         getrandom::getrandom(key.as_mut()).map_err(|_| ApiError::Internal)?;
         Ok(Self {
             ephemeral_key: key,
+            disabled,
             control: Mutex::new(BucketMap::new()),
             challenge: Mutex::new(BucketMap::new()),
         })
     }
 
     pub fn check(&self, kind: BucketKind, ip: IpAddr, now_secs: i64) -> Result<(), ApiError> {
+        if self.disabled {
+            return Ok(());
+        }
         let key = self.hash_ip(ip);
         let (map_mutex, min_cap, hour_cap) = match kind {
             BucketKind::Control => (&self.control, 10.0, 100.0),

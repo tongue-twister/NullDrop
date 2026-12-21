@@ -15,5 +15,55 @@ services:
     read_only: true
     restart: unless-stopped
 
+  # Optional Tor v3 onion-service sidecar (Compose v2+ profile: "tor").
+  # Pinned image: osminogin/tor-simple:0.4.8.16 (Tor 0.4.8.16, non-root uid 100).
+  # Exposes NO ports to the host; forwards hidden service port 80 -> relay:8080
+  # over the internal compose network. If your relay service name/port differs,
+  # change `relay:8080` in HiddenServicePort below.
+  #
+  # Start (hybrid mode — relay reachable on host :8080 AND via .onion):
+  #   docker compose --profile tor up -d
+  #
+  # Retrieve the .onion hostname:
+  #   docker compose --profile tor logs tor | grep -i hostname
+  #   (or: docker compose --profile tor exec tor cat /var/lib/tor/nulldrop/hostname)
+  #
+  # Onion-only mode (relay reachable ONLY via Tor sidecar):
+  #   In a compose override, remove `ports:` from `relay` (so it is not bound on
+  #   the host) and set `NULLDROP_DISABLE_IP_RATE_LIMIT=true` on `relay` (see
+  #   docs/ABUSE.md §2 — all onion requests arrive from the Tor sidecar IP; PoW
+  #   remains mandatory).
+  #
+  # Teardown (including persistent onion keys volume):
+  #   docker compose --profile tor down -v
+  tor:
+    image: osminogin/tor-simple:0.4.8.16
+    profiles: ["tor"]
+    depends_on:
+      - relay
+    volumes:
+      - tor-data:/var/lib/tor
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        mkdir -p /var/lib/tor/nulldrop
+        chmod 700 /var/lib/tor /var/lib/tor/nulldrop
+        cat > /tmp/torrc <<'EOF'
+        DataDirectory /var/lib/tor
+        SocksPort 0
+        HiddenServiceDir /var/lib/tor/nulldrop
+        HiddenServiceVersion 3
+        HiddenServicePort 80 relay:8080
+        EOF
+        (
+          while [ ! -f /var/lib/tor/nulldrop/hostname ]; do
+            sleep 1
+          done
+          echo "NullDrop onion hostname: http://$$(cat /var/lib/tor/nulldrop/hostname)"
+        ) &
+        exec tor -f /tmp/torrc
+    restart: unless-stopped
+
 volumes:
   relay-data:
+  tor-data:

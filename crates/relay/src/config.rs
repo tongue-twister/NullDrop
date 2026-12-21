@@ -32,6 +32,7 @@ pub struct RelayConfig {
     pub pow_ttl_secs: u64,
     pub sweep_interval_secs: u64,
     pub trust_proxy: bool,
+    pub disable_ip_rate_limit: bool,
     pub web_dir: Option<PathBuf>,
     pub cors_origins: Vec<String>,
 }
@@ -50,6 +51,7 @@ impl Default for RelayConfig {
             pow_ttl_secs: DEFAULT_POW_TTL_SECS,
             sweep_interval_secs: 10,
             trust_proxy: false,
+            disable_ip_rate_limit: false,
             web_dir: None,
             cors_origins: Vec::new(),
         }
@@ -96,6 +98,9 @@ impl RelayConfig {
         }
         if let Some(v) = parse_env_bool("NULLDROP_TRUST_PROXY")? {
             cfg.trust_proxy = v;
+        }
+        if let Some(v) = parse_env_bool("NULLDROP_DISABLE_IP_RATE_LIMIT")? {
+            cfg.disable_ip_rate_limit = v;
         }
         if let Ok(v) = env::var("NULLDROP_WEB_DIR") {
             if !v.is_empty() {

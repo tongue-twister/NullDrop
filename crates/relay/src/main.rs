@@ -151,7 +151,8 @@ async fn run_serve(config: RelayConfig) -> ExitCode {
     tracing::info!(
         event = "relay_started",
         ts = clock.now_secs(),
-        status = 200u16
+        status = 200u16,
+        rate_limit_disabled = state.config.disable_ip_rate_limit
     );
 
     let app = build_router(state);

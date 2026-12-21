@@ -36,7 +36,9 @@ pub struct AppState {
 impl AppState {
     pub fn new(config: RelayConfig, clock: Arc<dyn Clock>) -> Result<Self, ApiError> {
         let store = Arc::new(Store::open(config.clone())?);
-        let rate_limiter = Arc::new(RateLimiter::new()?);
+        let rate_limiter = Arc::new(RateLimiter::new_with_disabled(
+            config.disable_ip_rate_limit,
+        )?);
         Ok(Self {
             store,
             clock,

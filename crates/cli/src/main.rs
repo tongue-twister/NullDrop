@@ -23,6 +23,7 @@ use crate::commands::{
     run_cancel, run_receive, run_send, CancelOptions, ReceiveOptions, SendOptions,
 };
 use crate::error::{format_json_error, EXIT_OK};
+use crate::url::resolve_tor_proxy;
 
 const AFTER_HELP: &str = "\
 SECURITY NOTES:
@@ -47,6 +48,14 @@ struct Cli {
     /// Emit machine-readable JSON on stdout (and structured JSON errors on stderr)
     #[arg(long, global = true)]
     json: bool,
+
+    /// Route all HTTP requests through Tor SOCKS5h proxy (default socks5h://127.0.0.1:9050)
+    #[arg(long, global = true)]
+    tor: bool,
+
+    /// Tor SOCKS5h proxy address (implies --tor; overrides NULLDROP_TOR_PROXY)
+    #[arg(long, global = true, value_name = "ADDR")]
+    tor_proxy: Option<String>,
 
     #[command(subcommand)]
     command: Command,
@@ -98,47 +107,53 @@ fn main() -> ExitCode {
     });
 
     let json_mode = cli.json;
-    let res = match cli.command {
-        Command::Send {
-            file,
-            no_qr,
-            no_resume,
-            fresh,
-        } => run_send(
-            SendOptions {
+    let res = match resolve_tor_proxy(cli.tor, cli.tor_proxy.as_deref()) {
+        Err(err) => Err(err),
+        Ok(tor_proxy) => match cli.command {
+            Command::Send {
                 file,
-                host: cli.host,
-                json: json_mode,
                 no_qr,
                 no_resume,
                 fresh,
-            },
-            &interrupted,
-        ),
-        Command::Receive {
-            url,
-            output,
-            force,
-            no_resume,
-        } => run_receive(
-            ReceiveOptions {
+            } => run_send(
+                SendOptions {
+                    file,
+                    host: cli.host,
+                    tor_proxy,
+                    json: json_mode,
+                    no_qr,
+                    no_resume,
+                    fresh,
+                },
+                &interrupted,
+            ),
+            Command::Receive {
                 url,
                 output,
-                host: cli.host,
-                json: json_mode,
                 force,
                 no_resume,
-            },
-            &interrupted,
-        ),
-        Command::Cancel { drop_id_or_url } => run_cancel(
-            CancelOptions {
-                target: drop_id_or_url,
-                host: cli.host,
-                json: json_mode,
-            },
-            &interrupted,
-        ),
+            } => run_receive(
+                ReceiveOptions {
+                    url,
+                    output,
+                    host: cli.host,
+                    tor_proxy,
+                    json: json_mode,
+                    force,
+                    no_resume,
+                },
+                &interrupted,
+            ),
+            Command::Cancel { drop_id_or_url } => run_cancel(
+                CancelOptions {
+                    target: drop_id_or_url,
+                    host: cli.host,
+                    tor_proxy,
+                    json: json_mode,
+                },
+                &interrupted,
+            ),
+        },
     };
 
     match res {
@@ -328,5 +343,70 @@ mod tests {
             "temp state file was not cleaned up: {leftovers:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tor_proxy_parsing_precedence_and_scheme_rejection() {
+        use crate::url::{
+            check_onion_policy, is_onion_host, parse_tor_proxy_addr, resolve_tor_proxy_from,
+            DEFAULT_TOR_PROXY,
+        };
+
+        // Bare host:port normalized to socks5h://
+        assert_eq!(
+            parse_tor_proxy_addr("127.0.0.1:9050").unwrap(),
+            "socks5h://127.0.0.1:9050"
+        );
+        assert_eq!(
+            parse_tor_proxy_addr("socks5h://127.0.0.1:9150").unwrap(),
+            "socks5h://127.0.0.1:9150"
+        );
+        assert_eq!(
+            parse_tor_proxy_addr("SOCKS5H://[::1]:9050").unwrap(),
+            "socks5h://[::1]:9050"
+        );
+
+        // Precedence: --tor-proxy > NULLDROP_TOR_PROXY > default (when --tor)
+        assert_eq!(resolve_tor_proxy_from(false, None, None).unwrap(), None);
+        assert_eq!(
+            resolve_tor_proxy_from(true, None, None).unwrap(),
+            Some(DEFAULT_TOR_PROXY.to_string())
+        );
+        assert_eq!(
+            resolve_tor_proxy_from(false, None, Some("127.0.0.1:9150")).unwrap(),
+            Some("socks5h://127.0.0.1:9150".to_string())
+        );
+        assert_eq!(
+            resolve_tor_proxy_from(false, Some("127.0.0.1:9250"), Some("127.0.0.1:9150")).unwrap(),
+            Some("socks5h://127.0.0.1:9250".to_string())
+        );
+
+        // Rejected schemes: socks5://, http://, https://, socks4://
+        for bad in [
+            "socks5://127.0.0.1:9050",
+            "http://127.0.0.1:8080",
+            "https://127.0.0.1:8443",
+            "socks4://127.0.0.1:9050",
+            "127.0.0.1:0",
+            "127.0.0.1",
+            "",
+        ] {
+            let err = parse_tor_proxy_addr(bad).unwrap_err();
+            assert_eq!(err.exit_code(), EXIT_USAGE, "expected exit 2 for {bad:?}");
+        }
+
+        // .onion policy & cleartext exemption
+        assert!(is_onion_host("http://examplev3address.onion"));
+        assert!(is_onion_host("http://EXAMPLEV3ADDRESS.ONION:8080"));
+        assert!(!is_onion_host("http://onion.example.com"));
+        assert!(!is_non_loopback_http("http://examplev3address.onion"));
+        assert!(is_non_loopback_http("http://relay.example.com"));
+
+        let err = check_onion_policy("http://examplev3address.onion", false).unwrap_err();
+        assert_eq!(err.exit_code(), EXIT_USAGE);
+        assert!(err
+            .user_message()
+            .contains("*.onion URLs require Tor (--tor)"));
+        assert!(check_onion_policy("http://examplev3address.onion", true).is_ok());
     }
 }

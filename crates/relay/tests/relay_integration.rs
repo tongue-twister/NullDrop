@@ -1205,3 +1205,51 @@ async fn non_canonical_drop_id_and_expired_put_delete_sync_cleanup() {
     let report = h.state.sweep_expired(h.clock.now_secs()).unwrap();
     assert_eq!(report.drops_deleted, 0);
 }
+
+#[tokio::test]
+async fn disable_ip_rate_limit_bypasses_buckets_while_enforcing_pow() {
+    let cfg = RelayConfig {
+        disable_ip_rate_limit: true,
+        pow_difficulty: 4,
+        pow_adaptive_threshold: 100,
+        pow_max_difficulty: 8,
+        ..RelayConfig::default()
+    };
+    let h = TestHarness::new(cfg);
+
+    // Challenge bucket normally caps at 20/min per IP; >25 from the same IP must all succeed.
+    for _ in 0..25 {
+        let (s, _, _) = h
+            .send(h.req_from(Method::POST, "/v1/pow/challenge", ip_v4(99), Body::empty()))
+            .await;
+        assert_eq!(s, StatusCode::OK);
+    }
+
+    // Control bucket normally caps at 10/min per IP; >12 valid drops from the same IP must succeed.
+    for _ in 0..12 {
+        let _drop_id = h.create_drop_with_ip(ip_v4(99)).await;
+    }
+
+    // PoW remains mandatory even when IP rate limiting is disabled.
+    let bad_body = serde_json::to_vec(&json!({
+        "pow": { "nonce": "00".repeat(32), "counter": 0 }
+    }))
+    .unwrap();
+    let (s, _, bytes) = h
+        .send(h.req_from(Method::POST, "/v1/drops", ip_v4(99), Body::from(bad_body)))
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "POW_EXPIRED");
+
+    let malformed = serde_json::to_vec(&json!({
+        "pow": { "nonce": "not-hex", "counter": 0 }
+    }))
+    .unwrap();
+    let (s, _, bytes) = h
+        .send(h.req_from(Method::POST, "/v1/drops", ip_v4(99), Body::from(malformed)))
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "POW_INVALID");
+}

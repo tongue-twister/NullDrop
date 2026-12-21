@@ -15,6 +15,9 @@ use crate::url::build_api_url;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
+const TOR_CONNECT_TIMEOUT: Duration = Duration::from_secs(45);
+const TOR_READ_TIMEOUT: Duration = Duration::from_secs(120);
+const TOR_WRITE_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_RETRIES: usize = 3;
 const MAX_RETRY_AFTER_SECS: u64 = 60;
 const BACKOFF_MS: [u64; 3] = [500, 1000, 2000];
@@ -71,18 +74,49 @@ pub struct DeleteDropResponse {
 pub struct RelayHttpClient {
     agent: Agent,
     base_host: String,
+    tor_proxy: Option<String>,
 }
 
 impl RelayHttpClient {
-    pub fn new(base_host: String) -> Self {
-        let agent = AgentBuilder::new()
-            .timeout_connect(CONNECT_TIMEOUT)
-            .timeout_read(READ_TIMEOUT)
-            .timeout_write(WRITE_TIMEOUT)
+    pub fn new(base_host: String, tor_proxy: Option<String>) -> Result<Self, CliError> {
+        let (connect_t, read_t, write_t) = if tor_proxy.is_some() {
+            (TOR_CONNECT_TIMEOUT, TOR_READ_TIMEOUT, TOR_WRITE_TIMEOUT)
+        } else {
+            (CONNECT_TIMEOUT, READ_TIMEOUT, WRITE_TIMEOUT)
+        };
+        let mut builder = AgentBuilder::new()
+            .timeout_connect(connect_t)
+            .timeout_read(read_t)
+            .timeout_write(write_t)
             .redirects(0)
-            .try_proxy_from_env(false)
-            .build();
-        Self { agent, base_host }
+            .try_proxy_from_env(false);
+        if let Some(ref proxy_url) = tor_proxy {
+            // `tor_proxy` is already validated and normalized to `socks5h://<authority>`.
+            // ureq 2.12's `Proxy::new` does not recognize the `socks5h://` spelling,
+            // but maps `socks://` to `Proto::SOCKS5`, which passes hostnames via
+            // `socks::TargetAddr::Domain` (ATYP=0x03, remote DNS over the proxy).
+            let authority = proxy_url
+                .strip_prefix("socks5h://")
+                .ok_or_else(|| CliError::Usage("invalid Tor proxy scheme".to_string()))?;
+            let ureq_proxy_url = format!("socks://{authority}");
+            let proxy = ureq::Proxy::new(&ureq_proxy_url)
+                .map_err(|_| CliError::Usage("invalid Tor proxy address".to_string()))?;
+            builder = builder.proxy(proxy);
+        }
+        let agent = builder.build();
+        Ok(Self {
+            agent,
+            base_host,
+            tor_proxy,
+        })
+    }
+
+    fn format_transport_error(&self, err: &ureq::Transport) -> CliError {
+        if let Some(ref proxy) = self.tor_proxy {
+            CliError::Network(format!("Tor proxy unreachable ({proxy}): {}", err.kind()))
+        } else {
+            CliError::Network(format!("HTTP transport error: {}", err.kind()))
+        }
     }
 
     pub fn post_pow_challenge(
@@ -200,7 +234,9 @@ impl RelayHttpClient {
                     return Err(CliError::from_relay_status(status, code, message));
                 }
                 Err(ureq::Error::Transport(t)) => {
-                    if attempt < MAX_RETRIES && !interrupted.load(Ordering::SeqCst) {
+                    let proxy_failed = matches!(t.kind(), ureq::ErrorKind::ProxyConnect);
+                    if !proxy_failed && attempt < MAX_RETRIES && !interrupted.load(Ordering::SeqCst)
+                    {
                         sleep_interruptible(
                             Duration::from_millis(BACKOFF_MS[attempt]),
                             interrupted,
@@ -211,10 +247,7 @@ impl RelayHttpClient {
                     if interrupted.load(Ordering::SeqCst) {
                         return Err(CliError::Interrupted);
                     }
-                    return Err(CliError::Network(format!(
-                        "HTTP transport error: {}",
-                        t.kind()
-                    )));
+                    return Err(self.format_transport_error(&t));
                 }
             }
         }
@@ -286,7 +319,9 @@ impl RelayHttpClient {
                     return Err(CliError::from_relay_status(status, code, message));
                 }
                 Err(ureq::Error::Transport(t)) => {
-                    if retry_transient_transport_and_5xx
+                    let proxy_failed = matches!(t.kind(), ureq::ErrorKind::ProxyConnect);
+                    if !proxy_failed
+                        && retry_transient_transport_and_5xx
                         && attempt < MAX_RETRIES
                         && !interrupted.load(Ordering::SeqCst)
                     {
@@ -300,10 +335,7 @@ impl RelayHttpClient {
                     if interrupted.load(Ordering::SeqCst) {
                         return Err(CliError::Interrupted);
                     }
-                    return Err(CliError::Network(format!(
-                        "HTTP transport error: {}",
-                        t.kind()
-                    )));
+                    return Err(self.format_transport_error(&t));
                 }
             }
         }
