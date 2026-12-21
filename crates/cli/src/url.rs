@@ -71,14 +71,19 @@ pub fn normalize_base_host(raw: &str) -> Result<String, CliError> {
     Ok(format!("{scheme}{authority}"))
 }
 
-/// Returns `true` if `base_host` targets a `.onion` hostname (case-insensitive).
+/// Returns `true` if `base_host` targets a `.onion` hostname (case-insensitive,
+/// including trailing-dot FQDN form such as `example.onion.`).
 pub fn is_onion_host(base_host: &str) -> bool {
-    let authority = base_host
-        .strip_prefix("https://")
-        .or_else(|| base_host.strip_prefix("http://"))
-        .unwrap_or(base_host);
+    let authority = match base_host.split_once("://") {
+        Some((scheme, rest))
+            if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") =>
+        {
+            rest
+        }
+        _ => base_host,
+    };
     let host_only = extract_host_from_authority(authority);
-    let lower = host_only.to_ascii_lowercase();
+    let lower = host_only.trim_end_matches('.').to_ascii_lowercase();
     lower.ends_with(".onion") && lower.len() > ".onion".len()
 }
 
@@ -218,14 +223,14 @@ pub fn parse_tor_proxy_addr(raw: &str) -> Result<String, CliError> {
 /// Returns `true` if `base_host` uses cleartext `http://` to a non-loopback,
 /// non-`.onion` host.
 pub fn is_non_loopback_http(base_host: &str) -> bool {
+    if is_onion_host(base_host) {
+        return false;
+    }
     let Some(authority) = base_host.strip_prefix("http://") else {
         return false;
     };
     let host_only = extract_host_from_authority(authority);
     let lower = host_only.to_ascii_lowercase();
-    if lower.ends_with(".onion") && lower.len() > ".onion".len() {
-        return false;
-    }
     !matches!(lower.as_str(), "127.0.0.1" | "localhost" | "::1" | "[::1]")
 }
 

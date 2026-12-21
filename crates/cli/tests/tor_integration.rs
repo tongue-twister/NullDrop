@@ -544,6 +544,36 @@ async fn onion_without_tor_exits_2_with_zero_connections_and_ignores_ambient_pro
         String::from_utf8_lossy(&out_cancel.stderr).contains("*.onion URLs require Tor (--tor)")
     );
 
+    // trailing-dot .onion FQDN without Tor must also exit 2 with zero connections
+    let out_send_fqdn = run_cli_with_env(
+        &[
+            "send",
+            input.to_str().expect("utf8"),
+            "--host",
+            &format!("http://{TEST_ONION_HOST}."),
+            "--no-qr",
+        ],
+        state_dir.path(),
+        &ambient_envs,
+    );
+    assert_eq!(out_send_fqdn.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&out_send_fqdn.stderr).contains("*.onion URLs require Tor (--tor)")
+    );
+
+    let onion_fqdn_url = format!(
+        "http://{TEST_ONION_HOST}./d/AAAAAAAAAAAAAAAAAAAAAA#QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI"
+    );
+    let out_recv_fqdn = run_cli_with_env(
+        &["receive", &onion_fqdn_url],
+        state_dir.path(),
+        &ambient_envs,
+    );
+    assert_eq!(out_recv_fqdn.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&out_recv_fqdn.stderr).contains("*.onion URLs require Tor (--tor)")
+    );
+
     assert_eq!(
         counting_proxy.count(),
         0,

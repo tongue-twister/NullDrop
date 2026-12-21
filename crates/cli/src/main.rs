@@ -408,5 +408,18 @@ mod tests {
             .user_message()
             .contains("*.onion URLs require Tor (--tor)"));
         assert!(check_onion_policy("http://examplev3address.onion", true).is_ok());
+
+        // Trailing-dot .onion FQDN regression tests
+        assert!(is_onion_host("http://examplev3address.onion."));
+        assert!(is_onion_host("HTTP://EXAMPLEV3ADDRESS.ONION."));
+        assert!(is_onion_host("http://EXAMPLEV3ADDRESS.ONION.:8080"));
+        assert!(!is_non_loopback_http("http://examplev3address.onion."));
+
+        let err_fqdn = check_onion_policy("http://examplev3address.onion.", false).unwrap_err();
+        assert_eq!(err_fqdn.exit_code(), EXIT_USAGE);
+        assert!(err_fqdn
+            .user_message()
+            .contains("*.onion URLs require Tor (--tor)"));
+        assert!(check_onion_policy("http://examplev3address.onion.", true).is_ok());
     }
 }
