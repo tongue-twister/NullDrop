@@ -135,7 +135,7 @@ a blind relay, browser client, single-binary CLI, and opt-in Tor transport.
   keyed by a 32-byte out-of-band DEK (about 128-bit security under Grover's
   algorithm) with no interactive key-exchange handshake; receiver-addressed PQ
   drops would be a v2 wire-format change.
-- **Payments / Pro licenses (Phase 06):** Deferred out of the v1.0.0 MVP;
-  conflicts with the no-account / no-identity model and will be reconsidered
-  separately.
+- **Payments / Pro licenses (Phase 06):** Formally closed / out of scope for
+  v1.x. NullDrop stays free to use, self-hosted, and Apache-2.0 licensed with
+  no payments, accounts, Pro tier, license codes, or paywalled features.
 - **Mobile apps, group transfers, I2P, embedded Tor (`arti`).**

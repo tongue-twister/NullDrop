@@ -35,4 +35,5 @@ File content, file name, encryption key, sender identity, receiver identity, pla
 - `--help` includes a concise A3 reminder: global passive traffic correlation is acknowledged; Tor raises the cost, it does not solve it.
 
 ## 6. Out of scope for MVP
-Post-quantum crypto (deferred per the note above; v1 file content is already PQ-safe), addressed ML-KEM-768 drops (v2 wire format), mobile apps, group transfers, payments. All of these are phase 06+ or deferred.
+- Post-quantum crypto (deferred per the note above; v1 file content is already PQ-safe), addressed ML-KEM-768 drops (v2 wire format), mobile apps, group transfers.
+- Payments, accounts, subscriptions, license codes, Pro tiers, and paywalls (formally closed for v1.x; see BOOTSTRAP.md Part 7). NullDrop is free to use; optional donations are out-of-band and have no runtime impact.

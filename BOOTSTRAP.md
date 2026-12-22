@@ -183,9 +183,9 @@ Node relay, Redis, SvelteKit, Next.js, any analytics SDK, any CDN-loaded font or
 | 03 | Web client | 1–2 weeks | complete (tagged) | 10 MB round-trip in headless Chromium, byte-identical SHA-256 |
 | 04 | CLI client | 1 week | complete (tagged) | `nulldrop send` / `receive` round-trip, resume works |
 | 05 | Tor transport | 2–3 weeks | complete (tagged) | CLI Tor SOCKS5h + relay .onion (PQ crypto deferred per docs/THREAT_MODEL.md) |
-| 06 | Payments and Pro | 1 week | future / post-MVP | Free/Pro/Business limits, offline license codes |
+| 06 | Payments and Pro | — | closed / out of scope (free-to-use v1.x) | No payments, accounts, Pro tier, license codes, or paywalled features. NullDrop remains free, self-hosted, Apache-2.0. |
 
-> **Note on Phase 06:** Phase 06 (payments) is out of the v1.0.0 MVP; it conflicts with the no-account/no-identity model and would require an identifier. It will be reconsidered separately; v1.0.0 ships free, self-hosted, open source.
+> **Note on Phase 06:** Phase 06 is formally closed: NullDrop v1.x stays free to use. There will be no payments, accounts, Pro tier, or license codes. Optional donations, if ever added, are out-of-band and have no runtime effect on the relay, CLI, or web client.
 
 **Rule:** a phase does not start until the previous phase's "Done means" checklist is fully green and a human has signed off.
 

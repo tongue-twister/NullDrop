@@ -4,7 +4,7 @@
 
 > **Wormhole-level ease + OnionShare-level anonymity + blind relay.**
 
-NullDrop v1.0.0 ships free, self-hosted, and open source under the Apache-2.0 license.
+NullDrop is free to use, self-hosted, and Apache-2.0 licensed. There is no account, no Pro tier, no license code, and no paywalled feature.
 
 ---
 
