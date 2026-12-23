@@ -8,6 +8,17 @@ NullDrop is free to use, self-hosted, and Apache-2.0 licensed. There is no accou
 
 ---
 
+## Download
+
+Pre-built binaries for Windows, Linux, and macOS are attached to each
+[GitHub Release](../../releases). Each archive contains the CLI (`nulldrop`),
+relay server (`relay`), web client (`web/`), and `start-relay` helpers. See
+[`docs/INSTALL.md`](docs/INSTALL.md) for per-platform steps (including
+SmartScreen / Gatekeeper notes for unsigned binaries). Docker users: see Quick
+start below.
+
+---
+
 ## Quick start
 
 ### 1. Docker (easiest — relay + web UI)

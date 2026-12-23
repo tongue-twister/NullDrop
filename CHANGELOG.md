@@ -5,6 +5,24 @@ All notable changes to NullDrop are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-23
+
+### Added
+- GitHub Actions release workflow (`.github/workflows/release.yml`): 4 native
+  targets (`windows-x64`, `linux-x64`, `macos-x64`, `macos-arm64`), packaged
+  archives, and `SHA256SUMS.txt` attached to each GitHub Release.
+- Per-platform archives containing CLI (`nulldrop`), relay (`relay`), built web
+  client (`web/`), `start-relay.ps1` / `start-relay.sh` launchers, `LICENSE`,
+  and generated `README.txt`.
+- `docs/INSTALL.md` and `README.md` "Download" section.
+
+### Changed
+- Version bump `1.0.0` -> `1.0.1` (no crypto, relay, CLI, or web source changes).
+
+### Security
+- No code changes. Pinned GitHub Actions by major version, minimal workflow
+  permissions (`contents: write`), no `pull_request_target`.
+
 ## [1.0.0] - 2026-12-21
 
 First MVP release of NullDrop: a one-time, end-to-end encrypted file drop with

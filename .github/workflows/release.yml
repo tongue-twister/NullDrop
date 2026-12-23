@@ -1,0 +1,203 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.suffix }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            suffix: windows-x64
+            ext: .exe
+            archive: zip
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            suffix: linux-x64
+            ext: ""
+            archive: tar.gz
+          - os: macos-13
+            target: x86_64-apple-darwin
+            suffix: macos-x64
+            ext: ""
+            archive: tar.gz
+          - os: macos-14
+            target: aarch64-apple-darwin
+            suffix: macos-arm64
+            ext: ""
+            archive: tar.gz
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }},wasm32-unknown-unknown
+
+      - name: Cache Cargo and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-${{ matrix.target }}-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.target }}-cargo-
+
+      - name: Determine release version
+        id: version
+        shell: bash
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [[ "$REF_NAME" == v* ]]; then
+            VER="${REF_NAME#v}"
+          else
+            VER=$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)
+          fi
+          echo "value=${VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Build CLI binary
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo build --release --locked --target "$TARGET" -p nulldrop-cli --bin nulldrop
+
+      - name: Build relay binary
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo build --release --locked --target "$TARGET" -p nulldrop-relay --bin relay
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install wasm-pack 0.13.1
+        uses: jetli/wasm-pack-action@v0.4.0
+        with:
+          version: 'v0.13.1'
+
+      - name: Build WASM crypto package
+        shell: bash
+        run: wasm-pack build crates/crypto --target web --features wasm
+
+      - name: Build web client
+        shell: bash
+        run: |
+          cd web
+          npm ci
+          npm run build
+
+      - name: Stage archive contents
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+          TARGET: ${{ matrix.target }}
+          SUFFIX: ${{ matrix.suffix }}
+          EXT: ${{ matrix.ext }}
+        run: |
+          STAGE="nulldrop-${VERSION}-${SUFFIX}"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE/web"
+          cp "target/${TARGET}/release/nulldrop${EXT}" "$STAGE/"
+          cp "target/${TARGET}/release/relay${EXT}" "$STAGE/"
+          cp -r web/dist/. "$STAGE/web/"
+          cp scripts/start-relay.ps1 "$STAGE/"
+          cp scripts/start-relay.sh "$STAGE/"
+          chmod +x "$STAGE/start-relay.sh"
+          if [ -z "$EXT" ]; then
+            chmod +x "$STAGE/nulldrop" "$STAGE/relay"
+          fi
+          cp LICENSE "$STAGE/"
+          cat > "$STAGE/README.txt" <<EOF
+          NullDrop v${VERSION} — one-time E2E encrypted file drop.
+
+          Quick start:
+            Windows:     .\start-relay.ps1  (PowerShell)
+            Linux/macOS: ./start-relay.sh
+
+          Web client: http://localhost:8080
+          CLI examples:
+            nulldrop send <file> --host http://127.0.0.1:8080
+            nulldrop receive <share-url> -o out.bin
+
+          Verify SHA256 against SHA256SUMS.txt in the release assets.
+          Unsigned binaries: see docs/INSTALL.md for SmartScreen / Gatekeeper notes.
+          Full docs: https://github.com/tongue-twister/NullDrop
+          EOF
+
+      - name: Create archive (Windows)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+          SUFFIX: ${{ matrix.suffix }}
+        run: |
+          $stage = "nulldrop-$env:VERSION-$env:SUFFIX"
+          Compress-Archive -Path $stage -DestinationPath "$stage.zip" -Force
+
+      - name: Create archive (Unix)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+          SUFFIX: ${{ matrix.suffix }}
+        run: |
+          STAGE="nulldrop-${VERSION}-${SUFFIX}"
+          tar czf "${STAGE}.tar.gz" "$STAGE"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nulldrop-${{ matrix.suffix }}
+          path: |
+            nulldrop-${{ steps.version.outputs.value }}-${{ matrix.suffix }}.zip
+            nulldrop-${{ steps.version.outputs.value }}-${{ matrix.suffix }}.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd dist
+          sha256sum *.zip *.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload release assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
