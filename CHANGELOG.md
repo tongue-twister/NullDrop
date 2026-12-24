@@ -5,6 +5,28 @@ All notable changes to NullDrop are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-24
+
+### Added
+- CLI: auto-detect a running Tor SOCKS proxy (`127.0.0.1:9050` or
+  `127.0.0.1:9150`) for non-loopback hosts and route through it
+  automatically. Prints a warning to stderr if no Tor is detected.
+- CLI: `--no-tor` flag to skip auto-detection and force a direct
+  connection without warning.
+- Web client: clearnet banner shown above the app when the web UI is
+  served from a non-loopback hostname that is not `.onion`.
+- `README.md` + `docs/INSTALL.md`: "Privacy and Tor" / "Privacy: who sees your
+  IP?" sections.
+
+### Changed
+- CLI Tor warnings printed once per invocation to stderr.
+
+### Security
+- No changes to crypto, wire format, relay API, error codes, or
+  logging. Self-hosted relay (`localhost`) behavior unchanged: no
+  probe, no warning. Explicit `--tor` / `--tor-proxy` / `NULLDROP_TOR_PROXY`
+  still override auto-detect (fail-closed as before).
+
 ## [1.3.0] - 2026-12-24
 
 ### Added

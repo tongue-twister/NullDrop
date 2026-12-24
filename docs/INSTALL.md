@@ -23,6 +23,30 @@ Running `nulldrop` with no arguments starts a local relay on
 
 ---
 
+## Privacy: who sees your IP?
+
+The relay never sees your file content, filename, or decryption key.
+The relay can see your IP address unless you use Tor.
+
+| Scenario | Relay sees your IP? |
+|---|---|
+| Self-hosted relay (`localhost:8080`) | The relay IS you — no external party |
+| Remote relay, no Tor | Yes — the relay sees your real IP |
+| Remote relay, Tor | A Tor exit node IP |
+| `.onion` relay | No (relay cannot see your IP) |
+
+Recommendation: if you use a relay you do not operate, use Tor.
+On the CLI, either pass `--tor-proxy socks5h://127.0.0.1:9150`
+(Tor Browser) / `socks5h://127.0.0.1:9050` (Tor daemon), or just
+have Tor running — `nulldrop` auto-detects it for non-loopback hosts.
+In a browser, use Tor Browser and prefer `.onion` relay addresses.
+
+What Tor does NOT solve: a global passive observer (A3) can still
+correlate traffic timing if they watch both you and the relay.
+See [`docs/THREAT_MODEL.md`](THREAT_MODEL.md).
+
+---
+
 ## Windows
 
 1. Download `nulldrop-1.3.0-windows-x64.exe` from [Releases](../../releases).

@@ -168,6 +168,11 @@ test("10 MB round-trip SHA-256 match, UI SHA-256 display, copy/QR feedback, zero
   await expect(senderPage.locator("h1").first()).toContainText(
     "One-time encrypted drop"
   );
+  // Clearnet banner MUST stay hidden on loopback relay (127.0.0.1 / localhost)
+  await expect(senderPage.locator("#clearnet-banner")).toHaveAttribute(
+    "hidden",
+    ""
+  );
 
   // Verify Receive tab info card and return to Send tab
   await senderPage.click("#tab-receive");

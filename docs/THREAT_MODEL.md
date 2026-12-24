@@ -23,6 +23,7 @@ File content, file name, encryption key, sender identity, receiver identity, pla
 - The web UI footer MUST include a concise A3 disclosure: a global passive observer can correlate traffic; Tor raises the cost, it does not solve it.
 - The target environment is Tor Browser Standard (JavaScript + WebAssembly). There is no WebCrypto AEAD fallback; Safer and Safest security levels are unsupported and display a clear startup notice. Tor routing for the web client is provided by Tor Browser itself; the web client makes no transport changes for Tor mode.
 - The v1 encrypted stream contains no filename. Optionally, the sender may carry the original filename basename in the URL fragment (`&n=<base64url(filename)>`) alongside the DEK; this shares the same trust boundary as the DEK (anyone with the URL can already decrypt the file), and the relay still never sees the filename. Receivers sanitize the decoded filename before display or save, falling back to `nulldrop-<first 8 chars of drop_id>.bin`. No new adversary is introduced.
+- If the web client is served from a non-loopback hostname that is not `.onion`, a banner warns the user that the relay can see their IP address.
 
 ## 5. CLI client
 - Upload resume state transiently stores the DEK in an owner-only (`0600`) JSON file inside an owner-only (`0700`) state directory; it is unlinked immediately on final chunk `200 OK`, cancel, expiry, or unrecoverable error. `--no-resume` disables it. Threat-model note: the sender already has the plaintext file on the same disk; the relay remains blind; multi-user systems rely on OS permissions; if disk at rest is untrusted, use `--no-resume`.
@@ -32,6 +33,7 @@ File content, file name, encryption key, sender identity, receiver identity, pla
 - Partial decrypted output is written only to an owner-only (`0600`) `<target>.nulldrop.part` temp file in the target directory; on any `FormatError`, the `.part` file and resume state are unlinked immediately so unauthenticated plaintext is never left at the target path. On success, `sync_all` + atomic rename; an existing target is refused unless `--force` is passed.
 - Cleartext `http://` to non-loopback hosts prints a clear warning; loopback (`127.0.0.1`, `localhost`, `::1`, `[::1]`) is exempt.
 - Phase 05 adds opt-in Tor support in the CLI via `--tor` / `--tor-proxy` / `NULLDROP_TOR_PROXY` (SOCKS5h); ambient `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` remain ignored; Tor mode is fail-closed. `.onion` URLs are rejected unless Tor mode is active.
+- The CLI auto-detects a Tor SOCKS proxy on `127.0.0.1:9050` or `127.0.0.1:9150` for non-loopback hosts and routes through it when found. If no Tor is available it prints a warning unless `--no-tor` is passed.
 - `--help` includes a concise A3 reminder: global passive traffic correlation is acknowledged; Tor raises the cost, it does not solve it.
 
 ## 6. Out of scope for MVP

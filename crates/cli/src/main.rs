@@ -24,7 +24,7 @@ use crate::commands::{
     run_cancel, run_receive, run_send, CancelOptions, ReceiveOptions, SendOptions,
 };
 use crate::error::{format_json_error, EXIT_OK};
-use crate::url::resolve_tor_proxy;
+use crate::url::resolve_tor_mode;
 
 const AFTER_HELP: &str = "\
 SECURITY NOTES:
@@ -58,6 +58,10 @@ struct Cli {
     /// Tor SOCKS5h proxy address (implies --tor; overrides NULLDROP_TOR_PROXY)
     #[arg(long, global = true, value_name = "ADDR")]
     tor_proxy: Option<String>,
+
+    /// Disable Tor auto-detection and force a direct connection without warning
+    #[arg(long, global = true)]
+    no_tor: bool,
 
     #[command(subcommand)]
     command: Option<Command>,
@@ -172,9 +176,9 @@ fn main() -> ExitCode {
     });
 
     let json_mode = cli.json;
-    let res = match resolve_tor_proxy(cli.tor, cli.tor_proxy.as_deref()) {
+    let res = match resolve_tor_mode(cli.tor, cli.tor_proxy.as_deref(), cli.no_tor) {
         Err(err) => Err(err),
-        Ok(tor_proxy) => match command {
+        Ok(tor_mode) => match command {
             Command::Send {
                 file,
                 no_qr,
@@ -185,7 +189,7 @@ fn main() -> ExitCode {
                 SendOptions {
                     file,
                     host: cli.host,
-                    tor_proxy,
+                    tor_mode,
                     json: json_mode,
                     no_qr,
                     no_resume,
@@ -204,7 +208,7 @@ fn main() -> ExitCode {
                     url,
                     output,
                     host: cli.host,
-                    tor_proxy,
+                    tor_mode,
                     json: json_mode,
                     force,
                     no_resume,
@@ -215,7 +219,7 @@ fn main() -> ExitCode {
                 CancelOptions {
                     target: drop_id_or_url,
                     host: cli.host,
-                    tor_proxy,
+                    tor_mode,
                     json: json_mode,
                 },
                 &interrupted,

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use ureq::{Agent, AgentBuilder};
 
 use crate::error::CliError;
-use crate::url::build_api_url;
+use crate::url::{build_api_url, TorResolution};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
@@ -78,7 +78,23 @@ pub struct RelayHttpClient {
 }
 
 impl RelayHttpClient {
-    pub fn new(base_host: String, tor_proxy: Option<String>) -> Result<Self, CliError> {
+    pub fn new(base_host: String, resolution: TorResolution) -> Result<Self, CliError> {
+        let tor_proxy = match resolution {
+            TorResolution::Explicit(proxy) => Some(proxy),
+            TorResolution::Direct => None,
+            TorResolution::Auto(Some(proxy)) => {
+                let display_addr = proxy.strip_prefix("socks5h://").unwrap_or(&proxy);
+                eprintln!("Tor proxy detected at {display_addr}. Routing through Tor.");
+                Some(proxy)
+            }
+            TorResolution::Auto(None) => {
+                eprintln!(
+                    "\u{26a0} Tor not detected. Direct connection (relay sees your IP).\n  Install Tor or pass --tor-proxy. Pass --no-tor to silence."
+                );
+                None
+            }
+        };
+
         let (connect_t, read_t, write_t) = if tor_proxy.is_some() {
             (TOR_CONNECT_TIMEOUT, TOR_READ_TIMEOUT, TOR_WRITE_TIMEOUT)
         } else {

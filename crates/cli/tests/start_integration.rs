@@ -28,7 +28,7 @@ fn version_and_help_match_contract() {
     assert!(ver.status.success());
     assert_eq!(
         String::from_utf8_lossy(&ver.stdout).trim(),
-        "nulldrop 1.3.0"
+        format!("nulldrop {}", env!("CARGO_PKG_VERSION"))
     );
 
     let help = Command::new(CLI_BIN)

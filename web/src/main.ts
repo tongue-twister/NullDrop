@@ -779,7 +779,28 @@ function initReceiveView(client: RelayClient): void {
   });
 }
 
+export function shouldShowClearnetBanner(hostname: string): boolean {
+  const lower = hostname.trim().toLowerCase();
+  if (
+    lower === "localhost" ||
+    lower === "127.0.0.1" ||
+    lower === "::1" ||
+    lower === "[::1]"
+  ) {
+    return false;
+  }
+  if (lower.endsWith(".onion") && lower.length > ".onion".length) {
+    return false;
+  }
+  return true;
+}
+
 export function bootstrap(): void {
+  const banner = document.getElementById("clearnet-banner");
+  if (banner) {
+    banner.hidden = !shouldShowClearnetBanner(location.hostname);
+  }
+
   if (!hasRequiredCapabilities()) {
     if (shouldStripReceiveFragment(location.pathname, location.hash)) {
       history.replaceState(null, "", location.pathname);
@@ -796,4 +817,6 @@ export function bootstrap(): void {
   }
 }
 
-bootstrap();
+if (typeof window !== "undefined" && typeof document !== "undefined") {
+  bootstrap();
+}

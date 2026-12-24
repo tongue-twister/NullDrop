@@ -25,8 +25,9 @@ use crate::state::{
 };
 use crate::ui::{render_qr_unicode, ProgressBar};
 use crate::url::{
-    build_share_url, check_onion_policy, decode_dek_fragment, default_output_filename,
-    is_non_loopback_http, parse_cancel_target, parse_share_url, resolve_host, validate_drop_id,
+    build_share_url, decode_dek_fragment, default_output_filename, is_non_loopback_http,
+    parse_cancel_target, parse_share_url, resolve_host, resolve_tor_for_host, validate_drop_id,
+    TorMode,
 };
 
 #[derive(Debug, Serialize)]
@@ -59,7 +60,7 @@ struct CancelJsonOut {
 pub struct SendOptions {
     pub file: PathBuf,
     pub host: Option<String>,
-    pub tor_proxy: Option<String>,
+    pub tor_mode: TorMode,
     pub json: bool,
     pub no_qr: bool,
     pub no_resume: bool,
@@ -71,7 +72,7 @@ pub struct ReceiveOptions {
     pub url: Option<String>,
     pub output: Option<PathBuf>,
     pub host: Option<String>,
-    pub tor_proxy: Option<String>,
+    pub tor_mode: TorMode,
     pub json: bool,
     pub force: bool,
     pub no_resume: bool,
@@ -80,7 +81,7 @@ pub struct ReceiveOptions {
 pub struct CancelOptions {
     pub target: String,
     pub host: Option<String>,
-    pub tor_proxy: Option<String>,
+    pub tor_mode: TorMode,
     pub json: bool,
 }
 
@@ -106,10 +107,10 @@ pub fn run_send(opts: SendOptions, interrupted: &AtomicBool) -> Result<(), CliEr
     let file_sha256 = sha256_file(&canonical_path, interrupted)?;
 
     let host = resolve_host(opts.host.as_deref())?;
-    check_onion_policy(&host, opts.tor_proxy.is_some())?;
+    let tor_resolution = resolve_tor_for_host(&opts.tor_mode, &host)?;
     warn_if_cleartext_http(&host, opts.json);
 
-    let client = RelayHttpClient::new(host.clone(), opts.tor_proxy)?;
+    let client = RelayHttpClient::new(host.clone(), tor_resolution)?;
     let state_dir = if !opts.no_resume {
         Some(resolve_state_dir()?)
     } else {
@@ -451,7 +452,7 @@ pub fn run_receive(opts: ReceiveOptions, interrupted: &AtomicBool) -> Result<(),
     let parsed = parse_share_url(&raw_url, opts.host.as_deref())?;
     drop(raw_url);
 
-    check_onion_policy(&parsed.host, opts.tor_proxy.is_some())?;
+    let tor_resolution = resolve_tor_for_host(&opts.tor_mode, &parsed.host)?;
     warn_if_cleartext_http(&parsed.host, opts.json);
 
     let target_path = match opts.output {
@@ -470,7 +471,7 @@ pub fn run_receive(opts: ReceiveOptions, interrupted: &AtomicBool) -> Result<(),
     }
     let part_path = part_path_for_target(&target_path);
 
-    let client = RelayHttpClient::new(parsed.host.clone(), opts.tor_proxy)?;
+    let client = RelayHttpClient::new(parsed.host.clone(), tor_resolution)?;
     let state_dir = if !opts.no_resume {
         Some(resolve_state_dir()?)
     } else {
@@ -780,10 +781,10 @@ pub fn run_receive(opts: ReceiveOptions, interrupted: &AtomicBool) -> Result<(),
 
 pub fn run_cancel(opts: CancelOptions, interrupted: &AtomicBool) -> Result<(), CliError> {
     let (host, drop_id) = parse_cancel_target(&opts.target, opts.host.as_deref())?;
-    check_onion_policy(&host, opts.tor_proxy.is_some())?;
+    let tor_resolution = resolve_tor_for_host(&opts.tor_mode, &host)?;
     warn_if_cleartext_http(&host, opts.json);
 
-    let client = RelayHttpClient::new(host.clone(), opts.tor_proxy)?;
+    let client = RelayHttpClient::new(host.clone(), tor_resolution)?;
     let resp = client.delete_drop(&drop_id, interrupted)?;
 
     if let Ok(dir) = resolve_state_dir() {

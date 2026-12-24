@@ -82,6 +82,37 @@ docker compose up -d relay
 
 ---
 
+## Privacy and Tor
+
+NullDrop has two deployment models:
+
+- **Self-hosted relay** (you run `nulldrop` locally; the default
+  when you double-click the executable): the relay runs on your
+  machine — Tor is unnecessary.
+
+- **Remote relay** (someone else runs it, e.g. a newsroom or NGO):
+  the relay sees your IP. Use Tor:
+
+  ```bash
+  nulldrop send file.txt --host https://drop.example.org \
+    --tor-proxy socks5h://127.0.0.1:9150
+  ```
+
+  Web: open the relay in Tor Browser (Standard security level) and
+  prefer an `.onion` relay address if one is available.
+
+- **Auto-detection (CLI)**: if Tor is running on `127.0.0.1:9050`
+  (system Tor) or `127.0.0.1:9150` (Tor Browser), `nulldrop` detects
+  it automatically for non-loopback hosts and routes through Tor.
+  If no Tor is found, it prints a warning. Pass `--no-tor` to
+  silence the warning for deliberate direct connections.
+
+- **Web client**: if you open the web UI from a non-loopback
+  hostname that is not `.onion`, a banner reminds you that the relay
+  may see your IP.
+
+---
+
 ## Tor mode (CLI SOCKS5h + `.onion` relay)
 
 ```sh

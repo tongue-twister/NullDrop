@@ -1,6 +1,10 @@
 //! Strict URL parsing, host resolution, DEK fragment validation, and
 //! fragment-free API URL construction (docs/FORMAT.md §8, docs/THREAT_MODEL.md §5).
 
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::time::Duration;
+
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use zeroize::Zeroizing;
@@ -9,6 +13,22 @@ use crate::error::CliError;
 
 pub const DEFAULT_HOST: &str = "http://127.0.0.1:8080";
 pub const DEFAULT_TOR_PROXY: &str = "socks5h://127.0.0.1:9050";
+const TOR_PROBE_PORTS: [u16; 2] = [9050, 9150];
+const TOR_PROBE_TIMEOUT: Duration = Duration::from_millis(200);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TorMode {
+    Explicit(String),
+    Auto,
+    Direct,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TorResolution {
+    Explicit(String),
+    Auto(Option<String>),
+    Direct,
+}
 pub const DROP_ID_ENCODED_LEN: usize = 22;
 pub const DROP_ID_RAW_BYTES: usize = 16;
 pub const DEK_RAW_BYTES: usize = 32;
@@ -98,6 +118,101 @@ pub fn check_onion_policy(base_host: &str, tor_active: bool) -> Result<(), CliEr
         ));
     }
     Ok(())
+}
+
+/// Resolves the CLI-level Tor mode before target host inspection:
+/// 1. `--tor-proxy <addr>` -> `Explicit`
+/// 2. `NULLDROP_TOR_PROXY` -> `Explicit`
+/// 3. `--tor` -> `Explicit(socks5h://127.0.0.1:9050)`
+/// 4. `--no-tor` -> `Direct`
+/// 5. Otherwise -> `Auto`
+pub fn resolve_tor_mode(
+    tor_flag: bool,
+    tor_proxy_flag: Option<&str>,
+    no_tor_flag: bool,
+) -> Result<TorMode, CliError> {
+    if let Some(proxy) = resolve_tor_proxy(tor_flag, tor_proxy_flag)? {
+        return Ok(TorMode::Explicit(proxy));
+    }
+    if no_tor_flag {
+        return Ok(TorMode::Direct);
+    }
+    Ok(TorMode::Auto)
+}
+
+/// Returns `true` if `base_host` targets a loopback address
+/// (`127.0.0.1`, `localhost`, `::1`, `[::1]`).
+pub fn is_loopback_host(base_host: &str) -> bool {
+    let authority = match base_host.split_once("://") {
+        Some((scheme, rest))
+            if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") =>
+        {
+            rest
+        }
+        _ => base_host,
+    };
+    let host_only = extract_host_from_authority(authority);
+    matches!(
+        host_only.to_ascii_lowercase().as_str(),
+        "127.0.0.1" | "localhost" | "::1" | "[::1]"
+    )
+}
+
+/// Probes `127.0.0.1:9050` (system Tor) then `127.0.0.1:9150` (Tor Browser)
+/// with a 200ms timeout per step, sending a SOCKS5 no-auth greeting
+/// `[0x05, 0x01, 0x00]` and expecting `[0x05, 0x00]`.
+pub fn detect_tor_proxy() -> Option<String> {
+    for port in TOR_PROBE_PORTS {
+        if probe_socks5_port(port) {
+            return Some(format!("socks5h://127.0.0.1:{port}"));
+        }
+    }
+    None
+}
+
+fn probe_socks5_port(port: u16) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, TOR_PROBE_TIMEOUT) else {
+        return false;
+    };
+    if stream.set_read_timeout(Some(TOR_PROBE_TIMEOUT)).is_err()
+        || stream.set_write_timeout(Some(TOR_PROBE_TIMEOUT)).is_err()
+    {
+        return false;
+    }
+    if stream.write_all(&[0x05, 0x01, 0x00]).is_err() {
+        return false;
+    }
+    let mut reply = [0u8; 2];
+    if stream.read_exact(&mut reply).is_err() {
+        return false;
+    }
+    reply == [0x05, 0x00]
+}
+
+/// Resolves the final Tor decision for a specific target `base_host`.
+pub fn resolve_tor_for_host(mode: &TorMode, base_host: &str) -> Result<TorResolution, CliError> {
+    match mode {
+        TorMode::Explicit(proxy) => Ok(TorResolution::Explicit(proxy.clone())),
+        TorMode::Direct => {
+            check_onion_policy(base_host, false)?;
+            Ok(TorResolution::Direct)
+        }
+        TorMode::Auto => {
+            if is_loopback_host(base_host) {
+                return Ok(TorResolution::Direct);
+            }
+            if is_onion_host(base_host) {
+                return match detect_tor_proxy() {
+                    Some(proxy) => Ok(TorResolution::Auto(Some(proxy))),
+                    None => Err(CliError::Usage(
+                        "*.onion URLs require Tor (--tor)".to_string(),
+                    )),
+                };
+            }
+            Ok(TorResolution::Auto(detect_tor_proxy()))
+        }
+    }
 }
 
 /// Resolves Tor proxy configuration:

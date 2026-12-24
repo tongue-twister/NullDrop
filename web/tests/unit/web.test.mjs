@@ -12,11 +12,13 @@ const webRoot = resolve(__dirname, "..", "..");
 let tmpDir;
 let urlMod;
 let shaMod;
+let mainMod;
 
 before(async () => {
   tmpDir = mkdtempSync(join(tmpdir(), "nulldrop-web-unit-"));
   const urlOut = join(tmpDir, "url.mjs");
   const shaOut = join(tmpDir, "sha256.mjs");
+  const mainOut = join(tmpDir, "main.mjs");
 
   await build({
     entryPoints: [resolve(webRoot, "src", "url.ts")],
@@ -34,8 +36,33 @@ before(async () => {
     target: "es2022",
   });
 
+  await build({
+    entryPoints: [resolve(webRoot, "src", "main.ts")],
+    outfile: mainOut,
+    bundle: true,
+    format: "esm",
+    target: "es2022",
+    plugins: [
+      {
+        name: "stub-wasm-for-unit-tests",
+        setup(b) {
+          b.onResolve({ filter: /nulldrop_crypto\.js$/ }, () => ({
+            path: "nulldrop_crypto_stub",
+            namespace: "stub",
+          }));
+          b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({
+            contents:
+              "export default async function(){}; export function generateFileKey(){return new Uint8Array(32)}; export class StreamSealer{}; export class StreamOpener{};",
+            loader: "js",
+          }));
+        },
+      },
+    ],
+  });
+
   urlMod = await import(pathToFileURL(urlOut).href);
   shaMod = await import(pathToFileURL(shaOut).href);
+  mainMod = await import(pathToFileURL(mainOut).href);
 });
 
 after(() => {
@@ -287,6 +314,36 @@ describe("Design Contract v1.3.0 static invariants", () => {
       assert.ok(
         new RegExp(`\\b${fn}\\b`).test(mainTs),
         `Missing function contract ${fn} in main.ts`
+      );
+    }
+  });
+});
+
+describe("Clearnet banner visibility (v1.4.0)", () => {
+  it("hides on loopback and .onion hostnames, shows on clearnet hostnames", () => {
+    const cases = [
+      ["localhost", false],
+      ["127.0.0.1", false],
+      ["::1", false],
+      ["[::1]", false],
+      ["myrelay.example.com", true],
+      ["192.168.1.10", true],
+      [
+        "abc123def456ghi789jkl012mno345pqr678stu901vwx234yz567890.onion",
+        false,
+      ],
+      [
+        "ABC123DEF456GHI789JKL012MNO345PQR678STU901VWX234YZ567890.ONION",
+        false,
+      ],
+      ["onion", true],
+      ["notonion.example.com", true],
+    ];
+    for (const [host, expected] of cases) {
+      assert.equal(
+        mainMod.shouldShowClearnetBanner(host),
+        expected,
+        `expected shouldShowClearnetBanner(${JSON.stringify(host)}) === ${expected}`
       );
     }
   });
