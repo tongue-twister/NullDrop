@@ -2,19 +2,15 @@
 
 #![forbid(unsafe_code)]
 
-use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
 
 use clap::{Parser, Subcommand};
-use tokio::net::TcpListener;
-use tracing_subscriber::EnvFilter;
 
-use nulldrop_relay::clock::{Clock, SystemClock};
 use nulldrop_relay::config::RelayConfig;
-use nulldrop_relay::handlers::{build_router, AppState};
-use nulldrop_relay::store::Store;
+use nulldrop_relay::{
+    admin_gc, admin_stats, init_tracing, serve, shutdown_signal, FsSource, WebSource,
+};
 
 #[derive(Debug, Parser)]
 #[command(name = "relay", about = "NullDrop blind relay")]
@@ -44,11 +40,7 @@ enum AdminAction {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_target(false)
-        .init();
+    init_tracing();
 
     let cli = Cli::parse();
     let config = match RelayConfig::from_env() {
@@ -60,139 +52,34 @@ async fn main() -> ExitCode {
     };
 
     match cli.command.unwrap_or(Command::Serve) {
-        Command::Serve => run_serve(config).await,
-        Command::Admin { action } => run_admin(config, action),
-    }
-}
-
-fn run_admin(config: RelayConfig, action: AdminAction) -> ExitCode {
-    let clock = SystemClock;
-    let now = clock.now_secs();
-    let store = match Store::open(config) {
-        Ok(s) => s,
-        Err(_) => {
-            eprintln!("failed to open relay store");
-            return ExitCode::FAILURE;
+        Command::Serve => {
+            let web_source = config
+                .web_dir
+                .clone()
+                .map(|dir| Arc::new(FsSource::new(dir)) as Arc<dyn WebSource>);
+            match serve(config, web_source, shutdown_signal()).await {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    eprintln!("{err}");
+                    ExitCode::FAILURE
+                }
+            }
         }
-    };
-
-    match action {
-        AdminAction::Stats => match store.stats(now) {
-            Ok(stats) => match serde_json::to_string_pretty(&stats) {
+        Command::Admin { action } => {
+            let res = match action {
+                AdminAction::Stats => admin_stats(config),
+                AdminAction::Gc => admin_gc(config),
+            };
+            match res {
                 Ok(json) => {
                     println!("{json}");
                     ExitCode::SUCCESS
                 }
-                Err(_) => ExitCode::FAILURE,
-            },
-            Err(_) => {
-                eprintln!("failed to query relay stats");
-                ExitCode::FAILURE
-            }
-        },
-        AdminAction::Gc => match store.sweep_expired(now) {
-            Ok(report) => match serde_json::to_string_pretty(&report) {
-                Ok(json) => {
-                    println!("{json}");
-                    ExitCode::SUCCESS
-                }
-                Err(_) => ExitCode::FAILURE,
-            },
-            Err(_) => {
-                eprintln!("failed to run gc sweep");
-                ExitCode::FAILURE
-            }
-        },
-    }
-}
-
-async fn run_serve(config: RelayConfig) -> ExitCode {
-    let bind_addr = config.bind.clone();
-    let sweep_interval = Duration::from_secs(config.sweep_interval_secs);
-    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-
-    let state = match AppState::new(config, Arc::clone(&clock)) {
-        Ok(s) => s,
-        Err(_) => {
-            eprintln!("failed to initialize relay state");
-            return ExitCode::FAILURE;
-        }
-    };
-
-    let sweep_state = state.clone();
-    let sweep_handle = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(sweep_interval);
-        loop {
-            interval.tick().await;
-            let now = sweep_state.clock.now_secs();
-            let s = sweep_state.clone();
-            match tokio::task::spawn_blocking(move || s.sweep_expired(now)).await {
-                Ok(Ok(report)) => {
-                    if report.drops_deleted > 0 || report.challenges_deleted > 0 {
-                        tracing::info!(event = "sweep_completed", ts = now, status = 200u16);
-                    }
-                }
-                _ => {
-                    tracing::warn!(event = "sweep_failed", ts = now, status = 500u16);
+                Err(err) => {
+                    eprintln!("{err}");
+                    ExitCode::FAILURE
                 }
             }
         }
-    });
-
-    let listener = match TcpListener::bind(&bind_addr).await {
-        Ok(l) => l,
-        Err(err) => {
-            eprintln!("failed to bind {bind_addr}: {err}");
-            sweep_handle.abort();
-            return ExitCode::FAILURE;
-        }
-    };
-
-    tracing::info!(
-        event = "relay_started",
-        ts = clock.now_secs(),
-        status = 200u16,
-        rate_limit_disabled = state.config.disable_ip_rate_limit
-    );
-
-    let app = build_router(state);
-    let result = axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown_signal())
-    .await;
-
-    sweep_handle.abort();
-
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            eprintln!("server error: {err}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        let _ = tokio::signal::ctrl_c().await;
-    };
-
-    #[cfg(unix)]
-    let terminate = async {
-        if let Ok(mut sig) =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        {
-            sig.recv().await;
-        }
-    };
-
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-
-    tokio::select! {
-        () = ctrl_c => {}
-        () = terminate => {}
     }
 }

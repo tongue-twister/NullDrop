@@ -1,6 +1,6 @@
-//! NullDrop command-line client (`nulldrop send` | `receive` | `cancel`).
+//! NullDrop single-binary CLI, launcher, and blind relay.
 //!
-//! Normative specs: `docs/FORMAT.md §8 & §9.4`, `docs/API.md`, `docs/THREAT_MODEL.md §5`.
+//! Normative specs: `docs/FORMAT.md §8 & §9.4–§9.5`, `docs/API.md`, `docs/THREAT_MODEL.md §5`.
 
 #![forbid(unsafe_code)]
 
@@ -8,6 +8,7 @@ mod commands;
 mod error;
 mod http;
 mod pow;
+mod start;
 mod state;
 mod ui;
 mod url;
@@ -38,7 +39,7 @@ SECURITY NOTES:
 #[command(
     name = "nulldrop",
     version,
-    about = "NullDrop one-time end-to-end encrypted file drop CLI",
+    about = "Run without arguments to start the relay and open the web client.",
     after_help = AFTER_HELP
 )]
 struct Cli {
@@ -59,11 +60,28 @@ struct Cli {
     tor_proxy: Option<String>,
 
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Start the local relay in-process and open the web client
+    Start {
+        /// Port to bind on (overrides port in NULLDROP_BIND; default 8080)
+        #[arg(long)]
+        port: Option<u16>,
+        /// Do not open the browser automatically
+        #[arg(long)]
+        no_browser: bool,
+        /// Store relay data alongside the executable (<exe_dir>/data/)
+        #[arg(long)]
+        portable: bool,
+    },
+    /// Run the blind relay server or administrative maintenance commands
+    Relay {
+        #[command(subcommand)]
+        command: RelayCommand,
+    },
     /// Encrypt and upload a regular file to a NullDrop relay
     Send {
         /// Path to the regular file to send
@@ -102,8 +120,51 @@ enum Command {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum RelayCommand {
+    /// Run the HTTP relay server
+    Serve {
+        /// Port to bind on (overrides port in NULLDROP_BIND)
+        #[arg(long)]
+        port: Option<u16>,
+    },
+    /// Administrative maintenance commands
+    Admin {
+        #[command(subcommand)]
+        action: RelayAdminAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum RelayAdminAction {
+    /// Print aggregate counts (never raw drop IDs or content)
+    Stats,
+    /// Run an immediate expired-drop and expired-challenge sweep
+    Gc,
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
+
+    let command = match cli.command {
+        None => return start::run_start(None, false, false),
+        Some(Command::Start {
+            port,
+            no_browser,
+            portable,
+        }) => return start::run_start(port, no_browser, portable),
+        Some(Command::Relay { command }) => {
+            return match command {
+                RelayCommand::Serve { port } => start::run_relay_serve(port),
+                RelayCommand::Admin { action } => match action {
+                    RelayAdminAction::Stats => start::run_relay_admin_stats(),
+                    RelayAdminAction::Gc => start::run_relay_admin_gc(),
+                },
+            };
+        }
+        Some(other) => other,
+    };
+
     let interrupted = Arc::new(AtomicBool::new(false));
     let int_clone = Arc::clone(&interrupted);
     let _ = ctrlc::set_handler(move || {
@@ -113,7 +174,7 @@ fn main() -> ExitCode {
     let json_mode = cli.json;
     let res = match resolve_tor_proxy(cli.tor, cli.tor_proxy.as_deref()) {
         Err(err) => Err(err),
-        Ok(tor_proxy) => match cli.command {
+        Ok(tor_proxy) => match command {
             Command::Send {
                 file,
                 no_qr,
@@ -159,6 +220,7 @@ fn main() -> ExitCode {
                 },
                 &interrupted,
             ),
+            Command::Start { .. } | Command::Relay { .. } => Ok(()),
         },
     };
 

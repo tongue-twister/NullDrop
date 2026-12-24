@@ -55,6 +55,18 @@ impl AppState {
 }
 
 pub fn build_router(state: AppState) -> Router {
+    let web_source = state
+        .config
+        .web_dir
+        .clone()
+        .map(|dir| Arc::new(crate::web::FsSource::new(dir)) as Arc<dyn crate::web::WebSource>);
+    build_router_with_web(state, web_source)
+}
+
+pub fn build_router_with_web(
+    state: AppState,
+    web_source: Option<Arc<dyn crate::web::WebSource>>,
+) -> Router {
     let mut router = Router::new()
         .route(
             "/v1/pow/challenge",
@@ -79,22 +91,22 @@ pub fn build_router(state: AppState) -> Router {
             axum::routing::delete(delete_drop).fallback(method_not_allowed_fallback),
         );
 
-    if let Some(web_dir) = state.config.web_dir.clone() {
-        let dir_root = web_dir.clone();
-        let dir_drop = web_dir.clone();
-        let dir_assets = web_dir;
+    if let Some(source) = web_source {
+        let src_root = Arc::clone(&source);
+        let src_drop = Arc::clone(&source);
+        let src_assets = source;
         router = router
             .route(
                 "/",
-                any(move |req| crate::web::serve_spa_index(dir_root.clone(), req)),
+                any(move |req| crate::web::serve_spa_index(Arc::clone(&src_root), req)),
             )
             .route(
                 "/d/:id",
-                any(move |req| crate::web::serve_spa_index(dir_drop.clone(), req)),
+                any(move |req| crate::web::serve_spa_index(Arc::clone(&src_drop), req)),
             )
             .route(
                 "/assets/*path",
-                any(move |req| crate::web::serve_web_asset(dir_assets.clone(), req)),
+                any(move |req| crate::web::serve_web_asset(Arc::clone(&src_assets), req)),
             );
     }
 

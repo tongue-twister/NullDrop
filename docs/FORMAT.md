@@ -300,6 +300,19 @@ Notes:
 - Any `Cargo.lock` diff is a review trigger as usual. No other crates
   without human approval.
 
-Any addition to §9.1, §9.2, §9.3, or §9.4 requires a human-approved
+### 9.5 CLI binary embedding (v1.3.0 single-binary distribution)
+
+- `include_dir = "0.7"` (compile-time directory embedding; MIT; proc-macro
+  only) is approved for `crates/cli` (embedding `web/dist` into the
+  `nulldrop` binary) and `crates/relay` (`EmbeddedSource` implementation of
+  `WebSource`).
+- For the in-process relay (`nulldrop`, `nulldrop start`, `nulldrop relay`),
+  `crates/cli` may depend on workspace-pinned `tokio`, `axum`, and path
+  dependency `nulldrop-relay` in `[dependencies]` (no new crates in
+  `Cargo.lock` beyond `include_dir` and its proc-macro/transitive crates).
+  CLI HTTP client paths (`send`, `receive`, `cancel`, and single-instance
+  probes) continue to use `ureq` only.
+
+Any addition to §9.1, §9.2, §9.3, §9.4, or §9.5 requires a human-approved
 change to this section, a `Cargo.lock` or `web/package-lock.json` diff
 review, and a `cargo audit --deny warnings` pass (for Rust changes).

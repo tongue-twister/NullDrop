@@ -14,8 +14,8 @@ use tower::ServiceExt;
 
 use nulldrop_relay::clock::FakeClock;
 use nulldrop_relay::config::{ConfigError, RelayConfig};
-use nulldrop_relay::handlers::{build_router, AppState};
-use nulldrop_relay::web::CSP_HEADER_VALUE;
+use nulldrop_relay::handlers::{build_router, build_router_with_web, AppState};
+use nulldrop_relay::web::{EmbeddedSource, WebSource, CSP_HEADER_VALUE};
 
 fn setup_web_dir() -> TempDir {
     let dir = TempDir::new().expect("web tempdir");
@@ -363,4 +363,160 @@ async fn cors_vary_origin_emitted_for_unmatched_static_and_matched_api() {
             .unwrap(),
         "https://app.example"
     );
+}
+
+static TEST_EMBEDDED_DIR: include_dir::Dir<'static> = include_dir::Dir::new(
+    "",
+    &[
+        include_dir::DirEntry::File(include_dir::File::new(
+            "index.html",
+            b"<!doctype html><title>NullDrop Embedded</title>",
+        )),
+        include_dir::DirEntry::File(include_dir::File::new("secret.txt", b"top-secret")),
+        include_dir::DirEntry::Dir(include_dir::Dir::new(
+            "assets",
+            &[
+                include_dir::DirEntry::File(include_dir::File::new(
+                    "assets/app.js",
+                    b"console.log('embedded');",
+                )),
+                include_dir::DirEntry::File(include_dir::File::new(
+                    "assets/logo.svg",
+                    b"<svg xmlns='http://www.w3.org/2000/svg'/>",
+                )),
+                include_dir::DirEntry::Dir(include_dir::Dir::new(
+                    "assets/fonts",
+                    &[include_dir::DirEntry::File(include_dir::File::new(
+                        "assets/fonts/Inter.woff2",
+                        b"wOF2mockfontbytes",
+                    ))],
+                )),
+            ],
+        )),
+    ],
+);
+
+#[tokio::test]
+async fn embedded_source_serves_spa_assets_content_types_headers_and_rejects_traversal() {
+    let data = TempDir::new().unwrap();
+    let cfg = RelayConfig {
+        data_dir: data.path().to_path_buf(),
+        web_dir: None,
+        ..RelayConfig::default()
+    };
+    let state = AppState::new(cfg, Arc::new(FakeClock::new(1_700_000_000))).unwrap();
+    let web_source: Arc<dyn WebSource> = Arc::new(EmbeddedSource::new(&TEST_EMBEDDED_DIR));
+    let app = build_router_with_web(state, Some(web_source));
+
+    // CSP includes font-src 'self'
+    assert!(CSP_HEADER_VALUE.contains("font-src 'self'"));
+
+    // GET / and /d/<id> return index.html with security headers + Cache-Control: no-store
+    for path in ["/", "/d/AAAAAAAAAAAAAAAAAAAAAA"] {
+        let resp = app
+            .clone()
+            .oneshot(req_with_ip(Method::GET, path, None))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "path={path}");
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/html; charset=utf-8"
+        );
+        assert_eq!(
+            resp.headers().get("content-security-policy").unwrap(),
+            CSP_HEADER_VALUE
+        );
+        assert_eq!(
+            resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
+        let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("NullDrop Embedded"));
+    }
+
+    // HEAD / returns 200 with empty body
+    let resp = app
+        .clone()
+        .oneshot(req_with_ip(Method::HEAD, "/", None))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+    assert!(body.is_empty());
+
+    // Assets with exact Content-Types (.js, .woff2, .svg)
+    let asset_cases = [
+        ("/assets/app.js", "application/javascript; charset=utf-8"),
+        ("/assets/fonts/Inter.woff2", "font/woff2"),
+        ("/assets/logo.svg", "image/svg+xml"),
+    ];
+    for (path, expected_ct) in asset_cases {
+        let resp = app
+            .clone()
+            .oneshot(req_with_ip(Method::GET, path, None))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "path={path}");
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            expected_ct,
+            "path={path}"
+        );
+        assert_eq!(
+            resp.headers().get("content-security-policy").unwrap(),
+            CSP_HEADER_VALUE
+        );
+        assert!(
+            resp.headers().get(header::CACHE_CONTROL).is_none(),
+            "static asset {path} should not set no-store"
+        );
+    }
+
+    // POST rejected with 405 BAD_REQUEST + security headers + no-store
+    for path in ["/", "/d/AAAAAAAAAAAAAAAAAAAAAA", "/assets/app.js"] {
+        let resp = app
+            .clone()
+            .oneshot(req_with_ip(Method::POST, path, None))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED, "path={path}");
+        assert_eq!(
+            resp.headers().get("content-security-policy").unwrap(),
+            CSP_HEADER_VALUE
+        );
+        assert_eq!(
+            resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
+    }
+
+    // Directory listing disabled
+    let resp = app
+        .clone()
+        .oneshot(req_with_ip(Method::GET, "/assets/fonts", None))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    // Path traversal rejected
+    for bad in [
+        "/assets/../secret.txt",
+        "/assets/%2e%2e/secret.txt",
+        "/assets/%2E%2E/secret.txt",
+        "/assets/%252e%252e/secret.txt",
+        "/assets/..%2fsecret.txt",
+        "/assets/..%5csecret.txt",
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(req_with_ip(Method::GET, bad, None))
+            .await
+            .unwrap();
+        assert!(
+            resp.status() == StatusCode::BAD_REQUEST || resp.status() == StatusCode::NOT_FOUND,
+            "traversal {bad} returned {}",
+            resp.status()
+        );
+    }
 }

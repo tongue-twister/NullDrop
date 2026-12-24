@@ -13,6 +13,10 @@ path = "src/main.rs"
 
 [dependencies]
 nulldrop-crypto = { path = "../crypto" }
+nulldrop-relay  = { path = "../relay" }
+include_dir     = { workspace = true }
+tokio           = { workspace = true }
+axum            = { workspace = true }
 ureq            = { workspace = true }
 qrcodegen       = { workspace = true }
 ctrlc           = { workspace = true }
@@ -28,6 +32,3 @@ time            = { workspace = true }
 
 [dev-dependencies]
 tempfile       = { workspace = true }
-nulldrop-relay = { path = "../relay" }
-tokio          = { workspace = true }
-axum           = { workspace = true }
