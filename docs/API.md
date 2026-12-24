@@ -432,7 +432,8 @@ and PoW) is unchanged by these additions.
   - `X-Content-Type-Options: nosniff`
   - `X-Robots-Tag: noindex, nofollow`
   - `Cross-Origin-Opener-Policy: same-origin`
-  - `Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'`
+  - `Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'`
+  - `font-src 'self'` was added in v1.3.0 for the self-hosted Inter and JetBrains Mono fonts (`web/src/assets/fonts/`).
 - `Cache-Control: no-store` MUST be set on `index.html` and all API
   responses; content-hashed static assets under `/assets/*` may be
   cached.
