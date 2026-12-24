@@ -161,10 +161,12 @@ test("10 MB round-trip SHA-256 match, zero key leakage, headers, storage, and ex
   });
 
   const shareUrl = await senderPage.locator("#share-url").inputValue();
-  expect(shareUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/d\/[A-Za-z0-9_-]{22}#[A-Za-z0-9_-]{43}$/);
+  expect(shareUrl).toMatch(
+    /^http:\/\/127\.0\.0\.1:\d+\/d\/[A-Za-z0-9_-]{22}#[A-Za-z0-9_-]{43}(&n=[A-Za-z0-9_-]+)?$/
+  );
   await expect(senderPage.locator("#qr-container svg")).toBeVisible();
 
-  const fragmentKey = shareUrl.split("#")[1];
+  const fragmentKey = shareUrl.split("#")[1].split("&")[0];
   const keyVariants = base64UrlToVariants(fragmentKey);
   await senderCtx.close();
 
@@ -253,4 +255,58 @@ test("10 MB round-trip SHA-256 match, zero key leakage, headers, storage, and ex
   await gonePage.click("#claim-btn");
   await expect(gonePage.locator("#receive-error")).toContainText("Link expired");
   await goneCtx.close();
+});
+
+test("preserves original filename (photo.png) and supports legacy URL .bin fallback", async ({
+  browser,
+}) => {
+  const pngPayload = Buffer.from("fake-png-bytes-for-e2e-filename-test");
+  const photoPath = join(workDir, "photo.png");
+  writeFileSync(photoPath, pngPayload);
+
+  // 1. Upload photo.png -> share URL carries &n=
+  const senderCtx = await browser.newContext();
+  const senderPage = await senderCtx.newPage();
+  await senderPage.goto(`${baseUrl}/`);
+  await senderPage.setInputFiles("#file-input", photoPath);
+  await senderPage.click("#send-btn");
+  await expect(senderPage.locator("#send-result")).toBeVisible({ timeout: 30_000 });
+  const shareUrl = await senderPage.locator("#share-url").inputValue();
+  expect(shareUrl).toContain("&n=");
+  await senderCtx.close();
+
+  // 2. Receiver sees pre-filled "photo.png" and downloads with suggestedFilename() === "photo.png"
+  const recvCtx = await browser.newContext({ acceptDownloads: true });
+  const recvPage = await recvCtx.newPage();
+  await recvPage.goto(shareUrl);
+  await expect(recvPage.locator("#filename-input")).toHaveValue("photo.png");
+
+  const dlPromise = recvPage.waitForEvent("download", { timeout: 30_000 });
+  await recvPage.click("#claim-btn");
+  const dl = await dlPromise;
+  expect(dl.suggestedFilename()).toBe("photo.png");
+  await recvCtx.close();
+
+  // 3. Upload again, strip &n= to simulate legacy URL -> receiver falls back to nulldrop-<id8>.bin
+  const sender2Ctx = await browser.newContext();
+  const sender2Page = await sender2Ctx.newPage();
+  await sender2Page.goto(`${baseUrl}/`);
+  await sender2Page.setInputFiles("#file-input", photoPath);
+  await sender2Page.click("#send-btn");
+  await expect(sender2Page.locator("#send-result")).toBeVisible({ timeout: 30_000 });
+  const fullUrl = await sender2Page.locator("#share-url").inputValue();
+  const legacyUrl = fullUrl.split("&n=")[0];
+  await sender2Ctx.close();
+
+  const legacyCtx = await browser.newContext({ acceptDownloads: true });
+  const legacyPage = await legacyCtx.newPage();
+  await legacyPage.goto(legacyUrl);
+  const prefilled = await legacyPage.locator("#filename-input").inputValue();
+  expect(prefilled).toMatch(/^nulldrop-[A-Za-z0-9_-]{8}\.bin$/);
+
+  const legacyDlPromise = legacyPage.waitForEvent("download", { timeout: 30_000 });
+  await legacyPage.click("#claim-btn");
+  const legacyDl = await legacyDlPromise;
+  expect(legacyDl.suggestedFilename()).toBe(prefilled);
+  await legacyCtx.close();
 });

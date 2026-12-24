@@ -880,7 +880,7 @@ dependencies = [
 
 [[package]]
 name = "nulldrop-cli"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "axum",
  "base64",
@@ -903,7 +903,7 @@ dependencies = [
 
 [[package]]
 name = "nulldrop-crypto"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "aes-gcm",
  "getrandom 0.2.17",
@@ -918,7 +918,7 @@ dependencies = [
 
 [[package]]
 name = "nulldrop-relay"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "axum",
  "base64",

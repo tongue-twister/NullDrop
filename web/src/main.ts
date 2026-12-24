@@ -13,6 +13,7 @@ import {
   buildShareUrl,
   defaultFilename,
   parseReceiveLocation,
+  sanitizeFilename,
   shouldStripReceiveFragment,
   zeroize,
 } from "./url";
@@ -231,7 +232,7 @@ function initSendView(client: RelayClient): void {
       );
       activeDropId = dropId;
 
-      const shareUrl = buildShareUrl(location.origin, dropId, keyBytes);
+      const shareUrl = buildShareUrl(location.origin, dropId, keyBytes, file.name);
       // Zeroize JS key buffer immediately after WASM init & share URL construction.
       zeroize(keyBytes);
       keyBytes = null;
@@ -339,7 +340,7 @@ function initReceiveView(client: RelayClient): void {
 
   const dropId = parsed.dropId;
   let keyBytes: Uint8Array | null = parsed.key;
-  filenameInput.value = defaultFilename(dropId);
+  filenameInput.value = parsed.filename ?? defaultFilename(dropId);
 
   claimBtn.addEventListener("click", async () => {
     if (!keyBytes) {
@@ -428,7 +429,8 @@ function initReceiveView(client: RelayClient): void {
       // Only trigger Blob download after final chunk AEAD + length-prefix check succeed.
       const blob = new Blob(plaintextParts, { type: "application/octet-stream" });
       const objectUrl = URL.createObjectURL(blob);
-      const chosenName = filenameInput.value.trim() || defaultFilename(dropId);
+      const chosenName =
+        sanitizeFilename(filenameInput.value) ?? defaultFilename(dropId);
 
       const a = document.createElement("a");
       a.href = objectUrl;

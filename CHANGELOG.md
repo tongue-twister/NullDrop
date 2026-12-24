@@ -5,6 +5,26 @@ All notable changes to NullDrop are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.2] - 2026-12-24
+
+### Added
+- Preserve original filename (including extension) via optional
+  `&n=<base64url(filename)>` inside the URL fragment (`docs/FORMAT.md §8`) so
+  the receiver gets a ready-to-open file with no manual rename. Backward
+  compatible with legacy `#<DEK>` URLs (`nulldrop-<id8>.bin` fallback).
+- Web client sender attaches `&n=`; receiver sanitizes and pre-fills the
+  "Save as" input and `<a download>` filename.
+- CLI `send` attaches `&n=` by default (`--no-name-in-url` omits it for legacy
+  v1.0.1 compatibility); CLI `receive` without `-o` saves directly under the
+  sanitized original filename.
+
+### Security
+- Filename travels strictly in the URL fragment alongside the DEK; the relay
+  remains blind and never sees the filename (`docs/THREAT_MODEL.md`).
+- Receivers strictly sanitize decoded filenames (basename only, strip control
+  chars, reject `..` and Windows reserved device names, cap at 100 UTF-8 bytes)
+  before display or save.
+
 ## [1.0.1] - 2026-12-23
 
 ### Added

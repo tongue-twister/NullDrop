@@ -123,10 +123,29 @@ Receiver does not need the bucket rule; it reads the length prefix.
 ## 8. URL fragment
 
     https://<host>/d/<drop_id>#<base64url(DEK)>
+    or
+    https://<host>/d/<drop_id>#<base64url(DEK)>&n=<base64url(filename)>
 
 The fragment is never sent in HTTP requests. It is the only place the
-key is stored. Clients MUST strip the fragment before building any HTTP
-request. A unit test MUST assert this for every client.
+key (and optional filename) is stored. Clients MUST strip the fragment
+before building any HTTP request. A unit test MUST assert this for every
+client.
+
+- `<base64url(filename)>` is optional unpadded base64url of the original
+  filename basename (UTF-8), at most 100 UTF-8 bytes. If the basename
+  exceeds 100 UTF-8 bytes or is invalid, the sender omits `&n=`.
+- Because `&n=` lives strictly inside the URL fragment, the relay never
+  sees the filename.
+- Backward compatibility: receivers MUST accept `#<base64url(DEK)>`
+  without `&n=` and fall back to `nulldrop-<first 8 chars of drop_id>.bin`.
+- Receiver sanitization: before displaying or saving a decoded filename,
+  receivers MUST sanitize it: extract basename only (strip up to the
+  last `/` or `\`), remove ASCII control characters, reject `..`, trim
+  leading/trailing whitespace and dots, reject Windows reserved names
+  (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`), and cap
+  length at 100 UTF-8 bytes. If invalid or empty after sanitization,
+  fall back to `nulldrop-<first 8 chars of drop_id>.bin`. The original
+  file extension is preserved as-is.
 
 The web receiver parses the 32-byte DEK from the fragment immediately
 on load, validates it, and strips it from the address bar via

@@ -64,6 +64,7 @@ pub struct SendOptions {
     pub no_qr: bool,
     pub no_resume: bool,
     pub fresh: bool,
+    pub no_name_in_url: bool,
 }
 
 pub struct ReceiveOptions {
@@ -316,7 +317,15 @@ pub fn run_send(opts: SendOptions, interrupted: &AtomicBool) -> Result<(), CliEr
         remove_state(dir, &state_key);
     }
 
-    let share_url = Zeroizing::new(build_share_url(&host, &drop_id, &dek));
+    let name_opt = if opts.no_name_in_url {
+        None
+    } else {
+        opts.file
+            .file_name()
+            .and_then(|s| s.to_str())
+            .or_else(|| canonical_path.file_name().and_then(|s| s.to_str()))
+    };
+    let share_url = Zeroizing::new(build_share_url(&host, &drop_id, &dek, name_opt));
     if opts.json {
         let out = SendJsonOut {
             ok: true,
@@ -447,7 +456,11 @@ pub fn run_receive(opts: ReceiveOptions, interrupted: &AtomicBool) -> Result<(),
 
     let target_path = match opts.output {
         Some(p) => p,
-        None => PathBuf::from(default_output_filename(&parsed.drop_id)),
+        None => PathBuf::from(
+            parsed
+                .filename
+                .unwrap_or_else(|| default_output_filename(&parsed.drop_id)),
+        ),
     };
     if target_path.exists() && !opts.force {
         return Err(CliError::General(format!(

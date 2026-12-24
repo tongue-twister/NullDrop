@@ -3,7 +3,11 @@
 
 export const DEK_BYTES = 32;
 export const DEK_BASE64URL_LEN = 43;
+export const MAX_FILENAME_BYTES = 100;
 export const DROP_ID_RE = /^[A-Za-z0-9_-]{22}$/;
+
+const WINDOWS_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+const FORBIDDEN_FILENAME_CHARS_RE = /[<>:"|?*]/;
 
 const B64URL_ALPHA =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -67,11 +71,94 @@ export function base64UrlDecode(input: string): Uint8Array | null {
 }
 
 export type ReceiveParseResult =
-  | { ok: true; dropId: string; key: Uint8Array }
+  | { ok: true; dropId: string; key: Uint8Array; filename: string | null }
   | { ok: false; error: string };
 
 /**
- * Parses `/d/<drop_id>` and `#<base64url(DEK)>` into validated dropId + 32-byte key.
+ * Sanitizes an untrusted filename to a safe basename (<= 100 UTF-8 bytes),
+ * preserving the original extension. Returns null if invalid/empty.
+ */
+export function sanitizeFilename(raw: string): string | null {
+  // Basename only: strip everything up to the last '/' or '\'
+  const lastSlash = Math.max(raw.lastIndexOf("/"), raw.lastIndexOf("\\"));
+  let name = lastSlash >= 0 ? raw.slice(lastSlash + 1) : raw;
+
+  // Strip ASCII control characters (0x00..=0x1F, 0x7F)
+  let cleaned = "";
+  for (let i = 0; i < name.length; i++) {
+    const code = name.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) {
+      cleaned += name[i];
+    }
+  }
+  name = cleaned;
+
+  // Trim leading/trailing whitespace and dots
+  let prev = "";
+  while (name !== prev) {
+    prev = name;
+    name = name.trim().replace(/^\.+|\.+$/g, "");
+  }
+
+  // Reject empty, path-traversal sequences, or forbidden cross-platform filename chars
+  if (
+    name.length === 0 ||
+    name.includes("..") ||
+    FORBIDDEN_FILENAME_CHARS_RE.test(name)
+  ) {
+    return null;
+  }
+
+  // Reject Windows reserved device names (including with any extension, e.g. CON.txt)
+  const dotIdx = name.indexOf(".");
+  const stem = dotIdx >= 0 ? name.slice(0, dotIdx) : name;
+  if (WINDOWS_RESERVED_RE.test(stem)) {
+    return null;
+  }
+
+  // Enforce 100-byte UTF-8 cap
+  const utf8 = new TextEncoder().encode(name);
+  if (utf8.length === 0 || utf8.length > MAX_FILENAME_BYTES) {
+    return null;
+  }
+
+  return name;
+}
+
+/**
+ * Encodes a filename basename for `&n=<base64url(filename)>`.
+ * Returns null if invalid or > 100 UTF-8 bytes (caller omits `&n=`).
+ */
+export function encodeFilenameParam(rawName: string): string | null {
+  const safe = sanitizeFilename(rawName);
+  if (!safe) return null;
+  const utf8 = new TextEncoder().encode(safe);
+  if (utf8.length === 0 || utf8.length > MAX_FILENAME_BYTES) {
+    return null;
+  }
+  return base64UrlEncode(utf8);
+}
+
+/**
+ * Decodes and sanitizes the `n` fragment parameter. Returns null on any error.
+ */
+export function decodeFilenameParam(encoded: string): string | null {
+  if (!encoded) return null;
+  const bytes = base64UrlDecode(encoded);
+  if (!bytes || bytes.length === 0 || bytes.length > MAX_FILENAME_BYTES) {
+    return null;
+  }
+  try {
+    const decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return sanitizeFilename(decoded);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Parses `/d/<drop_id>` and `#<base64url(DEK)>` (with optional `&n=<base64url(filename)>`)
+ * into validated dropId + 32-byte key + optional sanitized filename.
  */
 export function parseReceiveLocation(
   pathname: string,
@@ -89,20 +176,32 @@ export function parseReceiveLocation(
       error: "Missing decryption key in link fragment.",
     };
   }
-  if (rawFrag.length !== DEK_BASE64URL_LEN) {
+
+  const parts = rawFrag.split("&");
+  const keyPart = parts[0];
+  if (keyPart.length !== DEK_BASE64URL_LEN) {
     return {
       ok: false,
       error: "Malformed decryption key in link fragment.",
     };
   }
-  const key = base64UrlDecode(rawFrag);
+  const key = base64UrlDecode(keyPart);
   if (!key || key.length !== DEK_BYTES) {
     return {
       ok: false,
       error: "Malformed decryption key in link fragment.",
     };
   }
-  return { ok: true, dropId, key };
+
+  let filename: string | null = null;
+  for (let i = 1; i < parts.length; i++) {
+    if (parts[i].startsWith("n=")) {
+      filename = decodeFilenameParam(parts[i].slice(2));
+      break;
+    }
+  }
+
+  return { ok: true, dropId, key, filename };
 }
 
 /**
@@ -120,10 +219,18 @@ export function buildApiUrl(baseOrigin: string, path: string): string {
 export function buildShareUrl(
   origin: string,
   dropId: string,
-  keyBytes: Uint8Array
+  keyBytes: Uint8Array,
+  filename?: string
 ): string {
   const cleanOrigin = origin.split("#")[0].replace(/\/+$/, "");
-  return `${cleanOrigin}/d/${dropId}#${base64UrlEncode(keyBytes)}`;
+  const base = `${cleanOrigin}/d/${dropId}#${base64UrlEncode(keyBytes)}`;
+  if (filename) {
+    const encodedName = encodeFilenameParam(filename);
+    if (encodedName) {
+      return `${base}&n=${encodedName}`;
+    }
+  }
+  return base;
 }
 
 export function defaultFilename(dropId: string): string {

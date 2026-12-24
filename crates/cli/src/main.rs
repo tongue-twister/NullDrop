@@ -77,6 +77,9 @@ enum Command {
         /// Discard prior upload resume state (best-effort DELETE old drop) and start fresh
         #[arg(long)]
         fresh: bool,
+        /// Omit original filename from the share URL fragment (legacy v1.0.1 format)
+        #[arg(long)]
+        no_name_in_url: bool,
     },
     /// Claim, download, and decrypt a NullDrop share URL
     Receive {
@@ -116,6 +119,7 @@ fn main() -> ExitCode {
                 no_qr,
                 no_resume,
                 fresh,
+                no_name_in_url,
             } => run_send(
                 SendOptions {
                     file,
@@ -125,6 +129,7 @@ fn main() -> ExitCode {
                     no_qr,
                     no_resume,
                     fresh,
+                    no_name_in_url,
                 },
                 &interrupted,
             ),
@@ -237,15 +242,69 @@ mod tests {
         }
 
         // Full share URL round-trip and cancel stripping
-        let share = build_share_url("https://relay.example", "AAAAAAAAAAAAAAAAAAAAAA", &dek);
+        let share = build_share_url(
+            "https://relay.example",
+            "AAAAAAAAAAAAAAAAAAAAAA",
+            &dek,
+            None,
+        );
         let p = parse_share_url(&share, None).unwrap();
         assert_eq!(p.host, "https://relay.example");
         assert_eq!(p.drop_id, "AAAAAAAAAAAAAAAAAAAAAA");
         assert_eq!(*p.dek, dek);
+        assert_eq!(p.filename, None);
 
-        let (c_host, c_id) = parse_cancel_target(&share, None).unwrap();
+        let share_with_name = build_share_url(
+            "https://relay.example",
+            "AAAAAAAAAAAAAAAAAAAAAA",
+            &dek,
+            Some("photo.png"),
+        );
+        assert!(share_with_name.contains("&n="));
+        let pn = parse_share_url(&share_with_name, None).unwrap();
+        assert_eq!(pn.filename.as_deref(), Some("photo.png"));
+
+        let (c_host, c_id) = parse_cancel_target(&share_with_name, None).unwrap();
         assert_eq!(c_host, "https://relay.example");
         assert_eq!(c_id, "AAAAAAAAAAAAAAAAAAAAAA");
+    }
+
+    #[test]
+    fn sanitize_filename_handles_traversal_control_reserved_and_length() {
+        use crate::url::{encode_filename_param, sanitize_filename};
+
+        assert_eq!(sanitize_filename("photo.png").as_deref(), Some("photo.png"));
+        assert_eq!(
+            sanitize_filename("report.final.pdf").as_deref(),
+            Some("report.final.pdf")
+        );
+        assert_eq!(
+            sanitize_filename("../../evil.png").as_deref(),
+            Some("evil.png")
+        );
+        assert_eq!(
+            sanitize_filename("C:\\temp\\x.png").as_deref(),
+            Some("x.png")
+        );
+        assert_eq!(
+            sanitize_filename("he\x00ll\x1fo\x7f.png").as_deref(),
+            Some("hello.png")
+        );
+        assert_eq!(
+            sanitize_filename("  ..photo.png..  ").as_deref(),
+            Some("photo.png")
+        );
+        assert_eq!(sanitize_filename("CON"), None);
+        assert_eq!(sanitize_filename("con.txt"), None);
+        assert_eq!(sanitize_filename("NUL.png"), None);
+        assert_eq!(sanitize_filename("COM1.pdf"), None);
+        assert_eq!(sanitize_filename("LPT9"), None);
+        assert_eq!(sanitize_filename(".."), None);
+        assert_eq!(sanitize_filename("   "), None);
+
+        let too_long = format!("{}.png", "a".repeat(100));
+        assert_eq!(sanitize_filename(&too_long), None);
+        assert_eq!(encode_filename_param(&too_long), None);
     }
 
     #[test]

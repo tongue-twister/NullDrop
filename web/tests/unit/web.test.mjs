@@ -58,6 +58,72 @@ describe("URL fragment parsing and stripping", () => {
     assert.equal(parsed.ok, true);
     assert.equal(parsed.dropId, "AAAAAAAAAAAAAAAAAAAAAA");
     assert.deepEqual(parsed.key, key);
+    assert.equal(parsed.filename, null);
+  });
+
+  it("round-trips filename in URL fragment and preserves extensions", () => {
+    const key = new Uint8Array(32).fill(0x42);
+    const sharePhoto = urlMod.buildShareUrl(
+      "https://relay.example",
+      "AAAAAAAAAAAAAAAAAAAAAA",
+      key,
+      "photo.png"
+    );
+    assert.ok(sharePhoto.includes("&n="));
+    const parsedPhoto = urlMod.parseReceiveLocation(
+      "/d/AAAAAAAAAAAAAAAAAAAAAA",
+      `#${sharePhoto.split("#")[1]}`
+    );
+    assert.equal(parsedPhoto.ok, true);
+    assert.equal(parsedPhoto.filename, "photo.png");
+
+    const shareReport = urlMod.buildShareUrl(
+      "https://relay.example",
+      "AAAAAAAAAAAAAAAAAAAAAA",
+      key,
+      "report.final.pdf"
+    );
+    const parsedReport = urlMod.parseReceiveLocation(
+      "/d/AAAAAAAAAAAAAAAAAAAAAA",
+      `#${shareReport.split("#")[1]}`
+    );
+    assert.equal(parsedReport.ok, true);
+    assert.equal(parsedReport.filename, "report.final.pdf");
+
+    // Over 100-byte filename omits &n= completely
+    const longName = "a".repeat(101) + ".png";
+    const shareLong = urlMod.buildShareUrl(
+      "https://relay.example",
+      "AAAAAAAAAAAAAAAAAAAAAA",
+      key,
+      longName
+    );
+    assert.equal(shareLong.includes("&n="), false);
+  });
+
+  it("sanitizes malicious filenames and falls back on invalid/reserved names", () => {
+    assert.equal(urlMod.sanitizeFilename("../../evil.png"), "evil.png");
+    assert.equal(urlMod.sanitizeFilename("C:\\temp\\x.png"), "x.png");
+    assert.equal(urlMod.sanitizeFilename("he\x00ll\x1fo\x7f.png"), "hello.png");
+    assert.equal(urlMod.sanitizeFilename("  ..photo.png..  "), "photo.png");
+    assert.equal(urlMod.sanitizeFilename("CON"), null);
+    assert.equal(urlMod.sanitizeFilename("con.txt"), null);
+    assert.equal(urlMod.sanitizeFilename("NUL.png"), null);
+    assert.equal(urlMod.sanitizeFilename("COM1.pdf"), null);
+    assert.equal(urlMod.sanitizeFilename("LPT9"), null);
+    assert.equal(urlMod.sanitizeFilename(".."), null);
+    assert.equal(urlMod.sanitizeFilename("   "), null);
+
+    // Malicious &n= in fragment falls back to null (caller uses .bin fallback)
+    const key = new Uint8Array(32).fill(0x11);
+    const keyFrag = urlMod.base64UrlEncode(key);
+    const evilEncoded = urlMod.base64UrlEncode(new TextEncoder().encode("CON.txt"));
+    const parsed = urlMod.parseReceiveLocation(
+      "/d/AAAAAAAAAAAAAAAAAAAAAA",
+      `#${keyFrag}&n=${evilEncoded}`
+    );
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.filename, null);
   });
 
   it("rejects missing, short, and malformed fragments", () => {

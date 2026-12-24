@@ -13,11 +13,13 @@ pub const DROP_ID_ENCODED_LEN: usize = 22;
 pub const DROP_ID_RAW_BYTES: usize = 16;
 pub const DEK_RAW_BYTES: usize = 32;
 pub const DEK_ENCODED_LEN: usize = 43;
+pub const MAX_FILENAME_BYTES: usize = 100;
 
 pub struct ParsedShareUrl {
     pub host: String,
     pub drop_id: String,
     pub dek: Zeroizing<[u8; DEK_RAW_BYTES]>,
+    pub filename: Option<String>,
 }
 
 /// Resolves the relay base host for `send` and bare-ID `cancel`:
@@ -298,7 +300,107 @@ pub fn decode_dek_fragment(fragment: &str) -> Result<Zeroizing<[u8; DEK_RAW_BYTE
     Ok(dek)
 }
 
-/// Parses a full NullDrop share URL `http(s)://<host>/d/<drop_id>#<base64url(DEK)>`.
+/// Sanitizes an untrusted filename to a safe basename (<= 100 UTF-8 bytes),
+/// preserving the original extension. Returns `None` if invalid or empty.
+pub fn sanitize_filename(raw: &str) -> Option<String> {
+    // Basename only: strip everything up to the last '/' or '\'.
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("");
+
+    // Strip ASCII control characters (0x00..=0x1F, 0x7F).
+    let mut name: String = base
+        .chars()
+        .filter(|&c| {
+            let u = c as u32;
+            u >= 0x20 && u != 0x7F
+        })
+        .collect();
+
+    // Trim leading/trailing whitespace and dots until stable.
+    loop {
+        let trimmed = name.trim().trim_matches('.').to_string();
+        if trimmed == name {
+            break;
+        }
+        name = trimmed;
+    }
+
+    if name.is_empty()
+        || name.contains("..")
+        || name
+            .chars()
+            .any(|c| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+    {
+        return None;
+    }
+
+    // Reject Windows reserved device names (including with any extension, e.g. CON.txt).
+    let stem = name.split('.').next().unwrap_or(&name);
+    if is_windows_reserved_name(stem) {
+        return None;
+    }
+
+    if name.len() > MAX_FILENAME_BYTES {
+        return None;
+    }
+
+    Some(name)
+}
+
+fn is_windows_reserved_name(stem: &str) -> bool {
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+/// Encodes a filename basename for `&n=<base64url(filename)>`.
+/// Returns `None` if invalid or > 100 UTF-8 bytes (caller omits `&n=`).
+pub fn encode_filename_param(raw: &str) -> Option<String> {
+    let safe = sanitize_filename(raw)?;
+    if safe.is_empty() || safe.len() > MAX_FILENAME_BYTES {
+        return None;
+    }
+    Some(URL_SAFE_NO_PAD.encode(safe.as_bytes()))
+}
+
+/// Decodes and sanitizes the `n` fragment parameter. Returns `None` on any error.
+pub fn decode_filename_param(encoded: &str) -> Option<String> {
+    if encoded.is_empty() || encoded.contains('=') || encoded.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let bytes = URL_SAFE_NO_PAD.decode(encoded).ok()?;
+    if bytes.is_empty() || bytes.len() > MAX_FILENAME_BYTES {
+        return None;
+    }
+    if URL_SAFE_NO_PAD.encode(&bytes) != encoded {
+        return None;
+    }
+    let decoded = String::from_utf8(bytes).ok()?;
+    sanitize_filename(&decoded)
+}
+
+/// Parses a full NullDrop share URL `http(s)://<host>/d/<drop_id>#<base64url(DEK)>[&n=<base64url(filename)>]`.
 /// Never echoes the fragment or full URL in errors.
 pub fn parse_share_url(
     raw_url: &str,
@@ -309,14 +411,30 @@ pub fn parse_share_url(
         .split_once('#')
         .ok_or_else(|| CliError::Usage("missing decryption key in URL fragment".to_string()))?;
 
-    let dek = decode_dek_fragment(frag)?;
+    let mut frag_parts = frag.split('&');
+    let key_part = frag_parts.next().unwrap_or("");
+    let dek = decode_dek_fragment(key_part)?;
+
+    let mut filename: Option<String> = None;
+    for part in frag_parts {
+        if let Some(val) = part.strip_prefix("n=") {
+            filename = decode_filename_param(val);
+            break;
+        }
+    }
+
     let (url_host, drop_id) = split_host_and_drop_id(before_frag)?;
     let host = match host_override {
         Some(h) => normalize_base_host(h)?,
         None => url_host,
     };
 
-    Ok(ParsedShareUrl { host, drop_id, dek })
+    Ok(ParsedShareUrl {
+        host,
+        drop_id,
+        dek,
+        filename,
+    })
 }
 
 /// Parses `nulldrop cancel <DROP_ID_OR_URL>`. Strips `#fragment` immediately.
@@ -377,11 +495,21 @@ pub fn build_api_url(base_host: &str, path: &str) -> Result<String, CliError> {
     Ok(out)
 }
 
-/// Builds the sender share URL `https://<host>/d/<drop_id>#<base64url(DEK)>`.
-pub fn build_share_url(base_host: &str, drop_id: &str, dek: &[u8; DEK_RAW_BYTES]) -> String {
+/// Builds the sender share URL
+/// `https://<host>/d/<drop_id>#<base64url(DEK)>[&n=<base64url(filename)>]`.
+pub fn build_share_url(
+    base_host: &str,
+    drop_id: &str,
+    dek: &[u8; DEK_RAW_BYTES],
+    filename: Option<&str>,
+) -> String {
     let host = base_host.trim_end_matches('/');
     let frag = Zeroizing::new(URL_SAFE_NO_PAD.encode(dek));
-    format!("{host}/d/{drop_id}#{}", frag.as_str())
+    if let Some(encoded_name) = filename.and_then(encode_filename_param) {
+        format!("{host}/d/{drop_id}#{}&n={encoded_name}", frag.as_str())
+    } else {
+        format!("{host}/d/{drop_id}#{}", frag.as_str())
+    }
 }
 
 pub fn default_output_filename(drop_id: &str) -> String {

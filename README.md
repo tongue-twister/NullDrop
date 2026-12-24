@@ -34,11 +34,11 @@ docker compose up -d relay
 ```sh
 cargo build -p nulldrop-cli --release
 
-# Send a file (prints the one-time share URL with #DEK fragment on stdout)
+# Send a file (prints the one-time share URL with #DEK[&n=<filename>] fragment on stdout)
 ./target/release/nulldrop send <file> --host http://127.0.0.1:8080
 
-# Receive and decrypt (omit <share-url> or pass '-' to read from stdin/prompt)
-./target/release/nulldrop receive <share-url> -o out.bin
+# Receive and decrypt (saves under original filename by default; -o overrides; omit <share-url> or pass '-' for stdin/prompt)
+./target/release/nulldrop receive <share-url>
 ```
 
 ### 3. Tor mode (CLI SOCKS5h + `.onion` relay)

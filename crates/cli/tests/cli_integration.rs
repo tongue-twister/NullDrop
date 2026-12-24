@@ -1414,3 +1414,141 @@ async fn corrupted_download_state_preamble_cleans_up_part_and_state() {
         "corrupted download state must be removed"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn filename_preserved_sanitized_legacy_fallback_and_no_name_flag() {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
+
+    let relay = TestRelay::start(fast_relay_config()).await;
+    let work = TempDir::new().expect("work dir");
+    let recv_dir = TempDir::new().expect("recv dir");
+    let state_dir = TempDir::new().expect("state dir");
+
+    let photo = work.path().join("photo.png");
+    let expected_sha = write_deterministic_file(&photo, 4096);
+
+    // 1. Default send includes &n=<base64url(photo.png)>; receive without -o saves as photo.png
+    let send_out = run_cli(
+        &[
+            "send",
+            photo.to_str().expect("utf8"),
+            "--host",
+            &relay.base_url(),
+            "--no-qr",
+        ],
+        state_dir.path(),
+    );
+    assert!(
+        send_out.status.success(),
+        "send failed: {:?}",
+        String::from_utf8_lossy(&send_out.stderr)
+    );
+    let share_url = String::from_utf8(send_out.stdout)
+        .expect("utf8")
+        .trim()
+        .to_string();
+    assert!(
+        share_url.contains("&n="),
+        "default send URL should include &n=: {share_url}"
+    );
+
+    let recv_out = Command::new(CLI_BIN)
+        .args(["receive", &share_url])
+        .current_dir(recv_dir.path())
+        .env("NULLDROP_STATE_DIR", state_dir.path())
+        .env_remove("NULLDROP_HOST")
+        .output()
+        .expect("spawn nulldrop receive");
+    assert!(
+        recv_out.status.success(),
+        "receive failed: {:?}",
+        String::from_utf8_lossy(&recv_out.stderr)
+    );
+    let saved_photo = recv_dir.path().join("photo.png");
+    assert!(saved_photo.exists(), "expected photo.png in cwd");
+    assert_eq!(sha256_file(&saved_photo), expected_sha);
+
+    // 2. Malicious filename in &n= (../../evil.png) is sanitized to evil.png in cwd (never escapes)
+    let send2 = run_cli(
+        &[
+            "send",
+            photo.to_str().expect("utf8"),
+            "--host",
+            &relay.base_url(),
+            "--no-qr",
+            "--no-name-in-url",
+        ],
+        state_dir.path(),
+    );
+    assert!(send2.status.success());
+    let legacy_url = String::from_utf8(send2.stdout)
+        .expect("utf8")
+        .trim()
+        .to_string();
+    assert!(
+        !legacy_url.contains("&n="),
+        "--no-name-in-url must omit &n=: {legacy_url}"
+    );
+    let evil_url = format!(
+        "{legacy_url}&n={}",
+        URL_SAFE_NO_PAD.encode(b"../../evil.png")
+    );
+    let recv_evil = Command::new(CLI_BIN)
+        .args(["receive", &evil_url])
+        .current_dir(recv_dir.path())
+        .env("NULLDROP_STATE_DIR", state_dir.path())
+        .env_remove("NULLDROP_HOST")
+        .output()
+        .expect("spawn nulldrop receive evil");
+    assert!(recv_evil.status.success());
+    let sanitized_path = recv_dir.path().join("evil.png");
+    assert!(
+        sanitized_path.exists(),
+        "expected sanitized evil.png in cwd"
+    );
+    assert_eq!(sha256_file(&sanitized_path), expected_sha);
+
+    // 3. Legacy URL without &n= falls back to nulldrop-<id8>.bin
+    let send3 = run_cli(
+        &[
+            "send",
+            photo.to_str().expect("utf8"),
+            "--host",
+            &relay.base_url(),
+            "--no-qr",
+            "--no-name-in-url",
+        ],
+        state_dir.path(),
+    );
+    assert!(send3.status.success());
+    let legacy_url2 = String::from_utf8(send3.stdout)
+        .expect("utf8")
+        .trim()
+        .to_string();
+    let drop_id = legacy_url2
+        .split("/d/")
+        .nth(1)
+        .expect("drop_id")
+        .split('#')
+        .next()
+        .expect("id");
+    let expected_fallback = recv_dir
+        .path()
+        .join(format!("nulldrop-{}.bin", &drop_id[..8]));
+
+    let recv_legacy = Command::new(CLI_BIN)
+        .args(["receive", &legacy_url2])
+        .current_dir(recv_dir.path())
+        .env("NULLDROP_STATE_DIR", state_dir.path())
+        .env_remove("NULLDROP_HOST")
+        .output()
+        .expect("spawn nulldrop receive legacy");
+    assert!(recv_legacy.status.success());
+    assert!(
+        expected_fallback.exists(),
+        "expected legacy fallback {}",
+        expected_fallback.display()
+    );
+    assert_eq!(sha256_file(&expected_fallback), expected_sha);
+}
