@@ -6,21 +6,50 @@
     <meta name="referrer" content="no-referrer" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'"
+      content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'"
     />
-    <title>NullDrop — One-time encrypted file drop</title>
+    <title>NullDrop — One-time encrypted drop</title>
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/assets/styles.css" />
   </head>
   <body>
-    <main class="container">
-      <header class="header">
-        <h1>NullDrop</h1>
-        <p class="subtitle">One-time, end-to-end encrypted file drop. Blind relay.</p>
-      </header>
+    <header class="app-header">
+      <div class="app-header__inner">
+        <a class="app-header__brand" href="/" aria-label="NullDrop home">
+          <img
+            class="app-header__logo"
+            src="/assets/logo.svg"
+            alt=""
+            width="28"
+            height="28"
+          />
+          <span class="app-header__name">NullDrop</span>
+        </a>
+        <nav class="app-header__tabs" aria-label="Primary navigation">
+          <button
+            id="tab-send"
+            type="button"
+            class="tab tab--active"
+            aria-pressed="true"
+          >
+            Send
+          </button>
+          <button
+            id="tab-receive"
+            type="button"
+            class="tab"
+            aria-pressed="false"
+          >
+            Receive
+          </button>
+        </nav>
+      </div>
+    </header>
 
-      <section id="unsupported-view" class="card hidden" role="alert">
-        <h2>Browser not supported</h2>
-        <p>
+    <main class="app-main">
+      <section id="unsupported-view" class="receive-card hidden" role="alert">
+        <h2 class="receive-card__title">Browser not supported</h2>
+        <p class="receive-card__subtitle">
           NullDrop requires JavaScript, WebAssembly, and WebCrypto
           (<code>crypto.subtle</code>). In Tor Browser, please use
           <strong>Standard</strong> security level. Safer and Safest levels are
@@ -28,87 +57,331 @@
         </p>
       </section>
 
-      <section id="send-view" class="card hidden">
-        <h2>Send a file</h2>
-        <p class="hint">
-          Your file is encrypted in your browser before upload. The decryption
-          key lives only in the share link fragment and is never sent to the
-          relay.
-        </p>
-
-        <div id="send-form">
-          <label class="file-label" for="file-input">Choose a file</label>
-          <input id="file-input" type="file" />
-          <div class="actions">
-            <button id="send-btn" type="button" disabled>Encrypt &amp; upload</button>
-            <button id="cancel-btn" type="button" class="secondary hidden">Cancel</button>
-          </div>
-          <p id="send-warning" class="warn hidden">
-            Keep this tab open until the upload finishes.
+      <section id="send-view" class="hidden" aria-label="Send a file">
+        <div class="hero">
+          <h1 class="hero__title">One-time encrypted drop</h1>
+          <p class="hero__subtitle">
+            Encrypted in your browser before upload. The decryption key lives
+            only in the share link fragment and never reaches the relay.
           </p>
         </div>
 
-        <div id="send-progress-wrap" class="progress-wrap hidden">
-          <progress id="send-progress" max="100" value="0"></progress>
-          <p id="send-status" class="status" role="status"></p>
+        <div class="send-panel">
+          <div id="send-form">
+            <div
+              id="drop-zone"
+              class="drop-zone"
+              tabindex="0"
+              role="button"
+              aria-label="Choose or drop a file to encrypt and upload"
+            >
+              <input
+                id="file-input"
+                class="sr-only"
+                type="file"
+                aria-label="Choose a file"
+              />
+              <div class="drop-zone__inner">
+                <svg
+                  class="drop-zone__icon"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.75"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="17 8 12 3 7 8" />
+                  <line x1="12" y1="3" x2="12" y2="15" />
+                </svg>
+                <p class="drop-zone__title">
+                  Drop a file here or click to browse
+                </p>
+                <p class="drop-zone__hint">
+                  Client-side AEAD encryption &middot; Blind relay
+                </p>
+              </div>
+            </div>
+
+            <div id="file-chip" class="file-chip hidden">
+              <div class="file-chip__info">
+                <span id="file-chip-name" class="file-chip__name"></span>
+                <span id="file-chip-size" class="file-chip__size"></span>
+              </div>
+              <button
+                id="file-remove-btn"
+                type="button"
+                class="file-chip__remove"
+                aria-label="Remove selected file"
+              >
+                &times;
+              </button>
+            </div>
+
+            <div class="actions">
+              <button
+                id="send-btn"
+                type="button"
+                class="btn btn--primary btn--full"
+                disabled
+              >
+                Encrypt &amp; upload
+              </button>
+              <button
+                id="cancel-btn"
+                type="button"
+                class="btn btn--ghost btn--full hidden"
+              >
+                Cancel upload
+              </button>
+            </div>
+
+            <p id="send-warning" class="notice-warn hidden">
+              Keep this tab open until the upload finishes.
+            </p>
+          </div>
+
+          <div id="upload-progress" class="progress hidden">
+            <div class="progress__track" aria-hidden="true">
+              <div id="upload-progress-fill" class="progress__fill"></div>
+            </div>
+            <p
+              id="upload-progress-label"
+              class="progress__label"
+              role="status"
+            ></p>
+          </div>
+
+          <div id="send-error" class="result-error hidden" role="alert">
+            <p id="send-error-title" class="result-error__title"></p>
+            <p id="send-error-detail" class="result-error__detail"></p>
+          </div>
+
+          <div id="upload-result" class="upload-result hidden">
+            <h2 class="upload-result__title">One-time share link</h2>
+            <p class="notice-warn">
+              Anyone with this link can download the file once. The decryption
+              key is in the <code>#</code> fragment and never leaves your
+              device.
+            </p>
+            <div class="share-url-row">
+              <input
+                id="share-url"
+                class="input input--mono"
+                type="text"
+                readonly
+                aria-label="Share URL"
+              />
+              <button
+                id="copy-url-btn"
+                type="button"
+                class="btn btn--primary btn--tiny"
+                aria-label="Copy share URL"
+              >
+                Copy
+              </button>
+            </div>
+            <div id="qr-container" class="qr-container"></div>
+            <div class="upload-result__actions">
+              <button
+                id="download-qr-btn"
+                type="button"
+                class="btn btn--ghost"
+                aria-label="Download QR code as SVG"
+              >
+                Download QR (SVG)
+              </button>
+              <button
+                id="send-another-btn"
+                type="button"
+                class="btn btn--ghost"
+              >
+                Send another file
+              </button>
+            </div>
+          </div>
         </div>
 
-        <div id="send-result" class="result hidden">
-          <h3>Share link (one-time)</h3>
-          <p class="warn">
-            Anyone with this link can download the file once. The key is in the
-            <code>#</code> fragment and never leaves your device.
-          </p>
-          <div class="share-row">
-            <input id="share-url" type="text" readonly aria-label="Share URL" />
-            <button id="copy-btn" type="button">Copy</button>
-          </div>
-          <div id="qr-container" class="qr-box"></div>
-          <div class="actions">
-            <button id="send-another-btn" type="button" class="secondary">
-              Send another file
-            </button>
-          </div>
+        <div class="trust-bar" aria-label="Security guarantees">
+          <span class="badge badge--e2ee">
+            <svg
+              class="badge__icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              role="img"
+              aria-label="End-to-end encrypted"
+            >
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+              <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+            </svg>
+            <span>E2EE</span>
+          </span>
+          <span class="badge badge--relay">
+            <svg
+              class="badge__icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              role="img"
+              aria-label="Blind relay"
+            >
+              <path
+                d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"
+              />
+              <path
+                d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"
+              />
+              <line x1="1" y1="1" x2="23" y2="23" />
+            </svg>
+            <span>Blind relay</span>
+          </span>
+          <span class="badge badge--onetime">
+            <svg
+              class="badge__icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              role="img"
+              aria-label="One-time drop"
+            >
+              <circle cx="12" cy="12" r="10" />
+              <polyline points="12 6 12 12 16 14" />
+            </svg>
+            <span>One-time</span>
+          </span>
         </div>
-
-        <p id="send-error" class="error hidden" role="alert"></p>
       </section>
 
-      <section id="receive-view" class="card hidden">
-        <h2>Receive a file</h2>
-        <p id="receive-intro" class="hint">
-          This is a one-time encrypted drop. Clicking below claims the link and
-          starts decryption in your browser.
+      <section
+        id="receive-info-view"
+        class="receive-card hidden"
+        aria-label="Receive instructions"
+      >
+        <h2 class="receive-card__title">Receive a file</h2>
+        <p class="receive-card__subtitle">
+          Open a NullDrop link to receive a file. Share links carry the drop
+          path and the decryption key in the URL fragment
+          (<code>/d/&lt;id&gt;#&lt;key&gt;</code>) and are decrypted locally in
+          your browser.
+        </p>
+        <button
+          id="back-to-send-btn"
+          type="button"
+          class="btn btn--ghost"
+        >
+          Back to Send
+        </button>
+      </section>
+
+      <section
+        id="receive-view"
+        class="receive-card hidden"
+        aria-label="Receive a file"
+      >
+        <h1 id="receive-title" class="receive-card__title">
+          Encrypted file drop
+        </h1>
+        <p id="receive-subtitle" class="receive-card__subtitle">
+          This is a one-time encrypted drop. Clicking below claims the link,
+          decrypts in your browser, and burns the drop on the relay.
         </p>
 
         <div id="receive-controls">
-          <label for="filename-input">Save as (local only, never sent to relay)</label>
-          <input id="filename-input" type="text" />
-          <div class="actions">
-            <button id="claim-btn" type="button">Download &amp; decrypt</button>
+          <div class="form-row">
+            <label class="form-row__label" for="save-as">Save as</label>
+            <input
+              id="save-as"
+              class="input input--mono"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <p class="form-row__hint">
+              Local filename only — never sent to the relay.
+            </p>
           </div>
-          <p id="receive-warning" class="warn hidden">
+          <button
+            id="claim-btn"
+            type="button"
+            class="btn btn--primary btn--full"
+          >
+            Download &amp; decrypt
+          </button>
+          <p id="receive-warning" class="notice-warn hidden">
             Drop claimed. Do not reload this tab until the download finishes.
           </p>
         </div>
 
-        <div id="receive-progress-wrap" class="progress-wrap hidden">
-          <progress id="receive-progress" max="100" value="0"></progress>
-          <p id="receive-status" class="status" role="status"></p>
+        <div id="download-progress" class="progress hidden">
+          <div class="progress__track" aria-hidden="true">
+            <div id="download-progress-fill" class="progress__fill"></div>
+          </div>
+          <p
+            id="download-progress-label"
+            class="progress__label"
+            role="status"
+          ></p>
         </div>
 
-        <p id="receive-done" class="success hidden" role="status"></p>
-        <p id="receive-error" class="error hidden" role="alert"></p>
-      </section>
+        <div id="result-success" class="result-success hidden" role="status">
+          <p id="result-success-title" class="result-success__title"></p>
+          <div id="result-hash-row" class="hash-row">
+            <span class="hash-row__label">SHA-256</span>
+            <code id="result-hash" class="hash-row__value"></code>
+            <button
+              id="copy-hash-btn"
+              type="button"
+              class="btn btn--ghost btn--tiny"
+              aria-label="Copy SHA-256 hash"
+            >
+              Copy
+            </button>
+          </div>
+        </div>
 
-      <footer class="footer">
-        <p>
+        <div id="result-error" class="result-error hidden" role="alert">
+          <p id="result-error-title" class="result-error__title"></p>
+          <p id="result-error-detail" class="result-error__detail"></p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="app-footer">
+      <div class="app-footer__inner">
+        <p class="app-footer__a3">
           <strong>Threat model notice (A3):</strong> A global passive observer
           watching both sender and receiver can correlate traffic timing. Tor
           raises the cost of traffic correlation, but does not solve it.
         </p>
-      </footer>
-    </main>
+        <p class="app-footer__meta">
+          <span>NullDrop v1.3.0</span>
+          <span>&middot;</span>
+          <span>Apache-2.0</span>
+          <span>&middot;</span>
+          <a href="/assets/fonts/OFL-Inter.txt" rel="noopener"
+            >Font licenses (SIL OFL 1.1)</a
+          >
+          <span>&middot;</span>
+          <a
+            href="https://github.com/nulldrop/nulldrop"
+            rel="noopener noreferrer"
+            >Docs</a
+          >
+        </p>
+      </div>
+    </footer>
 
     <script type="module" src="/assets/app.js"></script>
   </body>

@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const distDir = resolve(__dirname, "dist");
 const assetsDir = resolve(distDir, "assets");
+const srcAssetsDir = resolve(__dirname, "src", "assets");
 const wasmPkgDir = resolve(__dirname, "..", "crates", "crypto", "pkg");
 
 if (!existsSync(resolve(wasmPkgDir, "nulldrop_crypto.js"))) {
@@ -36,6 +37,10 @@ await build({
   sourcemap: false,
   minify: true,
 });
+
+if (existsSync(srcAssetsDir)) {
+  cpSync(srcAssetsDir, assetsDir, { recursive: true });
+}
 
 cpSync(resolve(__dirname, "src", "index.html"), resolve(distDir, "index.html"));
 cpSync(

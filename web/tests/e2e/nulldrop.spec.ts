@@ -17,6 +17,9 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const webDir = resolve(__dirname, "..", "..");
 const distDir = resolve(webDir, "dist");
 
+const EXPECTED_CSP_META =
+  "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'";
+
 function findFreePort(): Promise<number> {
   return new Promise((resolvePort, reject) => {
     const srv = createServer();
@@ -109,7 +112,7 @@ test.afterAll(async () => {
   if (workDir) rmSync(workDir, { recursive: true, force: true });
 });
 
-test("10 MB round-trip SHA-256 match, zero key leakage, headers, storage, and expired states", async ({
+test("10 MB round-trip SHA-256 match, UI SHA-256 display, copy/QR feedback, zero key leakage, headers, storage, and expired states", async ({
   browser,
 }) => {
   const TEN_MB = 10 * 1024 * 1024;
@@ -143,7 +146,10 @@ test("10 MB round-trip SHA-256 match, zero key leakage, headers, storage, and ex
   };
 
   // --- 1. Sender flow: upload 10 MB ---
-  const senderCtx = await browser.newContext();
+  const senderCtx = await browser.newContext({
+    acceptDownloads: true,
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
   const senderPage = await senderCtx.newPage();
   attachSpy(senderPage);
 
@@ -154,9 +160,30 @@ test("10 MB round-trip SHA-256 match, zero key leakage, headers, storage, and ex
     "script-src 'self' 'wasm-unsafe-eval'"
   );
 
+  // Assert exact CSP meta tag (includes font-src 'self') and hero h1
+  const cspMeta = await senderPage
+    .locator('meta[http-equiv="Content-Security-Policy"]')
+    .getAttribute("content");
+  expect(cspMeta).toBe(EXPECTED_CSP_META);
+  await expect(senderPage.locator("h1").first()).toContainText(
+    "One-time encrypted drop"
+  );
+
+  // Verify Receive tab info card and return to Send tab
+  await senderPage.click("#tab-receive");
+  await expect(senderPage.locator("#receive-info-view")).toContainText(
+    "Open a NullDrop link to receive a file"
+  );
+  await senderPage.click("#tab-send");
+
   await senderPage.setInputFiles("#file-input", inputPath);
+  await expect(senderPage.locator("#file-chip")).toBeVisible();
+  await expect(senderPage.locator("#file-chip-name")).toHaveText(
+    "sample-10mb.bin"
+  );
+
   await senderPage.click("#send-btn");
-  await expect(senderPage.locator("#send-result")).toBeVisible({
+  await expect(senderPage.locator("#upload-result")).toBeVisible({
     timeout: 45_000,
   });
 
@@ -165,13 +192,27 @@ test("10 MB round-trip SHA-256 match, zero key leakage, headers, storage, and ex
     /^http:\/\/127\.0\.0\.1:\d+\/d\/[A-Za-z0-9_-]{22}#[A-Za-z0-9_-]{43}(&n=[A-Za-z0-9_-]+)?$/
   );
   await expect(senderPage.locator("#qr-container svg")).toBeVisible();
+  await expect(senderPage.locator("#download-qr-btn")).toBeVisible();
+
+  // Copy button feedback
+  await senderPage.click("#copy-url-btn");
+  await expect(senderPage.locator("#copy-url-btn")).toHaveText("Copied ✓");
+
+  // QR SVG download button triggers download
+  const qrDlPromise = senderPage.waitForEvent("download");
+  await senderPage.click("#download-qr-btn");
+  const qrDl = await qrDlPromise;
+  expect(qrDl.suggestedFilename()).toBe("nulldrop-qr.svg");
 
   const fragmentKey = shareUrl.split("#")[1].split("&")[0];
   const keyVariants = base64UrlToVariants(fragmentKey);
   await senderCtx.close();
 
   // --- 2. Receiver flow: load, verify fragment stripped & headers, claim, decrypt ---
-  const recvCtx = await browser.newContext({ acceptDownloads: true });
+  const recvCtx = await browser.newContext({
+    acceptDownloads: true,
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
   const recvPage = await recvCtx.newPage();
   attachSpy(recvPage);
 
@@ -206,10 +247,17 @@ test("10 MB round-trip SHA-256 match, zero key leakage, headers, storage, and ex
   const savedPath = join(workDir, "downloaded-10mb.bin");
   await download.saveAs(savedPath);
 
-  await expect(recvPage.locator("#receive-done")).toContainText(
+  await expect(recvPage.locator("#result-success")).toContainText(
     "This link is now dead",
     { timeout: 15_000 }
   );
+
+  // SHA-256 shown in UI matches expected plaintext hash
+  await expect(recvPage.locator("#result-hash")).toHaveText(expectedSha256);
+
+  // Copy hash button feedback
+  await recvPage.click("#copy-hash-btn");
+  await expect(recvPage.locator("#copy-hash-btn")).toHaveText("Copied ✓");
 
   const actualSha256 = createHash("sha256")
     .update(readFileSync(savedPath))
@@ -232,7 +280,7 @@ test("10 MB round-trip SHA-256 match, zero key leakage, headers, storage, and ex
   const revisitPage = await revisitCtx.newPage();
   await revisitPage.goto(shareUrl);
   await revisitPage.click("#claim-btn");
-  await expect(revisitPage.locator("#receive-error")).toContainText(
+  await expect(revisitPage.locator("#result-error")).toContainText(
     "Link expired"
   );
   await revisitCtx.close();
@@ -253,7 +301,7 @@ test("10 MB round-trip SHA-256 match, zero key leakage, headers, storage, and ex
   });
   await gonePage.goto(shareUrl);
   await gonePage.click("#claim-btn");
-  await expect(gonePage.locator("#receive-error")).toContainText("Link expired");
+  await expect(gonePage.locator("#result-error")).toContainText("Link expired");
   await goneCtx.close();
 });
 
@@ -270,7 +318,9 @@ test("preserves original filename (photo.png) and supports legacy URL .bin fallb
   await senderPage.goto(`${baseUrl}/`);
   await senderPage.setInputFiles("#file-input", photoPath);
   await senderPage.click("#send-btn");
-  await expect(senderPage.locator("#send-result")).toBeVisible({ timeout: 30_000 });
+  await expect(senderPage.locator("#upload-result")).toBeVisible({
+    timeout: 30_000,
+  });
   const shareUrl = await senderPage.locator("#share-url").inputValue();
   expect(shareUrl).toContain("&n=");
   await senderCtx.close();
@@ -279,7 +329,7 @@ test("preserves original filename (photo.png) and supports legacy URL .bin fallb
   const recvCtx = await browser.newContext({ acceptDownloads: true });
   const recvPage = await recvCtx.newPage();
   await recvPage.goto(shareUrl);
-  await expect(recvPage.locator("#filename-input")).toHaveValue("photo.png");
+  await expect(recvPage.locator("#save-as")).toHaveValue("photo.png");
 
   const dlPromise = recvPage.waitForEvent("download", { timeout: 30_000 });
   await recvPage.click("#claim-btn");
@@ -293,7 +343,9 @@ test("preserves original filename (photo.png) and supports legacy URL .bin fallb
   await sender2Page.goto(`${baseUrl}/`);
   await sender2Page.setInputFiles("#file-input", photoPath);
   await sender2Page.click("#send-btn");
-  await expect(sender2Page.locator("#send-result")).toBeVisible({ timeout: 30_000 });
+  await expect(sender2Page.locator("#upload-result")).toBeVisible({
+    timeout: 30_000,
+  });
   const fullUrl = await sender2Page.locator("#share-url").inputValue();
   const legacyUrl = fullUrl.split("&n=")[0];
   await sender2Ctx.close();
@@ -301,12 +353,36 @@ test("preserves original filename (photo.png) and supports legacy URL .bin fallb
   const legacyCtx = await browser.newContext({ acceptDownloads: true });
   const legacyPage = await legacyCtx.newPage();
   await legacyPage.goto(legacyUrl);
-  const prefilled = await legacyPage.locator("#filename-input").inputValue();
+  const prefilled = await legacyPage.locator("#save-as").inputValue();
   expect(prefilled).toMatch(/^nulldrop-[A-Za-z0-9_-]{8}\.bin$/);
 
-  const legacyDlPromise = legacyPage.waitForEvent("download", { timeout: 30_000 });
+  const legacyDlPromise = legacyPage.waitForEvent("download", {
+    timeout: 30_000,
+  });
   await legacyPage.click("#claim-btn");
   const legacyDl = await legacyDlPromise;
   expect(legacyDl.suggestedFilename()).toBe(prefilled);
   await legacyCtx.close();
+});
+
+test("mobile viewports (375x667 and 320x568) render cleanly with no horizontal overflow", async ({
+  browser,
+}) => {
+  for (const vp of [
+    { width: 375, height: 667 },
+    { width: 320, height: 568 },
+  ]) {
+    const ctx = await browser.newContext({ viewport: vp });
+    const page = await ctx.newPage();
+    await page.goto(`${baseUrl}/`);
+    await expect(page.locator(".hero__title")).toBeVisible();
+    await expect(page.locator("#drop-zone")).toBeVisible();
+    await expect(page.locator(".trust-bar")).toBeVisible();
+
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth
+    );
+    expect(overflow).toBe(false);
+    await ctx.close();
+  }
 });

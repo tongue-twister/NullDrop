@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -117,7 +117,9 @@ describe("URL fragment parsing and stripping", () => {
     // Malicious &n= in fragment falls back to null (caller uses .bin fallback)
     const key = new Uint8Array(32).fill(0x11);
     const keyFrag = urlMod.base64UrlEncode(key);
-    const evilEncoded = urlMod.base64UrlEncode(new TextEncoder().encode("CON.txt"));
+    const evilEncoded = urlMod.base64UrlEncode(
+      new TextEncoder().encode("CON.txt")
+    );
     const parsed = urlMod.parseReceiveLocation(
       "/d/AAAAAAAAAAAAAAAAAAAAAA",
       `#${keyFrag}&n=${evilEncoded}`
@@ -207,5 +209,85 @@ describe("Pure-TS SHA-256 and PoW difficulty-16 vector", () => {
 
     const solved = shaMod.solvePow(nonceHex, 16);
     assert.equal(solved, expectedCounter);
+  });
+});
+
+describe("Design Contract v1.3.0 static invariants", () => {
+  const html = readFileSync(resolve(webRoot, "src", "index.html"), "utf8");
+  const css = readFileSync(resolve(webRoot, "src", "styles.css"), "utf8");
+  const mainTs = readFileSync(resolve(webRoot, "src", "main.ts"), "utf8");
+
+  it("preserves exact CSP meta tag with font-src 'self', Referrer-Policy, and favicon", () => {
+    const expectedCsp =
+      "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'";
+    assert.ok(html.includes(`content="${expectedCsp}"`));
+    assert.ok(html.includes('name="referrer" content="no-referrer"'));
+    assert.ok(html.includes('href="/assets/favicon.svg"'));
+    assert.equal(html.includes("<style"), false);
+    assert.equal(html.includes("<canvas"), false);
+  });
+
+  it("includes all required DOM IDs, hero h1, and A3 disclosure", () => {
+    const requiredIds = [
+      "file-input",
+      "share-url",
+      "qr-container",
+      "save-as",
+      "claim-btn",
+      "upload-progress",
+      "upload-progress-fill",
+      "upload-progress-label",
+      "download-progress",
+      "download-progress-fill",
+      "download-progress-label",
+      "drop-zone",
+      "copy-url-btn",
+      "copy-hash-btn",
+      "upload-result",
+      "download-qr-btn",
+      "receive-title",
+      "receive-subtitle",
+      "result-success",
+      "result-error",
+      "result-error-title",
+      "result-error-detail",
+      "result-hash",
+      "result-hash-row",
+      "tab-send",
+      "tab-receive",
+    ];
+    for (const id of requiredIds) {
+      assert.ok(html.includes(`id="${id}"`), `Missing id="${id}" in index.html`);
+    }
+    assert.ok(html.includes("One-time encrypted drop"));
+    assert.ok(html.includes("global passive observer"));
+    assert.ok(html.includes('<label class="form-row__label" for="save-as">Save as</label>'));
+  });
+
+  it("includes self-hosted @font-face rules and design tokens in styles.css", () => {
+    assert.ok(css.includes("/assets/fonts/Inter.woff2"));
+    assert.ok(css.includes("/assets/fonts/JetBrainsMono.woff2"));
+    assert.ok(css.includes("--bg-base: #0d0e12"));
+    assert.ok(css.includes("--accent: #a855f7"));
+    assert.ok(css.includes("--border-focus: #a855f7"));
+  });
+
+  it("preserves required function contracts in main.ts", () => {
+    const requiredFns = [
+      "bootstrap",
+      "parseFragment",
+      "sendFile",
+      "receiveFile",
+      "sanitizeFilename",
+      "buildApiUrl",
+      "showError",
+      "showSuccess",
+    ];
+    for (const fn of requiredFns) {
+      assert.ok(
+        new RegExp(`\\b${fn}\\b`).test(mainTs),
+        `Missing function contract ${fn} in main.ts`
+      );
+    }
   });
 });
