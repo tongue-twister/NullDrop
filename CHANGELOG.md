@@ -5,6 +5,41 @@ All notable changes to NullDrop are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-24
+
+### Added
+- Single-executable packaging: one `nulldrop` binary combines the CLI, local
+  launcher, in-process relay, and embedded web UI (via `include_dir` 0.7 per
+  `docs/FORMAT.md` §9.5).
+- Zero-arg launch: running `nulldrop` with no arguments (or double-clicking the
+  binary) starts a local relay on `127.0.0.1:8080` and opens the web UI in the
+  default browser.
+- New subcommands: `nulldrop start [--port N] [--no-browser] [--portable]` and
+  `nulldrop relay serve [--port N]` / `nulldrop relay admin stats|gc`.
+- Web client redesign: dark theme, self-hosted Inter and JetBrains Mono fonts
+  (SIL OFL 1.1), trust badges, SHA-256 digest display after download, inline QR
+  SVG download, copy feedback, and mobile-responsive layout.
+- CSP updated to include `font-src 'self'` for the self-hosted web fonts.
+
+### Changed
+- GitHub Releases now ship a single executable per platform
+  (`nulldrop-1.3.0-windows-x64.exe`, `nulldrop-1.3.0-linux-x64`, plus
+  `SHA256SUMS.txt` and `LICENSE`) instead of multi-file `.zip` / `.tar.gz`
+  archives.
+- Docker image now ships only `/usr/local/bin/nulldrop` (`ENTRYPOINT
+  ["nulldrop"]`, `CMD ["relay", "serve"]`) with the web UI embedded.
+
+### Removed
+- Separate `relay` binary from GitHub Release artifacts.
+- `start-relay.ps1` / `start-relay.sh` helper scripts from GitHub Release
+  artifacts (replaced by `nulldrop` / `nulldrop start`).
+
+### Security
+- No changes to the cryptographic core, v1 wire format, relay HTTP API
+  endpoints, or threat model.
+- Web client continues to never send the URL fragment, uses zero browser
+  storage, and logs no secrets to the console.
+
 ## [1.0.2] - 2026-12-24
 
 ### Added

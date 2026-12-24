@@ -4,24 +4,75 @@
 
 > **Wormhole-level ease + OnionShare-level anonymity + blind relay.**
 
+Since **v1.3.0**, NullDrop ships as a **single executable** per platform: one
+`nulldrop` binary is the CLI, the launcher, the relay, and the embedded web UI.
+There is nothing to install and nothing to unpack — download it and run it.
+
 NullDrop is free to use, self-hosted, and Apache-2.0 licensed. There is no account, no Pro tier, no license code, and no paywalled feature.
 
 ---
 
 ## Download
 
-Pre-built binaries for Windows, Linux, and macOS are attached to each
-[GitHub Release](../../releases). Each archive contains the CLI (`nulldrop`),
-relay server (`relay`), web client (`web/`), and `start-relay` helpers. See
-[`docs/INSTALL.md`](docs/INSTALL.md) for per-platform steps (including
-SmartScreen / Gatekeeper notes for unsigned binaries). Docker users: see Quick
-start below.
+Grab the binary for your platform from the
+[GitHub Releases](../../releases) page:
+
+| Platform | Asset | How to run |
+|---|---|---|
+| Windows x64 | `nulldrop-1.3.0-windows-x64.exe` | Double-click it |
+| Linux x64 | `nulldrop-1.3.0-linux-x64` | `chmod +x nulldrop-1.3.0-linux-x64 && ./nulldrop-1.3.0-linux-x64` |
+| macOS | `nulldrop-1.3.0-macos-*` | When available (see [`docs/INSTALL.md`](docs/INSTALL.md)) |
+
+The binaries are **unsigned** (no paid code-signing certificate). On Windows,
+SmartScreen warns on first run: click **More info → Run anyway**. On macOS,
+Gatekeeper blocks the first run: remove the quarantine attribute with
+`xattr -d com.apple.quarantine nulldrop-1.3.0-macos-*`.
+
+Always verify your download against `SHA256SUMS.txt` from the same release
+(see [`docs/INSTALL.md`](docs/INSTALL.md#verify-download)).
 
 ---
 
-## Quick start
+## Quick start (double-click)
 
-### 1. Docker (easiest — relay + web UI)
+1. Download the binary for your platform (above).
+2. Double-click it (or run it with no arguments). NullDrop starts a local relay
+   on `127.0.0.1:8080` and opens the web UI in your browser.
+3. Drop a file, share the one-time link. The recipient opens the link and
+   clicks **Download & decrypt**; the file is then gone from the relay.
+
+Prefer a different port, no browser, or a portable data folder next to the
+executable?
+
+```sh
+nulldrop start --port 9000 --no-browser --portable
+```
+
+---
+
+## Quick start (CLI)
+
+With a local relay running (`nulldrop` or `nulldrop start` in another terminal):
+
+```sh
+# Send a file (prints the one-time share URL with #DEK[&n=<filename>] fragment on stdout)
+nulldrop send file.txt --host http://127.0.0.1:8080
+
+# Receive and decrypt (saves under the original filename by default; -o overrides;
+# omit <share-url> or pass '-' for stdin/prompt)
+nulldrop receive <share-url>
+```
+
+Run `nulldrop --help` for all subcommands (`start`, `send`, `receive`,
+`cancel`, `relay serve`, `relay admin stats|gc`). The full CLI reference is in
+[`docs/INSTALL.md`](docs/INSTALL.md#cli-reference).
+
+---
+
+## Quick start (Docker)
+
+The Docker image ships only `/usr/local/bin/nulldrop` (web UI embedded);
+it runs `nulldrop relay serve` by default.
 
 ```sh
 docker build -t nulldrop-relay:dev .
@@ -29,27 +80,17 @@ docker compose up -d relay
 # Open http://localhost:8080 in a browser
 ```
 
-### 2. CLI (single static binary)
+---
 
-```sh
-cargo build -p nulldrop-cli --release
-
-# Send a file (prints the one-time share URL with #DEK[&n=<filename>] fragment on stdout)
-./target/release/nulldrop send <file> --host http://127.0.0.1:8080
-
-# Receive and decrypt (saves under original filename by default; -o overrides; omit <share-url> or pass '-' for stdin/prompt)
-./target/release/nulldrop receive <share-url>
-```
-
-### 3. Tor mode (CLI SOCKS5h + `.onion` relay)
+## Tor mode (CLI SOCKS5h + `.onion` relay)
 
 ```sh
 # Route CLI traffic through local Tor daemon (default socks5h://127.0.0.1:9050)
-./target/release/nulldrop send <file> --tor --host http://<your-relay>.onion
+nulldrop send <file> --tor --host http://<your-relay>.onion
 
 # Or point at Tor Browser's SOCKS5h port via env var or --tor-proxy
 NULLDROP_TOR_PROXY=socks5h://127.0.0.1:9150 \
-  ./target/release/nulldrop receive <share-url> -o out.bin
+  nulldrop receive <share-url> -o out.bin
 
 # Publish your self-hosted relay as a Tor v3 .onion hidden service
 docker compose --profile tor up -d
@@ -77,6 +118,8 @@ Tor mode is **fail-closed**: only `socks5h://` (remote DNS) is accepted, unreach
 
 ## Documentation
 
+- [`docs/INSTALL.md`](docs/INSTALL.md) — per-platform install, verification, CLI reference, and environment variables
+
 Normative specifications live in `docs/`:
 
 - [`docs/FORMAT.md`](docs/FORMAT.md) — v1 wire format, AEAD framing, PURB padding, URL fragment rules, and dependency allowlists
@@ -90,7 +133,7 @@ Phase specifications and security review checklists live in [`harness/`](harness
 
 ## Development
 
-See [`AGENTS.md`](AGENTS.md) for build/test commands, non-negotiable security rules, and testing standards, and [`BOOTSTRAP.md`](BOOTSTRAP.md) for the architecture and phase plan.
+See [`AGENTS.md`](AGENTS.md) for build/test commands, non-negotiable security rules, and testing standards, and [`BOOTSTRAP.md`](BOOTSTRAP.md) for the architecture and phase plan. Building the single binary from source is described in [`docs/INSTALL.md`](docs/INSTALL.md#from-source).
 
 ```sh
 cargo test --workspace
@@ -105,4 +148,4 @@ cargo audit --deny warnings
 
 Apache License, Version 2.0 — see [`LICENSE`](LICENSE).
 
-The vendored browser QR encoder under `web/vendor/qrcodegen/` is licensed under the MIT License (see `web/vendor/qrcodegen/LICENSE`).
+The vendored browser QR encoder under `web/vendor/qrcodegen/` is licensed under the MIT License (see `web/vendor/qrcodegen/LICENSE`). The self-hosted Inter and JetBrains Mono fonts bundled with the web UI are licensed under the SIL Open Font License 1.1.

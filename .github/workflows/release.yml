@@ -1,5 +1,8 @@
 name: Release
 
+# Builds the v1.3.0+ single `nulldrop` executable (CLI + launcher + relay +
+# embedded web UI) per platform and attaches it to the GitHub Release.
+
 on:
   push:
     tags:
@@ -11,7 +14,7 @@ permissions:
 
 jobs:
   build:
-    name: Build (${{ matrix.artifact_suffix }})
+    name: Build (${{ matrix.suffix }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -19,12 +22,27 @@ jobs:
         include:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            artifact_suffix: windows-x64
-            archive_ext: zip
+            suffix: windows-x64
+            ext: '.exe'
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            artifact_suffix: linux-x64
-            archive_ext: tar.gz
+            suffix: linux-x64
+            ext: ''
+          # macOS runners are unavailable on the private repository.
+          # Uncomment these entries once the repository is public.
+          # - os: macos-13
+          #   target: x86_64-apple-darwin
+          #   suffix: macos-x64
+          #   ext: ''
+          # - os: macos-14
+          #   target: aarch64-apple-darwin
+          #   suffix: macos-arm64
+          #   ext: ''
+
+    env:
+      TARGET: ${{ matrix.target }}
+      SUFFIX: ${{ matrix.suffix }}
+      EXT: ${{ matrix.ext }}
 
     steps:
       - uses: actions/checkout@v4
@@ -32,7 +50,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.target }},wasm32-unknown-unknown
 
       - name: Cache cargo
         uses: actions/cache@v4
@@ -55,97 +73,67 @@ jobs:
         with:
           tool: wasm-pack@0.13.1
 
-      - name: Build WASM
+      - name: Build WASM crypto package
+        shell: bash
         run: wasm-pack build crates/crypto --target web --features wasm
 
       - name: Build web client
         shell: bash
         run: |
+          set -euo pipefail
           cd web
           npm ci
           npm run build
 
-      - name: Build CLI
-        run: cargo build --release --locked --target ${{ matrix.target }} -p nulldrop-cli --bin nulldrop
-
-      - name: Build relay
-        run: cargo build --release --locked --target ${{ matrix.target }} -p nulldrop-relay --bin relay
-
-      - name: Set version
-        shell: bash
-        run: |
-          if [[ "$GITHUB_REF_NAME" == v* ]]; then
-            VERSION="${GITHUB_REF_NAME#v}"
-          else
-            VERSION="dev-${GITHUB_SHA::7}"
-          fi
-          echo "VERSION=$VERSION" >> $GITHUB_ENV
-
-      - name: Stage and archive (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ver = $env:VERSION
-          $suffix = "${{ matrix.artifact_suffix }}"
-          $stage = "nulldrop-$ver-$suffix"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/nulldrop.exe" "$stage/"
-          Copy-Item "target/${{ matrix.target }}/release/relay.exe" "$stage/"
-          Copy-Item -Recurse "web/dist" "$stage/web"
-          Copy-Item "scripts/start-relay.ps1" "$stage/"
-          Copy-Item "scripts/start-relay.sh" "$stage/"
-          Copy-Item "LICENSE" "$stage/"
-          if (Test-Path "docs/INSTALL.md") { Copy-Item "docs/INSTALL.md" "$stage/" }
-          @"
-          NullDrop v$ver - one-time end-to-end encrypted file drop.
-
-          Quick start:
-            start-relay.ps1  (Windows)
-            Web client: http://localhost:8080
-            CLI: .\nulldrop.exe send <file> --host http://127.0.0.1:8080
-
-          Verify SHA256 against SHA256SUMS.txt in the release assets.
-          Unsigned binaries: see INSTALL.md.
-          Full docs: https://github.com/tongue-twister/NullDrop
-          "@ | Out-File -Encoding utf8 "$stage/README.txt"
-          Compress-Archive -Path "$stage/*" -DestinationPath "nulldrop-$ver-$suffix.zip"
-
-      - name: Stage and archive (Unix)
-        if: runner.os != 'Windows'
+      - name: Check web/dist exists (embedded into the binary)
         shell: bash
         run: |
           set -euo pipefail
-          VER="$VERSION"
-          SUFFIX="${{ matrix.artifact_suffix }}"
-          STAGE="nulldrop-${VER}-${SUFFIX}"
-          mkdir -p "$STAGE"
-          cp "target/${{ matrix.target }}/release/nulldrop" "$STAGE/"
-          cp "target/${{ matrix.target }}/release/relay" "$STAGE/"
-          cp -r "web/dist" "$STAGE/web"
-          cp "scripts/start-relay.ps1" "$STAGE/"
-          cp "scripts/start-relay.sh" "$STAGE/"
-          chmod +x "$STAGE/start-relay.sh"
-          cp "LICENSE" "$STAGE/"
-          [ -f "docs/INSTALL.md" ] && cp "docs/INSTALL.md" "$STAGE/"
-          cat > "$STAGE/README.txt" <<EOF
-          NullDrop v${VER} - one-time end-to-end encrypted file drop.
+          if [ ! -f web/dist/index.html ]; then
+            echo "::error::web/dist/index.html is missing; refusing to embed a placeholder web UI"
+            exit 1
+          fi
 
-          Quick start:
-            ./start-relay.sh
-            Web client: http://localhost:8080
-            CLI: ./nulldrop send <file> --host http://127.0.0.1:8080
+      - name: Build nulldrop
+        shell: bash
+        run: cargo build --release --locked --target "$TARGET" -p nulldrop-cli --bin nulldrop
 
-          Verify SHA256 against SHA256SUMS.txt in the release assets.
-          Unsigned binaries: see INSTALL.md.
-          Full docs: https://github.com/tongue-twister/NullDrop
-          EOF
-          tar czf "nulldrop-${VER}-${SUFFIX}.tar.gz" "$STAGE"
+      - name: Determine version
+        shell: bash
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$REF_TYPE" = "tag" ] && [[ "$REF_NAME" == v* ]]; then
+            VERSION="${REF_NAME#v}"
+          else
+            VERSION="$(sed -n '/^\[workspace\.package\]/,/^\[/{s/^version *= *"\([^"]*\)".*/\1/p}' Cargo.toml | head -n1)"
+          fi
+          if [ -z "$VERSION" ]; then
+            echo "::error::could not determine version"
+            exit 1
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
-      - name: Upload archive
+      - name: Rename binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          OUT="out/nulldrop-${VERSION}-${SUFFIX}${EXT}"
+          cp "target/${TARGET}/release/nulldrop${EXT}" "$OUT"
+          if [ "$RUNNER_OS" != "Windows" ]; then
+            chmod +x "$OUT"
+          fi
+          ls -la out
+
+      - name: Upload binary
         uses: actions/upload-artifact@v4
         with:
-          name: archive-${{ matrix.artifact_suffix }}
-          path: nulldrop-*.${{ matrix.archive_ext }}
+          name: nulldrop-${{ matrix.suffix }}
+          path: out/nulldrop-*
+          if-no-files-found: error
           retention-days: 7
 
   release:
@@ -153,28 +141,32 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - name: Download all archives
+      - uses: actions/checkout@v4
+
+      - name: Download all binaries
         uses: actions/download-artifact@v4
         with:
-          pattern: archive-*
+          pattern: nulldrop-*
           path: dist
           merge-multiple: true
 
       - name: Generate SHA256SUMS.txt
         shell: bash
         run: |
-          set -e
+          set -euo pipefail
+          cp LICENSE dist/LICENSE
           cd dist
           ls -la
-          sha256sum nulldrop-*.zip nulldrop-*.tar.gz > SHA256SUMS.txt
+          sha256sum nulldrop-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/nulldrop-*.zip
-            dist/nulldrop-*.tar.gz
+            dist/nulldrop-*
+            dist/LICENSE
             dist/SHA256SUMS.txt
           generate_release_notes: true
           fail_on_unmatched_files: true

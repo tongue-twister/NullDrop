@@ -1,111 +1,123 @@
 # Installing NullDrop
 
-Pre-built archives for Windows, Linux, and macOS are attached to each
-[GitHub Release](../../releases). Each archive contains:
+Since **v1.3.0**, NullDrop is a **single executable** per platform. The one
+`nulldrop` binary contains the CLI, the launcher, the relay server, and the
+built web UI (embedded). There is no archive to extract and no installer.
 
-- `nulldrop` / `nulldrop.exe` — CLI client
-- `relay` / `relay.exe` — blind relay server
-- `web/` — built browser client assets
-- `start-relay.ps1` and `start-relay.sh` — local relay + browser launchers
-- `LICENSE` and `README.txt`
+Release assets on [GitHub Releases](../../releases):
+
+- `nulldrop-1.3.0-windows-x64.exe` — Windows x64
+- `nulldrop-1.3.0-linux-x64` — Linux x64 (glibc)
+- `nulldrop-1.3.0-macos-x64` / `nulldrop-1.3.0-macos-arm64` — macOS, when available
+- `SHA256SUMS.txt` — checksums for every binary
+- `LICENSE`
+
+Running `nulldrop` with no arguments starts a local relay on
+`127.0.0.1:8080` and opens the web UI in your default browser.
+`nulldrop start` replaces the legacy relay launcher scripts.
+
+> **Unsigned binaries.** NullDrop is open source and the binaries are not
+> code-signed (no paid certificate). Windows SmartScreen and macOS Gatekeeper
+> will warn on first run; the steps below explain how to proceed. Always
+> [verify the download](#verify-download) first.
 
 ---
 
 ## Windows
 
-1. Download `nulldrop-1.0.1-windows-x64.zip` from [Releases](../../releases).
-2. Extract it anywhere (for example `C:\Tools\NullDrop`).
-3. **SmartScreen warning:** Because these open-source binaries are unsigned
-   (no paid code-signing certificate), Windows SmartScreen will warn on first
-   run. Click **More info** -> **Run anyway**.
-4. Start the local relay and open the web UI at `http://localhost:8080`:
+1. Download `nulldrop-1.3.0-windows-x64.exe` from [Releases](../../releases).
+2. [Verify the download](#verify-download).
+3. Double-click the `.exe`.
+4. **SmartScreen warning:** Windows SmartScreen shows "Windows protected your
+   PC" on first run. Click **More info** → **Run anyway**.
+5. A console window opens, the relay starts on `127.0.0.1:8080`, and your
+   browser opens the web UI. Close the console window (or press `Ctrl+C`) to
+   stop the relay.
+6. Or use the CLI from PowerShell:
    ```powershell
-   .\start-relay.ps1
+   .\nulldrop-1.3.0-windows-x64.exe start --no-browser          # relay only
+   .\nulldrop-1.3.0-windows-x64.exe send file.txt --host http://127.0.0.1:8080
+   .\nulldrop-1.3.0-windows-x64.exe receive <share-url>
    ```
-5. Or use the CLI directly:
-   ```powershell
-   .\nulldrop.exe send file.txt --host http://127.0.0.1:8080
-   .\nulldrop.exe receive <share-url> -o out.bin
-   ```
+   Tip: rename the file to `nulldrop.exe` and place it in a folder on your
+   `PATH` to type just `nulldrop`.
+
+Data is stored in `%LOCALAPPDATA%\NullDrop\data` by default, or in
+`<exe_dir>\data` with `--portable` (useful on a USB stick).
 
 ---
 
 ## Linux
 
-1. Download `nulldrop-1.0.1-linux-x64.tar.gz` from [Releases](../../releases).
-2. Extract and enter the directory:
+1. Download `nulldrop-1.3.0-linux-x64` from [Releases](../../releases).
+2. [Verify the download](#verify-download).
+3. Make it executable and run it:
    ```sh
-   tar xzf nulldrop-1.0.1-linux-x64.tar.gz
-   cd nulldrop-1.0.1-linux-x64
+   chmod +x nulldrop-1.3.0-linux-x64
+   ./nulldrop-1.3.0-linux-x64
    ```
-3. Start the relay and open the browser:
+   This starts the relay on `127.0.0.1:8080` and opens your browser
+   (`--no-browser` to skip).
+4. Optionally install it on your `PATH`:
    ```sh
-   ./start-relay.sh
+   install -m 0755 nulldrop-1.3.0-linux-x64 ~/.local/bin/nulldrop
    ```
-4. Or use the CLI directly:
+5. CLI usage:
    ```sh
-   ./nulldrop send file.txt --host http://127.0.0.1:8080
-   ./nulldrop receive <share-url> -o out.bin
+   nulldrop send file.txt --host http://127.0.0.1:8080
+   nulldrop receive <share-url>
    ```
+
+Data is stored in `$XDG_DATA_HOME/nulldrop` (fallback
+`~/.local/share/nulldrop`) by default, or in `<exe_dir>/data` with
+`--portable`.
 
 ---
 
 ## macOS
 
-1. Download the archive for your architecture from [Releases](../../releases):
-   - `nulldrop-1.0.1-macos-x64.tar.gz` for Intel Macs
-   - `nulldrop-1.0.1-macos-arm64.tar.gz` for Apple Silicon (M1/M2/M3/M4)
-2. Extract and enter the directory:
+macOS binaries are not currently published (macOS CI runners are unavailable
+for the private repository). They will be attached as
+`nulldrop-1.3.0-macos-x64` (Intel) and `nulldrop-1.3.0-macos-arm64` (Apple
+Silicon) once available; until then, build [from source](#from-source).
+
+1. Download the binary for your architecture from [Releases](../../releases)
+   and [verify it](#verify-download).
+2. **Gatekeeper warning:** macOS blocks unsigned binaries downloaded from the
+   internet. Remove the quarantine attribute and make it executable:
    ```sh
-   tar xzf nulldrop-1.0.1-macos-*.tar.gz
-   cd nulldrop-1.0.1-macos-*
+   xattr -d com.apple.quarantine nulldrop-1.3.0-macos-*
+   chmod +x nulldrop-1.3.0-macos-*
    ```
-3. **Gatekeeper warning:** macOS Gatekeeper blocks unsigned binaries downloaded
-   from the internet on first run. Remove the quarantine attribute:
+   (Alternatively, right-click the binary in Finder and choose **Open** the
+   first time.)
+3. Run it:
    ```sh
-   xattr -d com.apple.quarantine nulldrop relay
-   ```
-   (Alternatively, right-click the binary in Finder and choose **Open** the first
-   time.)
-4. Start the relay and open the browser:
-   ```sh
-   ./start-relay.sh
-   ```
-5. Or use the CLI directly:
-   ```sh
-   ./nulldrop send file.txt --host http://127.0.0.1:8080
-   ./nulldrop receive <share-url> -o out.bin
+   ./nulldrop-1.3.0-macos-arm64        # or nulldrop-1.3.0-macos-x64
    ```
 
----
-
-## Verify your download
-
-Download `SHA256SUMS.txt` from the same [GitHub Release](../../releases) and
-verify the archive before extracting:
-
-- **Windows (PowerShell):**
-  ```powershell
-  Get-FileHash nulldrop-1.0.1-windows-x64.zip -Algorithm SHA256
-  # Compare the Hash output with the matching line in SHA256SUMS.txt
-  ```
-- **Linux:**
-  ```sh
-  sha256sum -c --ignore-missing SHA256SUMS.txt
-  ```
-- **macOS:**
-  ```sh
-  shasum -a 256 -c --ignore-missing SHA256SUMS.txt
-  ```
+Data is stored in `$XDG_DATA_HOME/nulldrop` (fallback
+`~/.local/share/nulldrop`) by default, or in `<exe_dir>/data` with
+`--portable`.
 
 ---
 
 ## Docker
 
+The image ships only `/usr/local/bin/nulldrop` with the web UI embedded
+(`ENTRYPOINT ["nulldrop"]`, `CMD ["relay", "serve"]`).
+
 ```sh
 docker build -t nulldrop-relay:dev .
 docker compose up -d relay
 # Open http://localhost:8080 in a browser
+```
+
+Admin commands run through the same binary:
+
+```sh
+docker compose exec relay nulldrop relay admin stats
+docker compose exec relay nulldrop relay admin gc
 ```
 
 For Tor v3 `.onion` hidden-service hosting:
@@ -119,10 +131,109 @@ docker compose --profile tor logs tor | grep -i hostname
 
 ## From source
 
+Requirements: Rust (stable; CI image `rust:1.89.0-bookworm`) with the
+`wasm32-unknown-unknown` target, `wasm-pack` `0.13.1`, and Node.js 22.
+
 ```sh
-cargo build -p nulldrop-cli --release
-cargo build -p nulldrop-relay --release
+# 1. Build the WASM crypto package (crates/crypto/pkg/)
+wasm-pack build crates/crypto --target web --features wasm
+
+# 2. Build the web client into web/dist/
+cd web
+npm ci
+npm run build
+cd ..
+
+# 3. Build the single binary (embeds web/dist/)
+cargo build --release -p nulldrop-cli
+# -> target/release/nulldrop (nulldrop.exe on Windows)
 ```
 
-Building the web client from source requires `wasm-pack` (`0.13.1`) and Node 22;
-see [`README.md`](../README.md) and [`web/README.md`](../web/README.md).
+> **Important:** `web/dist/` must exist **before** `cargo build`. The web UI is
+> embedded at compile time; if `web/dist/` is missing, a placeholder page is
+> embedded instead of the real web client.
+
+---
+
+## Verify download
+
+Download `SHA256SUMS.txt` from the same [GitHub Release](../../releases) and
+check the binary before running it:
+
+- **Windows (PowerShell):**
+  ```powershell
+  Get-FileHash nulldrop-1.3.0-windows-x64.exe -Algorithm SHA256
+  # Compare the Hash output with the matching line in SHA256SUMS.txt
+  ```
+- **Linux:**
+  ```sh
+  sha256sum -c --ignore-missing SHA256SUMS.txt
+  ```
+- **macOS:**
+  ```sh
+  shasum -a 256 -c --ignore-missing SHA256SUMS.txt
+  ```
+
+---
+
+## CLI reference
+
+| Command | Description |
+|---|---|
+| `nulldrop` | Start the local relay on `127.0.0.1:8080` and open the web UI in the browser |
+| `nulldrop start [--port N] [--no-browser] [--portable]` | Same as no arguments, with options: custom port, skip opening the browser, store data in `<exe_dir>/data` |
+| `nulldrop send <file>` | Encrypt and upload a file; prints the one-time share URL (and a QR code) |
+| `nulldrop receive [<share-url> \| -]` | Download and decrypt; saves under the original filename by default |
+| `nulldrop cancel <drop_id-or-share-url>` | Delete a drop from the relay immediately |
+| `nulldrop relay serve [--port N]` | Run the relay only (headless server mode, used by Docker) |
+| `nulldrop relay admin stats` | Print relay statistics |
+| `nulldrop relay admin gc` | Run garbage collection of expired drops |
+
+Flags for `send` / `receive` / `cancel` (`--host`, `--json`, `--tor`, `--tor-proxy` are global):
+
+| Flag | Description |
+|---|---|
+| `--host <URL>` | Relay base URL (overrides `NULLDROP_HOST`; default `http://127.0.0.1:8080`) |
+| `--json` | Machine-readable JSON on stdout (structured JSON errors on stderr) |
+| `--tor` | Route all requests via Tor SOCKS5h (default `socks5h://127.0.0.1:9050`) |
+| `--tor-proxy <socks5h://host:port>` | Explicit SOCKS5h proxy (implies `--tor`; overrides `NULLDROP_TOR_PROXY`) |
+| `--no-qr` | (`send`) Do not print the terminal QR code |
+| `--no-resume` | (`send`, `receive`) Disable the resume state file on disk |
+| `--fresh` | (`send`) Discard prior upload resume state and start a new drop |
+| `--no-name-in-url` | (`send`) Omit the `&n=<filename>` fragment parameter (v1.0.1 compatibility) |
+| `-o, --output <path>` | (`receive`) Output path (overrides the original filename) |
+| `--force` | (`receive`) Overwrite an existing output file |
+
+Run `nulldrop <command> --help` for the authoritative list.
+
+---
+
+## Environment variables
+
+### CLI
+
+| Variable | Description |
+|---|---|
+| `NULLDROP_HOST` | Default relay base URL for `send` / `receive` / `cancel` |
+| `NULLDROP_TOR_PROXY` | SOCKS5h proxy URL; setting it enables Tor mode (only `socks5h://` accepted) |
+| `NULLDROP_STATE_DIR` | Directory for CLI resume state files |
+
+### Relay (`nulldrop`, `nulldrop start`, `nulldrop relay serve`)
+
+See [`docs/API.md`](API.md) §4.1 for defaults and normative details.
+
+| Variable | Description |
+|---|---|
+| `NULLDROP_BIND` | Listen address |
+| `NULLDROP_DATA_DIR` | Data directory (SQLite DB + ciphertext blobs) |
+| `NULLDROP_GRACE_SECS` | Grace period after claim before deletion (`<= 300`) |
+| `NULLDROP_UNCLAIMED_TTL_SECS` | Lifetime of an unclaimed drop |
+| `NULLDROP_MAX_DROP_BYTES` | Maximum ciphertext size per drop |
+| `NULLDROP_POW_DIFFICULTY` | Base proof-of-work difficulty |
+| `NULLDROP_POW_ADAPTIVE_THRESHOLD` | Load threshold for adaptive PoW difficulty |
+| `NULLDROP_POW_MAX_DIFFICULTY` | Maximum adaptive PoW difficulty |
+| `NULLDROP_SWEEP_INTERVAL_SECS` | Expired-drop sweep interval |
+| `NULLDROP_TRUST_PROXY` | Trust `X-Forwarded-For` from a reverse proxy |
+| `NULLDROP_WEB_DIR` | Optional override: serve web assets from this directory instead of the embedded UI |
+| `NULLDROP_CORS_ORIGIN` | Allowed CORS origin |
+| `NULLDROP_DISABLE_IP_RATE_LIMIT` | Disable per-IP rate limiting (e.g. behind Tor) |

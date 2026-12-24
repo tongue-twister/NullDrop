@@ -30,6 +30,12 @@ zero analytics/telemetry, zero CDN assets.
    npm run build
    ```
 
+> **Single-binary embedding (v1.3.0+):** The `nulldrop` single binary embeds
+> `web/dist/` at compile time. Run `npm run build` before
+> `cargo build --release -p nulldrop-cli`, or a placeholder page will be
+> embedded instead. Set `NULLDROP_WEB_DIR` at runtime only if you want to
+> override the embedded web client with a directory on disk.
+
 ## Tests
 
 - Unit tests (`node --test`):
