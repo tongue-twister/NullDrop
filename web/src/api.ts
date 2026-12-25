@@ -53,12 +53,14 @@ export function parseDropExpiresAtHeader(value: string | null): number | null {
 export interface CreateDropData {
   drop_id: string;
   upload_url: string;
+  expires_at?: string;
 }
 
 export interface PutChunkData {
   index: number;
   bytes: number;
   finalized: boolean;
+  expires_at?: string;
 }
 
 export interface ClaimDropData {
@@ -264,9 +266,13 @@ export class RelayClient {
       },
       { onStatus, signal }
     );
+    const headerExpiresAt = resp.headers.get("X-Drop-Expires-At");
     const env = (await resp.json()) as ApiEnvelope<PutChunkData>;
     if (!env.data) {
       throw new RelayHttpError(resp.status, "INTERNAL_ERROR", "Missing chunk response");
+    }
+    if (headerExpiresAt) {
+      env.data.expires_at = headerExpiresAt;
     }
     return env.data;
   }

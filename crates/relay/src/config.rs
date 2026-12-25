@@ -9,6 +9,7 @@ pub const MAX_GRACE_SECS: u64 = 300;
 pub const MAX_CLAIM_SECS_HARD_CAP: u64 = 604_800; // 7 days
 pub const DEFAULT_MAX_CLAIM_SECS: u64 = 86_400; // 24 hours
 pub const DEFAULT_UPLOAD_IDLE_SECS: u64 = 14_400; // 4 hours
+pub const DEFAULT_UNCLAIMED_TTL_SECS: u64 = 172_800; // 48 hours
 pub const DEFAULT_MAX_TOTAL_BYTES: u64 = 10_737_418_240; // 10 GiB
 pub const MAX_CHUNK_BYTES: usize = 65_592;
 pub const DEFAULT_POW_TTL_SECS: u64 = 120;
@@ -52,7 +53,7 @@ impl Default for RelayConfig {
             grace_secs: 300,
             max_claim_secs: DEFAULT_MAX_CLAIM_SECS,
             upload_idle_secs: DEFAULT_UPLOAD_IDLE_SECS,
-            unclaimed_ttl_secs: 86_400,
+            unclaimed_ttl_secs: DEFAULT_UNCLAIMED_TTL_SECS,
             max_drop_bytes: 104_857_600,
             max_total_bytes: DEFAULT_MAX_TOTAL_BYTES,
             pow_difficulty: 16,

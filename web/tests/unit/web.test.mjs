@@ -523,3 +523,28 @@ describe("GB-scale API helpers (v1.5.0)", () => {
     }
   });
 });
+
+describe("Send warning background options visibility (v1.6.0)", () => {
+  it("shows background options on loopback and .onion, hides on remote clearnet hosts", () => {
+    const cases = [
+      ["localhost", true],
+      ["127.0.0.1", true],
+      ["::1", true],
+      ["[::1]", true],
+      [
+        "abc123def456ghi789jkl012mno345pqr678stu901vwx234yz567890.onion",
+        true,
+      ],
+      ["nulldrop.com", false],
+      ["drop.example.org", false],
+      ["192.168.1.10", false],
+    ];
+    for (const [host, expected] of cases) {
+      assert.equal(
+        mainMod.shouldShowBackgroundOptions(host),
+        expected,
+        `expected shouldShowBackgroundOptions(${JSON.stringify(host)}) === ${expected}`
+      );
+    }
+  });
+});

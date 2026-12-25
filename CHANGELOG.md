@@ -5,6 +5,44 @@ All notable changes to NullDrop are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-12-25
+
+### Added
+- `nulldrop start --background` — detach the relay from the terminal. It
+  runs until stopped (`nulldrop stop`) or until the machine reboots. Survives
+  terminal close. PID file at `{data_dir}/relay.pid`; log at
+  `{data_dir}/relay.log`.
+- `nulldrop status` — reports whether the relay is running, PID, port,
+  uptime, data dir, log path.
+- `nulldrop stop` — stops a background relay cleanly (`SIGTERM` with 3s
+  grace, then `SIGKILL`). Verifies PID via HTTP ping before sending signals
+  (prevents killing an unrelated process on PID reuse).
+- `--unclaimed-ttl-secs N` flag on `nulldrop start` and `nulldrop relay serve`.
+- `POST /v1/drops` response includes `expires_at` field.
+- `PUT /v1/drops/:id/chunks/:index?final=true` response includes
+  `X-Drop-Expires-At` header.
+- `nulldrop send --json` output includes `expires_at` field.
+- Web UI: send-success warning box showing link lifetime and copyable
+  commands for `nulldrop start --background` and
+  `docker compose up -d relay` (self-hosted only; hidden on remote relays).
+- `docs/HOSTED.md` — deployment recipe for a public relay (env vars,
+  systemd unit, Caddy config, monitoring, abuse handling).
+- `docs/INSTALL.md` — new "Hosting modes" section.
+- `README.md` — "Try it free" section pointing to hosted tier.
+
+### Changed
+- Default `NULLDROP_UNCLAIMED_TTL_SECS` changed from `86400` (24h) to
+  `172800` (48h). Self-hosters who want 24h can set it explicitly.
+- `nulldrop send` human-mode output adds `"Expires: ..."` line to stderr
+  after the share URL.
+
+### Security
+- No changes to crypto, wire format, relay state machine, error codes, or
+  logging.
+- New `nulldrop stop` verifies the target PID is a responding NullDrop relay
+  via HTTP ping before sending signals. Stale PID files are removed without
+  attempting to signal the (potentially reused) PID.
+
 ## [1.5.0] - 2026-12-25
 
 ### Added

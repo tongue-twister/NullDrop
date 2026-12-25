@@ -159,6 +159,7 @@ struct PowSolution {
 struct CreateDropResponse {
     drop_id: String,
     upload_url: String,
+    expires_at: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -283,9 +284,14 @@ async fn post_drops(
     );
 
     let upload_url = format!("/v1/drops/{}", created.raw_drop_id);
+    let expires_at_secs = now.saturating_add(
+        i64::try_from(state.config.unclaimed_ttl_secs).map_err(|_| ApiError::Internal)?,
+    );
+    let expires_at = format_rfc3339(expires_at_secs).ok_or(ApiError::Internal)?;
     Ok(Envelope::ok(CreateDropResponse {
         drop_id: created.raw_drop_id,
         upload_url,
+        expires_at,
     })
     .into_response())
 }
@@ -331,12 +337,26 @@ async fn put_chunk(
         status = 200u16
     );
 
-    Ok(Envelope::ok(PutChunkResponse {
+    let mut resp = Envelope::ok(PutChunkResponse {
         index,
         bytes: byte_len,
         finalized: finalize,
     })
-    .into_response())
+    .into_response();
+    if finalize {
+        let expires_at_secs = now.saturating_add(
+            i64::try_from(state.config.unclaimed_ttl_secs).map_err(|_| ApiError::Internal)?,
+        );
+        if let Some(expires_rfc3339) = format_rfc3339(expires_at_secs) {
+            if let Ok(val) = HeaderValue::from_str(&expires_rfc3339) {
+                resp.headers_mut().insert(
+                    axum::http::HeaderName::from_static("x-drop-expires-at"),
+                    val,
+                );
+            }
+        }
+    }
+    Ok(resp)
 }
 
 async fn post_claim(

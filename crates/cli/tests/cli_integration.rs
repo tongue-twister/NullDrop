@@ -933,8 +933,8 @@ async fn resume_state_lifecycle_cancel_expiry_and_format_error() {
         .trim()
         .to_string();
 
-    // Advance clock past unclaimed TTL and sweep.
-    fake_clock.advance(90_000);
+    // Advance clock past unclaimed TTL (48h = 172800s) and sweep.
+    fake_clock.advance(180_000);
     relay
         .state
         .sweep_expired(fake_clock.now_secs())

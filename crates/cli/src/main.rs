@@ -10,6 +10,7 @@ mod http;
 mod pow;
 mod start;
 mod state;
+mod status;
 mod ui;
 mod url;
 
@@ -80,6 +81,9 @@ enum Command {
         /// Store relay data alongside the executable (<exe_dir>/data/)
         #[arg(long)]
         portable: bool,
+        /// Detach relay into background (survives terminal close)
+        #[arg(long)]
+        background: bool,
         /// Maximum ciphertext bytes per drop (overrides NULLDROP_MAX_DROP_BYTES)
         #[arg(long)]
         max_drop_bytes: Option<u64>,
@@ -89,6 +93,21 @@ enum Command {
         /// Hard cap on sliding claim duration in seconds (overrides NULLDROP_MAX_CLAIM_SECS)
         #[arg(long)]
         max_claim_secs: Option<u64>,
+        /// Lifetime of an unclaimed drop in seconds (overrides NULLDROP_UNCLAIMED_TTL_SECS; default 172800 = 48h)
+        #[arg(long)]
+        unclaimed_ttl_secs: Option<u64>,
+    },
+    /// Show status of a background relay
+    Status {
+        /// Check portable data directory (<exe_dir>/data/)
+        #[arg(long)]
+        portable: bool,
+    },
+    /// Stop a running background relay
+    Stop {
+        /// Stop relay using portable data directory (<exe_dir>/data/)
+        #[arg(long)]
+        portable: bool,
     },
     /// Run the blind relay server or administrative maintenance commands
     Relay {
@@ -149,6 +168,12 @@ enum RelayCommand {
         /// Hard cap on sliding claim duration in seconds (overrides NULLDROP_MAX_CLAIM_SECS)
         #[arg(long)]
         max_claim_secs: Option<u64>,
+        /// Lifetime of an unclaimed drop in seconds (overrides NULLDROP_UNCLAIMED_TTL_SECS; default 172800 = 48h)
+        #[arg(long)]
+        unclaimed_ttl_secs: Option<u64>,
+        /// Internal flag: create a new session on Unix when spawned by `start --background`
+        #[arg(long, hide = true)]
+        detached: bool,
     },
     /// Administrative maintenance commands
     Admin {
@@ -169,14 +194,16 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
 
     let command = match cli.command {
-        None => return start::run_start(start::RelayOverrides::default(), false, false),
+        None => return start::run_start(start::RelayOverrides::default(), false, false, false),
         Some(Command::Start {
             port,
             no_browser,
             portable,
+            background,
             max_drop_bytes,
             max_total_bytes,
             max_claim_secs,
+            unclaimed_ttl_secs,
         }) => {
             return start::run_start(
                 start::RelayOverrides {
@@ -184,11 +211,15 @@ fn main() -> ExitCode {
                     max_drop_bytes,
                     max_total_bytes,
                     max_claim_secs,
+                    unclaimed_ttl_secs,
                 },
                 no_browser,
                 portable,
+                background,
             )
         }
+        Some(Command::Status { portable }) => return status::run_status(portable),
+        Some(Command::Stop { portable }) => return status::run_stop(portable),
         Some(Command::Relay { command }) => {
             return match command {
                 RelayCommand::Serve {
@@ -196,12 +227,18 @@ fn main() -> ExitCode {
                     max_drop_bytes,
                     max_total_bytes,
                     max_claim_secs,
-                } => start::run_relay_serve(start::RelayOverrides {
-                    port,
-                    max_drop_bytes,
-                    max_total_bytes,
-                    max_claim_secs,
-                }),
+                    unclaimed_ttl_secs,
+                    detached,
+                } => start::run_relay_serve(
+                    start::RelayOverrides {
+                        port,
+                        max_drop_bytes,
+                        max_total_bytes,
+                        max_claim_secs,
+                        unclaimed_ttl_secs,
+                    },
+                    detached,
+                ),
                 RelayCommand::Admin { action } => match action {
                     RelayAdminAction::Stats => start::run_relay_admin_stats(),
                     RelayAdminAction::Gc => start::run_relay_admin_gc(),
@@ -266,7 +303,10 @@ fn main() -> ExitCode {
                 },
                 &interrupted,
             ),
-            Command::Start { .. } | Command::Relay { .. } => Ok(()),
+            Command::Start { .. }
+            | Command::Status { .. }
+            | Command::Stop { .. }
+            | Command::Relay { .. } => Ok(()),
         },
     };
 

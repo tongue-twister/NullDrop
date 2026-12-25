@@ -42,6 +42,8 @@ struct SendJsonOut {
     bytes: u64,
     ciphertext_bytes: u64,
     chunks: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expires_at: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -150,6 +152,7 @@ pub fn run_send(opts: SendOptions, interrupted: &AtomicBool) -> Result<(), CliEr
         dek,
         mut sealer,
         state: mut upload_state_opt,
+        expires_at: mut drop_expires_at,
     } = if !opts.fresh {
         if let Some(st) = existing_state {
             if st.file_size != file_size || st.file_sha256 != file_sha256 {
@@ -178,6 +181,7 @@ pub fn run_send(opts: SendOptions, interrupted: &AtomicBool) -> Result<(), CliEr
                 dek,
                 sealer,
                 state: Some(st),
+                expires_at: None,
             }
         } else {
             init_fresh_upload(&FreshUploadParams {
@@ -248,8 +252,11 @@ pub fn run_send(opts: SendOptions, interrupted: &AtomicBool) -> Result<(), CliEr
         drop(slice_buf);
 
         match client.put_chunk(&drop_id, chunk_idx, &wire_chunk, is_final, interrupted) {
-            Ok(PutChunkOutcome::Ok(_)) => {
+            Ok(PutChunkOutcome::Ok(put_resp)) => {
                 first_resumed_chunk = false;
+                if let Some(exp) = put_resp.expires_at {
+                    drop_expires_at = Some(exp);
+                }
                 acked_wire_bytes = acked_wire_bytes.saturating_add(wire_chunk.len() as u64);
                 progress.update(acked_wire_bytes);
 
@@ -364,6 +371,7 @@ pub fn run_send(opts: SendOptions, interrupted: &AtomicBool) -> Result<(), CliEr
             bytes: file_size,
             ciphertext_bytes: total_wire_bytes,
             chunks: total_chunks,
+            expires_at: drop_expires_at,
         };
         let line = serde_json::to_string(&out)
             .map_err(|e| CliError::General(format!("failed to serialize output: {e}")))?;
@@ -375,6 +383,9 @@ pub fn run_send(opts: SendOptions, interrupted: &AtomicBool) -> Result<(), CliEr
             }
         }
         println!("{}", share_url.as_str());
+        if let Some(ref exp) = drop_expires_at {
+            let _ = writeln!(io::stderr(), "{}", format_expires_human(exp));
+        }
     }
 
     Ok(())
@@ -396,12 +407,13 @@ struct FreshUpload {
     dek: Zeroizing<[u8; 32]>,
     sealer: StreamSealer,
     state: Option<UploadState>,
+    expires_at: Option<String>,
 }
 
 fn init_fresh_upload(params: &FreshUploadParams<'_>) -> Result<FreshUpload, CliError> {
     let dek = Zeroizing::new(generate_file_key());
     let sealer = StreamSealer::new(&dek, params.file_size).map_err(CliError::from_format_error)?;
-    let drop_id = create_drop_with_pow(
+    let (drop_id, expires_at) = create_drop_with_pow(
         params.client,
         sealer.total_wire_bytes(),
         params.json_mode,
@@ -434,7 +446,27 @@ fn init_fresh_upload(params: &FreshUploadParams<'_>) -> Result<FreshUpload, CliE
         dek,
         sealer,
         state,
+        expires_at,
     })
+}
+
+fn format_expires_human(rfc3339: &str) -> String {
+    let Ok(dt) = OffsetDateTime::parse(rfc3339, &Rfc3339) else {
+        return format!("Expires: {rfc3339}");
+    };
+    let rem_secs = (dt.unix_timestamp() - OffsetDateTime::now_utc().unix_timestamp()).max(0);
+    let hours = rem_secs / 3600;
+    let mins = (rem_secs % 3600) / 60;
+    format!(
+        "Expires: {:04}-{:02}-{:02} {:02}:{:02} UTC (in {}h {}m)",
+        dt.year(),
+        u8::from(dt.month()),
+        dt.day(),
+        dt.hour(),
+        dt.minute(),
+        hours,
+        mins
+    )
 }
 
 fn create_drop_with_pow(
@@ -442,7 +474,7 @@ fn create_drop_with_pow(
     total_wire_bytes: u64,
     json_mode: bool,
     interrupted: &AtomicBool,
-) -> Result<String, CliError> {
+) -> Result<(String, Option<String>), CliError> {
     for attempt in 0..2 {
         let challenge = client.post_pow_challenge(interrupted)?;
         if let Some(max_drop_bytes) = challenge.max_drop_bytes {
@@ -470,8 +502,9 @@ fn create_drop_with_pow(
         let counter = solve_pow(&challenge.nonce, challenge.difficulty, interrupted)?;
         match client.post_drops(&challenge.nonce, counter, interrupted) {
             Ok(created) => {
-                return validate_drop_id(&created.drop_id)
-                    .map_err(|_| CliError::General("relay returned invalid drop_id".to_string()));
+                let id = validate_drop_id(&created.drop_id)
+                    .map_err(|_| CliError::General("relay returned invalid drop_id".to_string()))?;
+                return Ok((id, created.expires_at));
             }
             Err(CliError::Relay {
                 status: 400,

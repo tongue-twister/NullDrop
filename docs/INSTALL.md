@@ -23,6 +23,61 @@ Running `nulldrop` with no arguments starts a local relay on
 
 ---
 
+## Hosting modes
+
+### Foreground (default)
+
+```sh
+nulldrop
+```
+
+Relay runs in this terminal. Closing the terminal stops the relay.
+The link works only while the terminal is open.
+
+Good for: one-off transfers you are watching, quick tests.
+
+### Background
+
+```sh
+nulldrop start --background
+```
+
+Relay detaches from this terminal, keeps running until you stop it or the
+machine reboots. Stop with: `nulldrop stop`. Check status with:
+`nulldrop status`.
+
+Good for: sharing a link with someone who will download within the next day
+or two (default TTL is 48h).
+
+### Docker (recommended for ongoing use)
+
+```sh
+docker compose up -d relay
+```
+
+Relay runs as a container, restarts on failure, survives reboot if Docker is
+configured to start on boot. Requires Docker installed.
+
+Good for: newsrooms, NGOs, self-hosters who want the relay up long-term.
+See [`docs/HOSTED.md`](HOSTED.md) for a complete hosting recipe.
+
+### System service (Linux systemd, macOS launchd, Windows Task Scheduler)
+
+See [`docs/HOSTED.md`](HOSTED.md) for platform-specific unit examples.
+
+### TTL and size defaults
+
+Free-tier self-host default (v1.6.0): 48h unclaimed TTL, 100 MiB per-drop
+max. Raise via flags on `start` / `relay serve`:
+
+```sh
+nulldrop start --unclaimed-ttl-secs 604800 --max-drop-bytes 10737418240
+```
+
+Or env vars: `NULLDROP_UNCLAIMED_TTL_SECS`, `NULLDROP_MAX_DROP_BYTES`.
+
+---
+
 ## Privacy: who sees your IP?
 
 The relay never sees your file content, filename, or decryption key.
@@ -205,11 +260,13 @@ check the binary before running it:
 | Command | Description |
 |---|---|
 | `nulldrop` | Start the local relay on `127.0.0.1:8080` and open the web UI in the browser |
-| `nulldrop start [--port N] [--no-browser] [--portable] [--max-drop-bytes N] [--max-total-bytes N] [--max-claim-secs N]` | Same as no arguments, with options: custom port, skip opening the browser, portable data dir, and size/claim-cap overrides |
+| `nulldrop start [--port N] [--no-browser] [--portable] [--background] [--max-drop-bytes N] [--max-total-bytes N] [--max-claim-secs N] [--unclaimed-ttl-secs N]` | Same as no arguments, with options: custom port, skip opening the browser, portable data dir, detached background mode, and size/TTL overrides |
+| `nulldrop status [--portable]` | Report status, PID, port, uptime, data dir, and log path of a background relay |
+| `nulldrop stop [--portable]` | Stop a running background relay cleanly (verifies PID via HTTP ping before signaling) |
 | `nulldrop send <file>` | Encrypt and upload a file; prints the one-time share URL (and a QR code) |
 | `nulldrop receive [<share-url> \| -]` | Download and decrypt; saves under the original filename by default |
 | `nulldrop cancel <drop_id-or-share-url>` | Delete a drop from the relay immediately |
-| `nulldrop relay serve [--port N] [--max-drop-bytes N] [--max-total-bytes N] [--max-claim-secs N]` | Run the relay only (headless server mode, used by Docker) |
+| `nulldrop relay serve [--port N] [--max-drop-bytes N] [--max-total-bytes N] [--max-claim-secs N] [--unclaimed-ttl-secs N]` | Run the relay only (headless server mode, used by Docker) |
 | `nulldrop relay admin stats` | Print relay statistics |
 | `nulldrop relay admin gc` | Run garbage collection of expired drops |
 

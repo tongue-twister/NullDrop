@@ -60,10 +60,15 @@ struct PowSolutionBody<'a> {
 #[derive(Debug, Deserialize)]
 pub struct CreateDropResponse {
     pub drop_id: String,
+    #[serde(default)]
+    pub expires_at: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-pub struct PutChunkResponse {}
+pub struct PutChunkResponse {
+    #[serde(skip)]
+    pub expires_at: Option<String>,
+}
 
 #[derive(Debug)]
 pub enum PutChunkOutcome {
@@ -215,6 +220,10 @@ impl RelayHttpClient {
                             resp.status()
                         )));
                     }
+                    let header_expires_at = resp
+                        .header("X-Drop-Expires-At")
+                        .map(|v| v.trim().to_string())
+                        .filter(|v| !v.is_empty());
                     let body = resp
                         .into_string()
                         .map_err(|e| CliError::Network(format!("failed to read response: {e}")))?;
@@ -222,9 +231,10 @@ impl RelayHttpClient {
                         serde_json::from_str(&body).map_err(|_| {
                             CliError::General("relay returned malformed JSON response".to_string())
                         })?;
-                    let data = env.data.ok_or_else(|| {
+                    let mut data = env.data.ok_or_else(|| {
                         CliError::General("relay returned empty data envelope".to_string())
                     })?;
+                    data.expires_at = header_expires_at;
                     return Ok(PutChunkOutcome::Ok(data));
                 }
                 Err(ureq::Error::Status(status, resp)) => {

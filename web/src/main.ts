@@ -46,6 +46,7 @@ interface WindowWithFsa extends Window {
 }
 
 let wasmReadyPromise: Promise<void> | null = null;
+let currentDropExpiresAt: string | null = null;
 
 function ensureWasm(): Promise<void> {
   if (!wasmReadyPromise) {
@@ -271,6 +272,7 @@ async function createDropWithPow(
         onStatus,
         signal
       );
+      currentDropExpiresAt = created.expires_at ?? null;
       return created.drop_id;
     } catch (err) {
       const isPowErr =
@@ -352,7 +354,7 @@ export async function sendFile(
       const wireChunk = sealer.sealNextChunk(sliceBytes);
       zeroize(sliceBytes);
 
-      await client.putChunk(
+      const putResp = await client.putChunk(
         dropId,
         chunkIndex,
         wireChunk,
@@ -362,6 +364,9 @@ export async function sendFile(
         },
         signal
       );
+      if (putResp.expires_at) {
+        currentDropExpiresAt = putResp.expires_at;
+      }
 
       ackedWireBytes += wireChunk.length;
       const pct =
@@ -379,6 +384,7 @@ export async function sendFile(
     }
 
     onActiveDropId(null);
+    showSendWarning(currentDropExpiresAt);
     const qr = QrCode.encodeText(shareUrl);
     const qrSvg = qr.toSvgString(4);
     return { shareUrl, qrSvg };
@@ -628,12 +634,14 @@ function initSendView(client: RelayClient): void {
 
   const sendBtn = byId<HTMLButtonElement>("send-btn");
   const cancelBtn = byId<HTMLButtonElement>("cancel-btn");
-  const sendWarning = byId<HTMLElement>("send-warning");
+  const sendWarning = byId<HTMLElement>("upload-keep-open-warning");
   const progressWrap = byId<HTMLElement>("upload-progress");
   const progressLabel = byId<HTMLElement>("upload-progress-label");
   const uploadResult = byId<HTMLElement>("upload-result");
   const shareUrlInput = byId<HTMLInputElement>("share-url");
   const copyUrlBtn = byId<HTMLButtonElement>("copy-url-btn");
+  const copyBgCmdBtn = document.getElementById("copy-bg-cmd") as HTMLButtonElement | null;
+  const copyDockerCmdBtn = document.getElementById("copy-docker-cmd") as HTMLButtonElement | null;
   const qrContainer = byId<HTMLElement>("qr-container");
   const downloadQrBtn = byId<HTMLButtonElement>("download-qr-btn");
   const sendAnotherBtn = byId<HTMLButtonElement>("send-another-btn");
@@ -731,6 +739,18 @@ function initSendView(client: RelayClient): void {
     void copyWithFeedback(shareUrlInput.value, copyUrlBtn, shareUrlInput);
   });
 
+  if (copyBgCmdBtn) {
+    copyBgCmdBtn.addEventListener("click", () => {
+      void copyWithFeedback("nulldrop start --background", copyBgCmdBtn);
+    });
+  }
+
+  if (copyDockerCmdBtn) {
+    copyDockerCmdBtn.addEventListener("click", () => {
+      void copyWithFeedback("docker compose up -d relay", copyDockerCmdBtn);
+    });
+  }
+
   downloadQrBtn.addEventListener("click", () => {
     if (!lastQrSvg) return;
     const blob = new Blob([lastQrSvg], { type: "image/svg+xml" });
@@ -748,8 +768,10 @@ function initSendView(client: RelayClient): void {
     shareUrlInput.value = "";
     qrContainer.textContent = "";
     lastQrSvg = null;
+    currentDropExpiresAt = null;
     setSelectedFile(null);
     hide(uploadResult);
+    hideSendWarning();
     hide(progressWrap);
     hide(sendError);
   });
@@ -775,6 +797,8 @@ function initSendView(client: RelayClient): void {
 
     hide(sendError);
     hide(uploadResult);
+    hideSendWarning();
+    currentDropExpiresAt = null;
     show(progressWrap);
     show(sendWarning);
     show(cancelBtn);
@@ -893,6 +917,67 @@ function initReceiveView(client: RelayClient): void {
       saveAsInput.disabled = false;
     }
   });
+}
+
+export function shouldShowBackgroundOptions(hostname: string): boolean {
+  const lower = hostname.trim().toLowerCase();
+  if (
+    lower === "localhost" ||
+    lower === "127.0.0.1" ||
+    lower === "::1" ||
+    lower === "[::1]"
+  ) {
+    return true;
+  }
+  if (lower.endsWith(".onion") && lower.length > ".onion".length) {
+    return true;
+  }
+  return false;
+}
+
+function formatExpiryRelative(expiresAtIso: string | null): {
+  text: string;
+  title: string;
+} {
+  if (!expiresAtIso) {
+    return { text: "in 48h 0m", title: "" };
+  }
+  const expMs = Date.parse(expiresAtIso);
+  if (!Number.isFinite(expMs)) {
+    return { text: expiresAtIso, title: expiresAtIso };
+  }
+  const remSecs = Math.max(0, Math.floor((expMs - Date.now()) / 1000));
+  const hours = Math.floor(remSecs / 3600);
+  const mins = Math.floor((remSecs % 3600) / 60);
+  return {
+    text: `in ${hours}h ${mins}m`,
+    title: new Date(expMs).toUTCString(),
+  };
+}
+
+function showSendWarning(expiresAtIso: string | null): void {
+  const box = document.getElementById("send-warning");
+  if (!box) return;
+  const expiryEl = document.getElementById("send-warning-expiry");
+  if (expiryEl) {
+    const { text, title } = formatExpiryRelative(expiresAtIso);
+    expiryEl.textContent = text;
+    if (title) {
+      expiryEl.title = title;
+    }
+  }
+  const optionsEl = document.getElementById("send-warning-options");
+  if (optionsEl) {
+    optionsEl.hidden = !shouldShowBackgroundOptions(location.hostname);
+  }
+  box.hidden = false;
+}
+
+function hideSendWarning(): void {
+  const box = document.getElementById("send-warning");
+  if (box) {
+    box.hidden = true;
+  }
 }
 
 export function shouldShowClearnetBanner(hostname: string): boolean {

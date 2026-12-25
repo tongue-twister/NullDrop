@@ -173,6 +173,11 @@ test("10 MB round-trip SHA-256 match, UI SHA-256 display, copy/QR feedback, zero
     "hidden",
     ""
   );
+  // Send warning MUST NOT appear before upload completes
+  await expect(senderPage.locator("#send-warning")).toHaveAttribute(
+    "hidden",
+    ""
+  );
 
   // Verify Receive tab info card and return to Send tab
   await senderPage.click("#tab-receive");
@@ -202,6 +207,15 @@ test("10 MB round-trip SHA-256 match, UI SHA-256 display, copy/QR feedback, zero
   // Copy button feedback
   await senderPage.click("#copy-url-btn");
   await expect(senderPage.locator("#copy-url-btn")).toHaveText("Copied ✓");
+
+  // v1.6.0 send-warning box: visible after upload with TTL + loopback options + copy feedback
+  await expect(senderPage.locator("#send-warning")).toBeVisible();
+  await expect(senderPage.locator("#send-warning-expiry")).toContainText(
+    /in \d+h \d+m/
+  );
+  await expect(senderPage.locator("#send-warning-options")).toBeVisible();
+  await senderPage.click("#copy-bg-cmd");
+  await expect(senderPage.locator("#copy-bg-cmd")).toHaveText("Copied ✓");
 
   // QR SVG download button triggers download
   const qrDlPromise = senderPage.waitForEvent("download");

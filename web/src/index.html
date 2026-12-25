@@ -169,7 +169,7 @@
               </button>
             </div>
 
-            <p id="send-warning" class="notice-warn hidden">
+            <p id="upload-keep-open-warning" class="notice-warn hidden">
               Keep this tab open until the upload finishes.
             </p>
           </div>
@@ -231,6 +231,45 @@
               >
                 Send another file
               </button>
+            </div>
+          </div>
+
+          <div class="send-warning" id="send-warning" hidden role="note">
+            <div class="send-warning__icon" aria-hidden="true">⚠</div>
+            <div class="send-warning__body">
+              <p class="send-warning__title">
+                This link only works while the relay is running
+              </p>
+              <p class="send-warning__text">
+                If you close this terminal or the relay stops, the link becomes
+                unreachable until you start it again — and only if the drop has
+                not expired yet.
+              </p>
+              <p class="send-warning__expiry">
+                Drop expires: <strong id="send-warning-expiry"></strong>
+              </p>
+              <div class="send-warning__options" id="send-warning-options">
+                <p class="send-warning__options-title">
+                  To keep the link available after closing this window:
+                </p>
+                <div class="send-warning__option">
+                  <span class="send-warning__label">Background:</span>
+                  <code class="send-warning__cmd">nulldrop start --background</code>
+                  <button class="btn btn--tiny" id="copy-bg-cmd" type="button">
+                    Copy
+                  </button>
+                </div>
+                <div class="send-warning__option send-warning__option--recommended">
+                  <span class="send-warning__label">Recommended (survives reboot):</span>
+                  <code class="send-warning__cmd">docker compose up -d relay</code>
+                  <button class="btn btn--tiny" id="copy-docker-cmd" type="button">
+                    Copy
+                  </button>
+                </div>
+                <p class="send-warning__more">
+                  Full setup: <a href="/docs/INSTALL.md">docs/INSTALL.md</a>
+                </p>
+              </div>
             </div>
           </div>
         </div>

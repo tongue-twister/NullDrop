@@ -1,10 +1,12 @@
 //! In-process relay launcher (`nulldrop`, `nulldrop start`, `nulldrop relay`).
 
 use std::env;
+use std::fs::{self, OpenOptions};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
+use std::thread;
 use std::time::Duration;
 
 use include_dir::{include_dir, Dir};
@@ -13,6 +15,13 @@ use nulldrop_relay::{
     RelayConfig, WebSource,
 };
 use serde_json::Value;
+use time::format_description::well_known::Rfc3339;
+use time::OffsetDateTime;
+
+use crate::status::{
+    is_pid_alive, log_file_path, pid_file_path, read_pid_file, remove_pid_file, write_pid_file,
+    PidFile,
+};
 
 static WEB_DIR: Dir<'static> = include_dir!("$NULLDROP_WEB_DIR");
 
@@ -161,6 +170,7 @@ pub struct RelayOverrides {
     pub max_drop_bytes: Option<u64>,
     pub max_total_bytes: Option<u64>,
     pub max_claim_secs: Option<u64>,
+    pub unclaimed_ttl_secs: Option<u64>,
 }
 
 fn apply_overrides(config: &mut RelayConfig, overrides: &RelayOverrides) -> Result<(), String> {
@@ -174,10 +184,18 @@ fn apply_overrides(config: &mut RelayConfig, overrides: &RelayOverrides) -> Resu
     if let Some(v) = overrides.max_claim_secs {
         config.max_claim_secs = v;
     }
+    if let Some(v) = overrides.unclaimed_ttl_secs {
+        config.unclaimed_ttl_secs = v;
+    }
     config.validate().map_err(|e| e.to_string())
 }
 
-pub fn run_start(overrides: RelayOverrides, no_browser: bool, portable: bool) -> ExitCode {
+pub fn run_start(
+    overrides: RelayOverrides,
+    no_browser: bool,
+    portable: bool,
+    background: bool,
+) -> ExitCode {
     let mut config = match RelayConfig::from_env() {
         Ok(cfg) => cfg,
         Err(err) => {
@@ -198,6 +216,10 @@ pub fn run_start(overrides: RelayOverrides, no_browser: bool, portable: bool) ->
             return ExitCode::FAILURE;
         }
     };
+
+    if background {
+        return run_start_background(&config, &overrides, probe_addr, &browser_url, no_browser);
+    }
 
     if TcpStream::connect_timeout(&probe_addr, PORT_CHECK_TIMEOUT).is_ok() {
         if is_nulldrop_relay(probe_addr) {
@@ -275,7 +297,167 @@ pub fn run_start(overrides: RelayOverrides, no_browser: bool, portable: bool) ->
     })
 }
 
-pub fn run_relay_serve(overrides: RelayOverrides) -> ExitCode {
+fn run_start_background(
+    config: &RelayConfig,
+    overrides: &RelayOverrides,
+    probe_addr: SocketAddr,
+    browser_url: &str,
+    no_browser: bool,
+) -> ExitCode {
+    if let Some(existing) = read_pid_file(&config.data_dir) {
+        if !is_pid_alive(existing.pid) {
+            remove_pid_file(&config.data_dir);
+        }
+    }
+
+    if TcpStream::connect_timeout(&probe_addr, PORT_CHECK_TIMEOUT).is_ok() {
+        if is_nulldrop_relay(probe_addr) {
+            if let Some(existing) = read_pid_file(&config.data_dir) {
+                println!(
+                    "NullDrop relay is already running at {browser_url} (PID {} from {})",
+                    existing.pid,
+                    pid_file_path(&config.data_dir).display()
+                );
+            } else {
+                println!("NullDrop relay is already running at {browser_url}");
+            }
+            if !no_browser {
+                open_browser(browser_url);
+            }
+            return ExitCode::SUCCESS;
+        }
+        eprintln!(
+            "Port {} is in use by another process. Use --port <M> to pick a different port.",
+            probe_addr.port()
+        );
+        return ExitCode::from(2);
+    }
+
+    if let Err(err) = fs::create_dir_all(&config.data_dir) {
+        eprintln!(
+            "error: failed to create data dir {}: {err}",
+            config.data_dir.display()
+        );
+        return ExitCode::FAILURE;
+    }
+
+    let log_path = log_file_path(&config.data_dir);
+    let log_out = match OpenOptions::new().create(true).append(true).open(&log_path) {
+        Ok(f) => f,
+        Err(err) => {
+            eprintln!(
+                "error: failed to open log file {}: {err}",
+                log_path.display()
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    let log_err = match log_out.try_clone() {
+        Ok(f) => f,
+        Err(err) => {
+            eprintln!("error: failed to clone log handle: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let exe_path = match env::current_exe() {
+        Ok(p) => p,
+        Err(err) => {
+            eprintln!("error: cannot locate current executable: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mut cmd = Command::new(&exe_path);
+    cmd.args(["relay", "serve", "--detached"]);
+    if let Some(p) = overrides.port {
+        cmd.args(["--port", &p.to_string()]);
+    }
+    if let Some(v) = overrides.max_drop_bytes {
+        cmd.args(["--max-drop-bytes", &v.to_string()]);
+    }
+    if let Some(v) = overrides.max_total_bytes {
+        cmd.args(["--max-total-bytes", &v.to_string()]);
+    }
+    if let Some(v) = overrides.max_claim_secs {
+        cmd.args(["--max-claim-secs", &v.to_string()]);
+    }
+    if let Some(v) = overrides.unclaimed_ttl_secs {
+        cmd.args(["--unclaimed-ttl-secs", &v.to_string()]);
+    }
+    cmd.env("NULLDROP_DATA_DIR", &config.data_dir);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::from(log_out))
+        .stderr(Stdio::from(log_err));
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW);
+    }
+
+    let child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(err) => {
+            eprintln!("error: failed to spawn background relay: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let child_pid = child.id();
+
+    let mut ready = false;
+    for _ in 0..READY_POLL_ATTEMPTS {
+        if is_nulldrop_relay(probe_addr) {
+            ready = true;
+            break;
+        }
+        thread::sleep(READY_POLL_INTERVAL);
+    }
+
+    if !ready {
+        eprintln!(
+            "error: background relay failed to start on {browser_url} within 5s (see {})",
+            log_path.display()
+        );
+        if let Ok(log_text) = fs::read_to_string(&log_path) {
+            let tail: Vec<&str> = log_text.lines().rev().take(15).collect();
+            for line in tail.into_iter().rev() {
+                eprintln!("  {line}");
+            }
+        }
+        return ExitCode::FAILURE;
+    }
+
+    let started_at = OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string());
+    let pid_info = PidFile {
+        pid: child_pid,
+        port: probe_addr.port(),
+        started_at,
+        exe_path: exe_path.to_string_lossy().to_string(),
+    };
+    if let Err(err) = write_pid_file(&config.data_dir, &pid_info) {
+        eprintln!("warning: relay started (PID {child_pid}) but failed to write PID file: {err}");
+    }
+
+    println!("NullDrop relay started in background at {browser_url} (PID {child_pid})");
+    if !no_browser {
+        open_browser(browser_url);
+    }
+    ExitCode::SUCCESS
+}
+
+pub fn run_relay_serve(overrides: RelayOverrides, detached: bool) -> ExitCode {
+    #[cfg(unix)]
+    if detached {
+        let _ = nix::unistd::setsid();
+    }
+    #[cfg(not(unix))]
+    let _ = detached;
+
     init_tracing();
 
     let mut config = match RelayConfig::from_env() {

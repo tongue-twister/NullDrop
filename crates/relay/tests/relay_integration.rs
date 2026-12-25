@@ -427,8 +427,8 @@ async fn unclaimed_ttl_expiry_deletes_rows_and_unlinks_file() {
     assert_eq!(s, StatusCode::OK);
     assert!(h.state.store.blob_path(&key.db_key).exists());
 
-    // Advance past 86400s unclaimed TTL
-    h.clock.advance(86_400);
+    // Advance past 172800s (48h) default unclaimed TTL
+    h.clock.advance(172_800);
     let report = h.state.sweep_expired(h.clock.now_secs()).unwrap();
     assert_eq!(report.drops_deleted, 1);
     assert!(!h.state.store.blob_path(&key.db_key).exists());
@@ -952,7 +952,7 @@ async fn sweep_handles_already_removed_blob_and_cleans_other_drops_and_challenge
     let _ = h.get_challenge(ip_v4(42)).await;
 
     // Advance past unclaimed TTL (and PoW TTL)
-    h.clock.advance(86_400);
+    h.clock.advance(172_800);
     let report = h.state.sweep_expired(h.clock.now_secs()).unwrap();
     assert_eq!(report.drops_deleted, 2);
     assert_eq!(report.challenges_deleted, 1);
@@ -1173,7 +1173,7 @@ async fn non_canonical_drop_id_and_expired_put_delete_sync_cleanup() {
     assert!(h.state.store.blob_path(&key_del.db_key).exists());
 
     // Expire both drops
-    h.clock.advance(86_400);
+    h.clock.advance(172_800);
 
     let (s, _, bytes) = h
         .send(h.req_from(
@@ -1598,4 +1598,61 @@ async fn get_chunk_missing_blob_returns_404_not_500() {
     assert_eq!(s, StatusCode::NOT_FOUND);
     let v: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(v["error"]["code"], "DROP_NOT_FOUND");
+}
+
+#[tokio::test]
+async fn post_drops_returns_expires_at_and_final_put_sets_header() {
+    let h = TestHarness::default_fast_pow();
+    let ip = ip_v4(109);
+    let now = h.clock.now_secs();
+
+    let (nonce, diff) = h.get_challenge(ip).await;
+    let counter = solve_pow(&nonce, diff);
+    let body = serde_json::json!({ "pow": { "nonce": nonce, "counter": counter } }).to_string();
+    let (s, _, bytes) = h
+        .send(h.req_from(Method::POST, "/v1/drops", ip, Body::from(body)))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    let drop_id = v["data"]["drop_id"].as_str().unwrap().to_string();
+    let post_expires = v["data"]["expires_at"]
+        .as_str()
+        .expect("POST /v1/drops must include expires_at");
+    let post_dt =
+        time::OffsetDateTime::parse(post_expires, &time::format_description::well_known::Rfc3339)
+            .expect("valid RFC3339 expires_at");
+    assert_eq!(post_dt.unix_timestamp(), now + 172_800);
+
+    // Non-final PUT does not need X-Drop-Expires-At header
+    let (s, headers, _) = h
+        .send(h.req_from(
+            Method::PUT,
+            &format!("/v1/drops/{drop_id}/chunks/0"),
+            ip,
+            Body::from(vec![1u8; 32]),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(headers.get("x-drop-expires-at").is_none());
+
+    // Advance 100s, then final PUT sets X-Drop-Expires-At to (now + 100 + 172_800)
+    h.clock.advance(100);
+    let (s, headers, _) = h
+        .send(h.req_from(
+            Method::PUT,
+            &format!("/v1/drops/{drop_id}/chunks/1?final=true"),
+            ip,
+            Body::from(vec![2u8; 32]),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let put_expires = headers
+        .get("x-drop-expires-at")
+        .expect("final PUT must include X-Drop-Expires-At")
+        .to_str()
+        .unwrap();
+    let put_dt =
+        time::OffsetDateTime::parse(put_expires, &time::format_description::well_known::Rfc3339)
+            .expect("valid RFC3339 header");
+    assert_eq!(put_dt.unix_timestamp(), now + 100 + 172_800);
 }
