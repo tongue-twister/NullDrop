@@ -1,7 +1,8 @@
 name: Release
 
 # Builds the v1.3.0+ single `nulldrop` executable (CLI + launcher + relay +
-# embedded web UI) per platform and attaches it to the GitHub Release.
+# embedded web UI) and the `nulldrop-license` operator binary per platform and
+# attaches them to the GitHub Release.
 
 on:
   push:
@@ -98,6 +99,10 @@ jobs:
         shell: bash
         run: cargo build --release --locked --target "$TARGET" -p nulldrop-cli --bin nulldrop
 
+      - name: Build nulldrop-license
+        shell: bash
+        run: cargo build --release --locked --target "$TARGET" -p nulldrop-license --bin nulldrop-license
+
       - name: Determine version
         shell: bash
         env:
@@ -116,23 +121,27 @@ jobs:
           fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
-      - name: Rename binary
+      - name: Rename binaries
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p out
           OUT="out/nulldrop-${VERSION}-${SUFFIX}${EXT}"
+          OUT_LICENSE="out/nulldrop-license-${VERSION}-${SUFFIX}${EXT}"
           cp "target/${TARGET}/release/nulldrop${EXT}" "$OUT"
+          cp "target/${TARGET}/release/nulldrop-license${EXT}" "$OUT_LICENSE"
           if [ "$RUNNER_OS" != "Windows" ]; then
-            chmod +x "$OUT"
+            chmod +x "$OUT" "$OUT_LICENSE"
           fi
           ls -la out
 
-      - name: Upload binary
+      - name: Upload binaries
         uses: actions/upload-artifact@v4
         with:
           name: nulldrop-${{ matrix.suffix }}
-          path: out/nulldrop-*
+          path: |
+            out/nulldrop-[0-9]*
+            out/nulldrop-license-*
           if-no-files-found: error
           retention-days: 7
 
@@ -165,7 +174,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/nulldrop-*
+            dist/nulldrop-[0-9]*
+            dist/nulldrop-license-*
             dist/LICENSE
             dist/SHA256SUMS.txt
           generate_release_notes: true
