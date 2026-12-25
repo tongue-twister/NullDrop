@@ -429,7 +429,8 @@ pub fn run_send(opts: SendOptions, interrupted: &AtomicBool) -> Result<(), CliEr
                 }
                 Ok(PutChunkBatchOutcome::OutOfOrder {
                     expected_index: Some(exp),
-                }) if exp == start_idx + count => {
+                    retried,
+                }) if exp == start_idx + count && (retried || first_resumed_chunk) => {
                     // Lost-ack recovery: relay already committed this exact batch.
                     first_resumed_chunk = false;
                     acked_wire_bytes = acked_wire_bytes.saturating_add(batch_wire_bytes);
@@ -441,7 +442,9 @@ pub fn run_send(opts: SendOptions, interrupted: &AtomicBool) -> Result<(), CliEr
                         last_state_write = Instant::now();
                     }
                 }
-                Ok(PutChunkBatchOutcome::OutOfOrder { expected_index }) if first_resumed_chunk => {
+                Ok(PutChunkBatchOutcome::OutOfOrder { expected_index, .. })
+                    if first_resumed_chunk =>
+                {
                     first_resumed_chunk = false;
                     let target_idx = match expected_index {
                         Some(exp) if exp > start_idx && exp <= total_chunks => exp,
@@ -490,7 +493,10 @@ pub fn run_send(opts: SendOptions, interrupted: &AtomicBool) -> Result<(), CliEr
                         "chunk index out of order".to_string(),
                     ));
                 }
-                Ok(PutChunkBatchOutcome::DropFinalized { expires_at }) if is_final => {
+                Ok(PutChunkBatchOutcome::DropFinalized {
+                    expires_at,
+                    retried,
+                }) if is_final && (retried || first_resumed_chunk) => {
                     // Lost-ack recovery on final batch.
                     if let Some(exp) = expires_at {
                         drop_expires_at = Some(exp);

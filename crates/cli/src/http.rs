@@ -81,8 +81,14 @@ pub enum PutChunkOutcome {
 #[derive(Debug)]
 pub enum PutChunkBatchOutcome {
     Ok(PutChunkResponse),
-    OutOfOrder { expected_index: Option<u32> },
-    DropFinalized { expires_at: Option<String> },
+    OutOfOrder {
+        expected_index: Option<u32>,
+        retried: bool,
+    },
+    DropFinalized {
+        expires_at: Option<String>,
+        retried: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -349,12 +355,17 @@ impl RelayHttpClient {
                         .map(|v| v.trim().to_string())
                         .filter(|v| !v.is_empty());
                     let (code, message, expected_index) = parse_error_envelope(status, resp);
+                    let retried = attempt > 0;
                     if status == 409 && code == "CHUNK_OUT_OF_ORDER" {
-                        return Ok(PutChunkBatchOutcome::OutOfOrder { expected_index });
+                        return Ok(PutChunkBatchOutcome::OutOfOrder {
+                            expected_index,
+                            retried,
+                        });
                     }
                     if status == 409 && code == "DROP_FINALIZED" {
                         return Ok(PutChunkBatchOutcome::DropFinalized {
                             expires_at: header_expires_at,
+                            retried,
                         });
                     }
                     if status == 429 && attempt < MAX_RETRIES {

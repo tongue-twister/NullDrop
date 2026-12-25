@@ -836,3 +836,145 @@ async fn batch_size_flag() {
     assert!(recv_out.status.success());
     assert_eq!(sha256_file(&dst), expected_sha);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn batch_first_attempt_409_not_treated_as_success() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let cfg = RelayConfig {
+        data_dir: data_dir.path().to_path_buf(),
+        pow_difficulty: 4,
+        pow_adaptive_threshold: 10_000,
+        pow_max_difficulty: 8,
+        max_batch_chunks: 4,
+        max_drop_bytes: 16 * 1024 * 1024,
+        disable_ip_rate_limit: true,
+        ..RelayConfig::default()
+    };
+    cfg.validate().expect("valid config");
+    let clock: Arc<dyn nulldrop_relay::Clock> = Arc::new(SystemClock);
+    let state = AppState::new(cfg, clock).expect("AppState::new");
+
+    // Middleware that returns a synthetic 409 CHUNK_OUT_OF_ORDER with expected_index = start + count
+    // on the very FIRST batch PUT attempt (no prior transport error).
+    let injected = Arc::new(AtomicBool::new(false));
+    let inj_c = Arc::clone(&injected);
+    let router = build_router(state).layer(middleware::from_fn(move |req: Request, next: Next| {
+        let inj = Arc::clone(&inj_c);
+        async move {
+            let is_first_batch_put = req.method() == axum::http::Method::PUT
+                && req
+                    .uri()
+                    .path_and_query()
+                    .map(|pq| pq.as_str().contains("/chunks?start=0&count=4"))
+                    .unwrap_or(false);
+            if is_first_batch_put
+                && inj
+                    .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+            {
+                let body = r#"{"data":null,"error":{"code":"CHUNK_OUT_OF_ORDER","message":"chunk index does not match next expected index","expected_index":4},"meta":{}}"#;
+                return Response::builder()
+                    .status(axum::http::StatusCode::CONFLICT)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap();
+            }
+            next.run(req).await
+        }
+    }));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind relay");
+    let addr = listener.local_addr().expect("local_addr");
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async {
+            let _ = rx.await;
+        })
+        .await;
+    });
+
+    let tmp = TempDir::new().unwrap();
+    let state_dir = tmp.path().join("state");
+    let src = tmp.path().join("first409.bin");
+    // 512 KiB = ~8 chunks -> first batch is start=0&count=4.
+    write_test_file(&src, 512 * 1024);
+
+    let host = format!("http://{addr}");
+    let send_out = run_cli(
+        &[
+            "send",
+            src.to_str().unwrap(),
+            "--host",
+            &host,
+            "--no-tor",
+            "--no-resume",
+            "--json",
+        ],
+        &state_dir,
+    );
+    let _ = tx.send(());
+
+    assert!(injected.load(Ordering::SeqCst), "expected 409 injection");
+    assert!(
+        !send_out.status.success(),
+        "first-attempt 409 must fail, not silently succeed; stdout={}",
+        String::from_utf8_lossy(&send_out.stdout)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn batch_retried_409_treated_as_success() {
+    let relay = TestRelay::start(4, 16 * 1024 * 1024).await;
+    let proxy = LostAckProxy::start(relay.addr, "PUT /v1/drops/");
+    let tmp = TempDir::new().unwrap();
+    let state_dir = tmp.path().join("state");
+    let src = tmp.path().join("retried409.bin");
+    let dst = tmp.path().join("retried409_out.bin");
+
+    // 512 KiB = ~8 chunks -> 2 batches of 4; --no-resume ensures first_resumed_chunk is false
+    // so recovery relies strictly on retried == true after the dropped TCP response.
+    let expected_sha = write_test_file(&src, 512 * 1024);
+    let host = proxy.base_url();
+
+    let send_out = run_cli(
+        &[
+            "send",
+            src.to_str().unwrap(),
+            "--host",
+            &host,
+            "--no-tor",
+            "--no-resume",
+            "--json",
+        ],
+        &state_dir,
+    );
+    assert!(
+        send_out.status.success(),
+        "retried 409 after lost ack must succeed: {}",
+        String::from_utf8_lossy(&send_out.stderr)
+    );
+    assert_eq!(proxy.dropped_count.load(Ordering::SeqCst), 1);
+    let send_json: Value = serde_json::from_slice(&send_out.stdout).unwrap();
+    let share_url = send_json["url"].as_str().unwrap().to_string();
+
+    let recv_out = run_cli(
+        &[
+            "receive",
+            &share_url,
+            "-o",
+            dst.to_str().unwrap(),
+            "--no-tor",
+            "--no-resume",
+            "--json",
+        ],
+        &state_dir,
+    );
+    assert!(recv_out.status.success());
+    assert_eq!(sha256_file(&dst), expected_sha);
+}

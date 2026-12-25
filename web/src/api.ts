@@ -21,6 +21,7 @@ export class RelayHttpError extends Error {
   public readonly retryAfterSecs: number | null;
   public readonly expectedIndex: number | null;
   public readonly expiresAt: string | null;
+  public readonly retried: boolean;
 
   constructor(
     status: number,
@@ -28,7 +29,8 @@ export class RelayHttpError extends Error {
     message: string,
     retryAfterSecs: number | null = null,
     expectedIndex: number | null = null,
-    expiresAt: string | null = null
+    expiresAt: string | null = null,
+    retried = false
   ) {
     super(message);
     this.status = status;
@@ -36,6 +38,7 @@ export class RelayHttpError extends Error {
     this.retryAfterSecs = retryAfterSecs;
     this.expectedIndex = expectedIndex;
     this.expiresAt = expiresAt;
+    this.retried = retried;
   }
 }
 
@@ -119,7 +122,10 @@ function parseRetryAfter(resp: Response): number | null {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 }
 
-async function parseErrorResponse(resp: Response): Promise<RelayHttpError> {
+async function parseErrorResponse(
+  resp: Response,
+  retried = false
+): Promise<RelayHttpError> {
   const retryAfter = parseRetryAfter(resp);
   const expiresAt = resp.headers.get("X-Drop-Expires-At");
   try {
@@ -133,7 +139,8 @@ async function parseErrorResponse(resp: Response): Promise<RelayHttpError> {
         typeof json.error.expected_index === "number"
           ? json.error.expected_index
           : null,
-        expiresAt
+        expiresAt,
+        retried
       );
     }
   } catch {
@@ -145,7 +152,8 @@ async function parseErrorResponse(resp: Response): Promise<RelayHttpError> {
     `HTTP ${resp.status}`,
     retryAfter,
     null,
-    expiresAt
+    expiresAt,
+    retried
   );
 }
 
@@ -183,7 +191,7 @@ async function fetchWithRetry(
         return resp;
       }
 
-      const err = await parseErrorResponse(resp);
+      const err = await parseErrorResponse(resp, attempt > 0);
       if (!isRetryableStatus(resp.status) || attempt >= maxRetries) {
         throw err;
       }

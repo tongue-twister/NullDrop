@@ -327,14 +327,14 @@ impl Store {
             });
         }
 
-        let max_chunks = self.config.max_drop_bytes / 65_536 + 4;
-        if row.chunk_count >= max_chunks {
-            return Err(ApiError::ChunkCountCapReached);
-        }
-
         if u64::from(index) != row.chunk_count {
             let expected_index = u32::try_from(row.chunk_count).unwrap_or(u32::MAX);
             return Err(ApiError::ChunkOutOfOrder { expected_index });
+        }
+
+        let max_chunks = self.config.max_drop_bytes / 65_536 + 4;
+        if row.chunk_count >= max_chunks {
+            return Err(ApiError::ChunkCountCapReached);
         }
 
         let new_total = row
@@ -459,6 +459,11 @@ impl Store {
             });
         }
 
+        if u64::from(start) != row.chunk_count {
+            let expected_index = u32::try_from(row.chunk_count).unwrap_or(u32::MAX);
+            return Err(ApiError::ChunkOutOfOrder { expected_index });
+        }
+
         let max_chunks = self.config.max_drop_bytes / 65_536 + 4;
         if row
             .chunk_count
@@ -466,11 +471,6 @@ impl Store {
             .map_or(true, |n| n > max_chunks)
         {
             return Err(ApiError::ChunkCountCapReached);
-        }
-
-        if u64::from(start) != row.chunk_count {
-            let expected_index = u32::try_from(row.chunk_count).unwrap_or(u32::MAX);
-            return Err(ApiError::ChunkOutOfOrder { expected_index });
         }
 
         let new_total = row

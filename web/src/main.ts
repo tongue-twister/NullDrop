@@ -445,11 +445,13 @@ export async function sendFile(
         } catch (err) {
           const isLostAckNonFinal =
             err instanceof RelayHttpError &&
+            err.retried === true &&
             err.status === 409 &&
             err.code === "CHUNK_OUT_OF_ORDER" &&
             err.expectedIndex === startIdx + count;
           const isLostAckFinal =
             err instanceof RelayHttpError &&
+            err.retried === true &&
             err.status === 409 &&
             err.code === "DROP_FINALIZED" &&
             isFinal;

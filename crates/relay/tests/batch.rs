@@ -587,3 +587,224 @@ fn config_validates_max_batch_chunks_bounds() {
     cfg.max_batch_chunks = 256;
     assert!(cfg.validate().is_ok());
 }
+
+#[tokio::test]
+async fn batch_put_count_zero_returns_400() {
+    let h = BatchHarness::default_fast_pow();
+    let (drop_id, _) = h.create_drop().await;
+
+    let req = h.req(
+        Method::PUT,
+        &format!("/v1/drops/{drop_id}/chunks?start=0&count=0"),
+        Body::empty(),
+    );
+    let (status, _, bytes) = h.send(req).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "BAD_REQUEST");
+}
+
+#[tokio::test]
+async fn batch_put_len_zero_in_body_returns_413() {
+    let h = BatchHarness::default_fast_pow();
+    let (drop_id, _) = h.create_drop().await;
+
+    let body = 0u32.to_be_bytes().to_vec();
+    let req = h.req(
+        Method::PUT,
+        &format!("/v1/drops/{drop_id}/chunks?start=0&count=1"),
+        Body::from(body),
+    );
+    let (status, _, bytes) = h.send(req).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "CHUNK_TOO_LARGE");
+}
+
+#[tokio::test]
+async fn batch_put_missing_start_query_returns_400() {
+    let h = BatchHarness::default_fast_pow();
+    let (drop_id, _) = h.create_drop().await;
+
+    let body = encode_batch(&[b"c0"]);
+    let req = h.req(
+        Method::PUT,
+        &format!("/v1/drops/{drop_id}/chunks?count=1"),
+        Body::from(body),
+    );
+    let (status, _, bytes) = h.send(req).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "BAD_REQUEST");
+}
+
+#[tokio::test]
+async fn batch_put_missing_count_query_returns_400() {
+    let h = BatchHarness::default_fast_pow();
+    let (drop_id, _) = h.create_drop().await;
+
+    let body = encode_batch(&[b"c0"]);
+    let req = h.req(
+        Method::PUT,
+        &format!("/v1/drops/{drop_id}/chunks?start=0"),
+        Body::from(body),
+    );
+    let (status, _, bytes) = h.send(req).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "BAD_REQUEST");
+}
+
+#[tokio::test]
+async fn batch_put_invalid_start_non_numeric_returns_400() {
+    let h = BatchHarness::default_fast_pow();
+    let (drop_id, _) = h.create_drop().await;
+
+    let body = encode_batch(&[b"c0"]);
+    let req = h.req(
+        Method::PUT,
+        &format!("/v1/drops/{drop_id}/chunks?start=abc&count=1"),
+        Body::from(body),
+    );
+    let (status, _, bytes) = h.send(req).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "BAD_REQUEST");
+}
+
+#[tokio::test]
+async fn batch_put_mid_batch_validation_failure_is_atomic() {
+    let h = BatchHarness::default_fast_pow();
+    let (drop_id, _) = h.create_drop().await;
+
+    // Seed chunk 0 so the blob file exists on disk.
+    let seed = encode_batch(&[b"initial-chunk-0"]);
+    let req = h.req(
+        Method::PUT,
+        &format!("/v1/drops/{drop_id}/chunks?start=0&count=1"),
+        Body::from(seed),
+    );
+    assert_eq!(h.send(req).await.0, StatusCode::OK);
+
+    let drops_dir = h._dir.path().join("drops");
+    let blob_path = std::fs::read_dir(&drops_dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let blob_before = std::fs::read(&blob_path).unwrap();
+
+    // Send batch at start=1 with chunk 1 valid and chunk 2 invalid (len > 65592).
+    let oversized = vec![0xBB; MAX_CHUNK_BYTES + 1];
+    let bad_batch = encode_batch(&[b"valid-chunk-1", &oversized]);
+    let req = h.req(
+        Method::PUT,
+        &format!("/v1/drops/{drop_id}/chunks?start=1&count=2"),
+        Body::from(bad_batch),
+    );
+    let (status, _, bytes) = h.send(req).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "CHUNK_TOO_LARGE");
+
+    // Blob file must be completely unchanged (same size and exact bytes).
+    let blob_after = std::fs::read(&blob_path).unwrap();
+    assert_eq!(blob_after.len(), blob_before.len());
+    assert_eq!(blob_after, blob_before);
+
+    // 0 rows added: next expected index must still be 1.
+    let probe = encode_batch(&[b"probe"]);
+    let req = h.req(
+        Method::PUT,
+        &format!("/v1/drops/{drop_id}/chunks?start=2&count=1"),
+        Body::from(probe),
+    );
+    let (status, _, bytes) = h.send(req).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "CHUNK_OUT_OF_ORDER");
+    assert_eq!(v["error"]["expected_index"], 1);
+}
+
+#[tokio::test]
+async fn batch_put_concurrent_race_serialized() {
+    let h = Arc::new(BatchHarness::default_fast_pow());
+    let (drop_id, _) = h.create_drop().await;
+
+    let body = encode_batch(&[b"c0", b"c1", b"c2"]);
+    let uri = format!("/v1/drops/{drop_id}/chunks?start=0&count=3");
+
+    let h1 = Arc::clone(&h);
+    let u1 = uri.clone();
+    let b1 = body.clone();
+    let t1 = tokio::spawn(async move {
+        let req = h1.req(Method::PUT, &u1, Body::from(b1));
+        h1.send(req).await
+    });
+
+    let h2 = Arc::clone(&h);
+    let u2 = uri;
+    let b2 = body;
+    let t2 = tokio::spawn(async move {
+        let req = h2.req(Method::PUT, &u2, Body::from(b2));
+        h2.send(req).await
+    });
+
+    let (r1, r2) = tokio::join!(t1, t2);
+    let (s1, _, bytes1) = r1.unwrap();
+    let (s2, _, bytes2) = r2.unwrap();
+
+    let (ok_count, conflict_bytes) = match (s1, s2) {
+        (StatusCode::OK, StatusCode::CONFLICT) => (1, bytes2),
+        (StatusCode::CONFLICT, StatusCode::OK) => (1, bytes1),
+        other => panic!("expected one 200 OK and one 409 Conflict, got {:?}", other),
+    };
+    assert_eq!(ok_count, 1);
+    let v: Value = serde_json::from_slice(&conflict_bytes).unwrap();
+    assert_eq!(v["error"]["code"], "CHUNK_OUT_OF_ORDER");
+    assert_eq!(v["error"]["expected_index"], 3);
+}
+
+#[tokio::test]
+async fn batch_put_near_max_chunks_retry_returns_409_not_413() {
+    // max_drop_bytes = 2 * 65_536 -> max_chunks = 2 + 4 = 6.
+    let h = BatchHarness::new(RelayConfig {
+        pow_difficulty: 4,
+        max_drop_bytes: 2 * 65_536,
+        max_batch_chunks: 4,
+        ..RelayConfig::default()
+    });
+    let (drop_id, _) = h.create_drop().await;
+
+    // Upload first non-final batch of 4 chunks (chunk_count becomes 4).
+    let batch0 = encode_batch(&[b"c0", b"c1", b"c2", b"c3"]);
+    let req = h.req(
+        Method::PUT,
+        &format!("/v1/drops/{drop_id}/chunks?start=0&count=4"),
+        Body::from(batch0.clone()),
+    );
+    assert_eq!(h.send(req).await.0, StatusCode::OK);
+
+    // Retry the same batch (4 + 4 = 8 > max_chunks = 6): must return 409 CHUNK_OUT_OF_ORDER
+    // with expected_index = 4 (NOT 413 CHUNK_TOO_LARGE) so lost-ack recovery works.
+    let req = h.req(
+        Method::PUT,
+        &format!("/v1/drops/{drop_id}/chunks?start=0&count=4"),
+        Body::from(batch0),
+    );
+    let (status, _, bytes) = h.send(req).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "CHUNK_OUT_OF_ORDER");
+    assert_eq!(v["error"]["expected_index"], 4);
+
+    // Finish remaining 2 chunks at start=4 (4 + 2 == max_chunks = 6) with final=true.
+    let batch1 = encode_batch(&[b"c4", b"c5"]);
+    let req = h.req(
+        Method::PUT,
+        &format!("/v1/drops/{drop_id}/chunks?start=4&count=2&final=true"),
+        Body::from(batch1),
+    );
+    assert_eq!(h.send(req).await.0, StatusCode::OK);
+}

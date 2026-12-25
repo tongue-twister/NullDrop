@@ -548,3 +548,100 @@ describe("Send warning background options visibility (v1.6.0)", () => {
     }
   });
 });
+
+describe("Batch lost-ack retry gate (v1.6.5)", () => {
+  it("sets retried=false on first-attempt 409 and retried=true after a transport retry", async () => {
+    const origFetch = globalThis.fetch;
+    const client = new apiMod.RelayClient("http://127.0.0.1:8080");
+    const make409 = (code, expectedIndex, expiresAt) =>
+      new Response(
+        JSON.stringify({
+          data: null,
+          error: {
+            code,
+            message: "conflict",
+            ...(expectedIndex !== undefined
+              ? { expected_index: expectedIndex }
+              : {}),
+          },
+          meta: {},
+        }),
+        {
+          status: 409,
+          headers: {
+            "Content-Type": "application/json",
+            ...(expiresAt ? { "X-Drop-Expires-At": expiresAt } : {}),
+          },
+        }
+      );
+
+    try {
+      // 1. First-attempt 409 CHUNK_OUT_OF_ORDER -> retried === false
+      globalThis.fetch = async () => make409("CHUNK_OUT_OF_ORDER", 4);
+      await assert.rejects(
+        () =>
+          client.batchPutChunks(
+            "AAAAAAAAAAAAAAAAAAAAAA",
+            0,
+            4,
+            new Uint8Array([0, 0, 0, 1, 0xaa]),
+            false
+          ),
+        (err) =>
+          err instanceof apiMod.RelayHttpError &&
+          err.status === 409 &&
+          err.code === "CHUNK_OUT_OF_ORDER" &&
+          err.expectedIndex === 4 &&
+          err.retried === false
+      );
+
+      // 2. Transport error on attempt 0, then 409 CHUNK_OUT_OF_ORDER on attempt 1 -> retried === true
+      let calls = 0;
+      globalThis.fetch = async () => {
+        calls++;
+        if (calls === 1) {
+          throw new TypeError("network reset");
+        }
+        return make409("CHUNK_OUT_OF_ORDER", 4);
+      };
+      await assert.rejects(
+        () =>
+          client.batchPutChunks(
+            "AAAAAAAAAAAAAAAAAAAAAA",
+            0,
+            4,
+            new Uint8Array([0, 0, 0, 1, 0xaa]),
+            false
+          ),
+        (err) =>
+          err instanceof apiMod.RelayHttpError &&
+          err.status === 409 &&
+          err.code === "CHUNK_OUT_OF_ORDER" &&
+          err.expectedIndex === 4 &&
+          err.retried === true
+      );
+      assert.equal(calls, 2);
+
+      // 3. First-attempt 409 DROP_FINALIZED -> retried === false
+      globalThis.fetch = async () =>
+        make409("DROP_FINALIZED", undefined, "2026-12-26T00:00:00Z");
+      await assert.rejects(
+        () =>
+          client.batchPutChunks(
+            "AAAAAAAAAAAAAAAAAAAAAA",
+            0,
+            1,
+            new Uint8Array([0, 0, 0, 1, 0xaa]),
+            true
+          ),
+        (err) =>
+          err instanceof apiMod.RelayHttpError &&
+          err.status === 409 &&
+          err.code === "DROP_FINALIZED" &&
+          err.retried === false
+      );
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+});
