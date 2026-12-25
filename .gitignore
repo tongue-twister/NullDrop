@@ -5,3 +5,5 @@ crates/crypto/pkg/
 *.db
 *.db-*
 .env*
+
+web/test-results/
