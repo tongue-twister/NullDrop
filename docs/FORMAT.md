@@ -224,6 +224,8 @@ The relay crate may depend on exactly these crates (workspace-pinned):
     hex                (workspace)
     thiserror          (workspace)
     zeroize            (workspace)
+    ring               0.17.x
+    nulldrop-license   (path)
 
 Dev-dependencies: tower 0.5.x (features: util), tempfile 3.x.
 
@@ -272,6 +274,8 @@ Runtime:
     zeroize          (workspace)
     thiserror        (workspace)
     time             (workspace)
+    ring             (workspace, 0.17.x)
+    nulldrop-license (path)
 
 Dev-dependencies (tests only; NOT in `[dependencies]`, so the `nulldrop`
 binary remains synchronous with no async runtime):
@@ -313,6 +317,22 @@ Notes:
   CLI HTTP client paths (`send`, `receive`, `cancel`, and single-instance
   probes) continue to use `ureq` only.
 
-Any addition to §9.1, §9.2, §9.3, §9.4, or §9.5 requires a human-approved
+### 9.6 License crate (`crates/license`, v1.7.0)
+
+The license crate (`crates/license`) provides shared Ed25519 license
+verification/parsing (`nulldrop_license` library) and the offline operator
+issuance CLI (`nulldrop-license` binary). It may depend on:
+
+    ring       0.17.x (already present in Cargo.lock via rustls)
+    serde      (workspace, features: derive)
+    serde_json (workspace)
+    base64     (workspace)
+    time       (workspace)
+    getrandom  (workspace)
+    zeroize    (workspace)
+    thiserror  (workspace)
+    clap       (workspace)
+
+Any addition to §9.1, §9.2, §9.3, §9.4, §9.5, or §9.6 requires a human-approved
 change to this section, a `Cargo.lock` or `web/package-lock.json` diff
 review, and a `cargo audit --deny warnings` pass (for Rust changes).

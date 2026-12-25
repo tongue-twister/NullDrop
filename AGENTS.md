@@ -33,6 +33,7 @@ A file is claimed once, with a short grace period, then deleted.
 - `crates/crypto/`: chunked AEAD, HKDF, nonce, padding. No I/O.
 - `crates/relay/`: blind storage, claim state machine, TTL, rate limits.
 - `crates/cli/`: nulldrop send / receive.
+- `crates/license/`: Ed25519 license library and `nulldrop-license` operator CLI.
 - `web/`: browser client. Key lives in URL fragment, never sent.
 - `docs/`: THREAT_MODEL.md, FORMAT.md, API.md are normative.
 
@@ -72,6 +73,10 @@ A file is claimed once, with a short grace period, then deleted.
    if the proxy is unreachable the CLI MUST exit with a network error.
    .onion hostnames MUST be rejected unless Tor mode is active.
    socks5:// (local DNS) MUST be rejected; only socks5h:// is accepted.
+10. Relay MUST verify license signature BEFORE base64url-decoding or
+    parsing the payload JSON. Invalid signature -> 403 LICENSE_INVALID
+    before any DB access. `used_licenses` stores `id_hash`
+    (`SHA-256("nulldrop/v1/license-id" || id_bytes)`), never raw `id`.
 
 ## Testing standards
 - Crypto and relay modules: >= 80% line coverage, known-answer vectors.
@@ -86,11 +91,14 @@ A file is claimed once, with a short grace period, then deleted.
   CARGO_BIN_EXE_nulldrop and an in-process nulldrop-relay using a real
   SQLite temp DB; no sleeps; the fault-injecting TCP proxy uses std::net
   only (no new crate).
+- License crate tests must include known-answer roundtrip (issue +
+  verify + tamper rejection).
 
 ## Boundaries (never touch without human approval)
 - docs/THREAT_MODEL.md
-- docs/FORMAT.md §9 (§9.1–§9.4 Dependencies) — additions require human approval.
+- docs/FORMAT.md §9 (§9.1–§9.6 Dependencies) — additions require human approval.
 - crates/crypto/src/format.rs
+- crates/license/**
 - Cargo.lock — any change triggers a review pass.
 - web/package-lock.json — any change triggers a review pass.
 - any */generated/* directory

@@ -7,6 +7,12 @@
 - **A2 — Malicious or compromised relay.** Sees stored ciphertext, drop IDs, sizes, timestamps, claim counts, and peer addresses. Mitigation: key lives in URL fragment only, blind storage, deletion after claim. Deletion is unlink-based; SSD wear-leveling and copy-on-write filesystem remnants are outside the relay's threat model boundary (A2 does not cover physical media recovery).
 - **A3 — Global passive observer.** Can correlate traffic at both endpoints. Mitigation: Tor raises the cost. **This is acknowledged, not solved.** Say so in every UI and doc.
 
+### 1.5 Paid tier (hosted relay) — A4
+- **A4 — License issuer / hosted relay operator.** Issues single-use Ed25519-signed licenses and operates a hosted relay (e.g. `nulldrop.com`).
+  - **What A4 sees:** The opaque 16-byte random license `id` (hashed as `SHA-256("nulldrop/v1/license-id" || id_bytes)` in `used_licenses`), drop metadata identical to A2 (hashed drop ID, padded size, timestamps, claim count, peer address), and — via any out-of-band or future (v1.8.0) payment channel — buyer identity associated with a specific license issuance.
+  - **What A4 must never see:** File content, file name, or DEK (unchanged from A2).
+  - **Unlinkability:** Because each license is single-use (`max_uses = 1`) with an independent 16-byte random `id`, drops created from two separate purchases are not linkable to each other or to the same payer on the relay.
+
 ### Post-quantum security of file content
 NullDrop v1 encrypts file content with AES-256-GCM keyed by a 32-byte random DEK delivered out-of-band via the URL fragment. Under Grover's algorithm a 256-bit symmetric key retains about 128 bits of security, which is PQ-safe for the file content under the current threat model. There is no key-exchange handshake in v1; PQXDH and ML-KEM-768 from Signal-style messaging protocols do not apply to a one-shot symmetric drop. If a future version adds receiver-addressed drops or interactive key exchange, that is a v2 wire-format change and out of scope for the v1 MVP. PQ crypto is therefore deferred out of Phase 05.
 
@@ -37,7 +43,8 @@ File content, file name, encryption key, sender identity, receiver identity, pla
 - The CLI auto-detects a Tor SOCKS proxy on `127.0.0.1:9050` or `127.0.0.1:9150` for non-loopback hosts and routes through it when found. If no Tor is available it prints a warning unless `--no-tor` is passed.
 - Sliding grace renewal on `GET` chunk extends a claimed drop only while the winning claimant is actively downloading, capped by `NULLDROP_MAX_CLAIM_SECS` (default 24h), and never allows a second claim.
 - `--help` includes a concise A3 reminder: global passive traffic correlation is acknowledged; Tor raises the cost, it does not solve it.
+- `--license @file` avoids argv exposure of the license blob; passing `--license` directly in argv is documented as user responsibility (shell history / `ps`).
 
 ## 6. Out of scope for MVP
 - Post-quantum crypto (deferred per the note above; v1 file content is already PQ-safe), addressed ML-KEM-768 drops (v2 wire format), mobile apps, group transfers.
-- Payments, accounts, subscriptions, license codes, Pro tiers, and paywalls (formally closed for v1.x; see BOOTSTRAP.md Part 7). NullDrop is free to use; optional donations are out-of-band and have no runtime impact.
+- Payment processing, accounts, subscriptions, and paywalls (deferred to v1.8.0+). Self-hosted relays remain license-free and free to use; optional donations are out-of-band and have no runtime impact.

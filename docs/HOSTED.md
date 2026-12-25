@@ -95,7 +95,57 @@ reject batch requests (up to ~4.2 MiB with default
 - For severe abuse: temporarily lower `NULLDROP_MAX_TOTAL_BYTES` to force
   expiry of old drops
 
-## Paid tier (v1.7.0+)
+## Licenses (v1.7.0+)
 
-Paid licenses and per-drop TTL are on the v1.7.0+ roadmap. This document
-will be extended when those features ship.
+Hosted relays can accept Ed25519-signed single-use licenses (`ndl1.<payload>.<sig>`)
+for paid tiers (larger drops and up to 90-day unclaimed retention), while
+self-hosted relays remain license-free by default.
+
+### Keypair generation
+
+Generate a dedicated Ed25519 keypair with `nulldrop-license`:
+
+```sh
+nulldrop-license keygen --out-priv /etc/nulldrop/license-privkey.pem --out-pub /etc/nulldrop/license-pubkey.txt
+```
+
+- Keep `license-privkey.pem` offline or on a separate issuance host (`chmod 0600`).
+  Never commit private keys to git.
+- **Environment separation:** Operators MUST generate and use distinct Ed25519
+  keypairs per environment (e.g., staging vs. production) so staging or test
+  licenses cannot be redeemed on production.
+
+### Relay configuration
+
+Set the public key and optional enforcement env vars on the relay:
+
+```sh
+NULLDROP_LICENSE_PUBKEY=@/etc/nulldrop/license-pubkey.txt   # or raw 43-char base64url string
+NULLDROP_REQUIRE_LICENSE=false                              # true to require licenses for all drops
+NULLDROP_LICENSED_MAX_TTL_SECS=7776000                      # 90 days max (range 1..=31536000)
+```
+
+Equivalent CLI flags are also available on `nulldrop start`,
+`nulldrop relay serve`, and `relay serve`:
+`--license-pubkey`, `--require-license`, and `--licensed-max-ttl-secs`.
+
+### Issuing a license
+
+```sh
+nulldrop-license issue \
+  --privkey /etc/nulldrop/license-privkey.pem \
+  --tier pro \
+  --max-ttl 90d \
+  --max-drop-bytes 26843545600 \
+  --valid-days 30 \
+  --out license.txt
+```
+
+Verify a license offline before distributing it:
+
+```sh
+nulldrop-license check @license.txt --pubkey @/etc/nulldrop/license-pubkey.txt
+```
+
+Distribute the license blob out-of-band (e.g., Signal/Monero). Automated
+payment integration is planned for v1.8.0.

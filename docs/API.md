@@ -64,6 +64,11 @@ On error:
 | `400` | `BAD_REQUEST` | Malformed request, invalid `drop_id`, or invalid JSON/query |
 | `400` | `POW_INVALID` | PoW solution malformed or does not meet challenge difficulty |
 | `400` | `POW_EXPIRED` | PoW challenge unknown, expired, or already used |
+| `401` | `LICENSE_REQUIRED` | Relay requires a license (`NULLDROP_REQUIRE_LICENSE=true`) and none was provided |
+| `403` | `LICENSE_INVALID` | License signature invalid, blob malformed, or relay has no license pubkey configured |
+| `403` | `LICENSE_EXPIRED` | License `expires_at` is in the past |
+| `403` | `LICENSE_NOT_YET_VALID` | License `not_before` is in the future |
+| `403` | `LICENSE_USED` | License `id` has already been redeemed |
 | `404` | `DROP_NOT_FOUND` | Drop does not exist (including after row deletion; no tombstones) |
 | `404` | `CHUNK_NOT_FOUND` | Chunk index `>= chunk_count` |
 | `409` | `DROP_NOT_READY` | `POST /claim` attempted while drop is not in `ready` state (e.g. `uploading`) |
@@ -89,7 +94,9 @@ On error:
   refreshes `expires_at = min(now + NULLDROP_UPLOAD_IDLE_SECS, created_at + NULLDROP_MAX_CLAIM_SECS)`.
 - **`ready`**: Entered when a `PUT` chunk carries `?final=true` (requires
   `chunk_count >= 1` including that chunk), resetting
-  `expires_at = now + NULLDROP_UNCLAIMED_TTL_SECS` (default `86400`, 24 hours).
+  `expires_at = now + drop.unclaimed_ttl_secs` (default `172800`, 48 hours for
+  unlicensed drops; up to `min(requested_ttl, license.max_ttl_secs, NULLDROP_LICENSED_MAX_TTL_SECS)`
+  for licensed drops).
   Further `PUT` requests return `409 DROP_FINALIZED`.
 - **`claimed`**: Entered atomically from `ready` via `POST /v1/drops/:id/claim`:
   ```sql
@@ -148,6 +155,7 @@ On error:
 
 | Method | Path | Rate-limit bucket | Purpose |
 |---|---|---|---|
+| `GET` | `/v1/capabilities` | None | Advertise relay license support and tier limits |
 | `POST` | `/v1/pow/challenge` | Challenge | Issue single-use PoW challenge |
 | `POST` | `/v1/drops` | Control | Verify/burn PoW and create drop (`uploading`) |
 | `PUT` | `/v1/drops/:id/chunks/:index` | None | Append contiguous chunk (`?final=true` -> `ready`) |
@@ -181,6 +189,26 @@ Issues a short-lived, single-use proof-of-work challenge stored in SQLite
   window of created drops:
   `difficulty = min(NULLDROP_POW_MAX_DIFFICULTY, NULLDROP_POW_DIFFICULTY + floor(window_count / NULLDROP_POW_ADAPTIVE_THRESHOLD))`.
 
+### 3.1.5 `GET /v1/capabilities`
+Returns public, read-only relay capabilities and limits. No authentication and
+no rate limiting.
+
+- Response `200 OK`:
+  ```json
+  {
+    "data": {
+      "require_license": false,
+      "free_max_ttl_secs": 172800,
+      "licensed_max_ttl_secs": 7776000,
+      "max_drop_bytes": 104857600,
+      "max_total_bytes": 10737418240,
+      "max_batch_chunks": 64
+    },
+    "error": null,
+    "meta": {}
+  }
+  ```
+
 ### 3.2 `POST /v1/drops`
 Creates a new drop in state `uploading`.
 
@@ -190,14 +218,29 @@ Creates a new drop in state `uploading`.
     "pow": {
       "nonce": "<64-char hex>",
       "counter": 12345
-    }
+    },
+    "ttl_secs": 2592000,
+    "license": "ndl1.<payload_b64>.<sig_b64>"
   }
   ```
+  `ttl_secs` and `license` are optional.
+  - When `license` is present, the relay verifies the Ed25519 signature before
+    base64url-decoding or parsing the payload JSON (see §7). Effective per-drop
+    `max_drop_bytes = payload.max_drop_bytes`, and effective
+    `unclaimed_ttl_secs = min(ttl_secs.unwrap_or(payload.max_ttl_secs), min(payload.max_ttl_secs, NULLDROP_LICENSED_MAX_TTL_SECS))`.
+  - When `license` is absent and `NULLDROP_REQUIRE_LICENSE=true`, returns
+    `401 LICENSE_REQUIRED`.
+  - When `license` is absent and `NULLDROP_REQUIRE_LICENSE=false`, the drop uses
+    the free tier: `max_drop_bytes = NULLDROP_MAX_DROP_BYTES` and
+    `unclaimed_ttl_secs = min(ttl_secs.unwrap_or(NULLDROP_UNCLAIMED_TTL_SECS), NULLDROP_UNCLAIMED_TTL_SECS)`.
+  - Both `max_drop_bytes` and `unclaimed_ttl_secs` are persisted on the drop row
+    at creation time and govern subsequent chunk `PUT`s and finalization.
 - Verification uses the challenge's stored `difficulty` (not the current
-  adaptive difficulty). The challenge is burned atomically in the same
-  SQLite transaction that inserts the drop.
-- Errors: `400 POW_INVALID` (malformed or insufficient leading zero bits),
-  `400 POW_EXPIRED` (unknown, expired, or already used), `429 RATE_LIMITED`.
+  adaptive difficulty). The challenge (and license, if present) is burned
+  atomically in the same SQLite transaction that inserts the drop.
+- Errors: `400 POW_INVALID`, `400 POW_EXPIRED`, `401 LICENSE_REQUIRED`,
+  `403 LICENSE_INVALID`, `403 LICENSE_EXPIRED`, `403 LICENSE_NOT_YET_VALID`,
+  `403 LICENSE_USED`, `429 RATE_LIMITED`.
 - Response `200 OK`:
   ```json
   {
@@ -205,12 +248,15 @@ Creates a new drop in state `uploading`.
       "drop_id": "<22-char base64url>",
       "upload_url": "/v1/drops/<drop_id>",
       "expires_at": "2026-12-18T12:00:00Z",
-      "max_batch_chunks": 64
+      "max_batch_chunks": 64,
+      "licensed": true,
+      "tier": "pro"
     },
     "error": null,
     "meta": {}
   }
   ```
+  `tier` is omitted when `licensed` is `false`.
 
 ### 3.3 `PUT /v1/drops/:id/chunks/:index`
 Appends an opaque chunk to a drop in state `uploading`.
@@ -356,7 +402,7 @@ Senders and receivers MAY use batch endpoints when the relay advertises
 | `NULLDROP_GRACE_SECS` | `300` | Startup error if `> 300`; sliding grace extension per `GET` chunk |
 | `NULLDROP_MAX_CLAIM_SECS` | `86400` | Hard cap on sliding claim lifetime from `claimed_at` (1..=604800, 7d max) |
 | `NULLDROP_UPLOAD_IDLE_SECS` | `14400` | Idle TTL (4h) for `uploading` drops between chunk `PUT`s |
-| `NULLDROP_UNCLAIMED_TTL_SECS` | `86400` | TTL for `ready` drops after finalization |
+| `NULLDROP_UNCLAIMED_TTL_SECS` | `172800` | TTL for `ready` drops after finalization (48h) |
 | `NULLDROP_MAX_DROP_BYTES` | `104857600` | Max cumulative stored ciphertext bytes per drop (100 MiB) |
 | `NULLDROP_MAX_TOTAL_BYTES` | `10737418240` | Max total stored ciphertext bytes across all drops (10 GiB; `0` = unlimited) |
 | `NULLDROP_MAX_BATCH_CHUNKS` | `64` | Max chunks per batch `PUT`/`GET` request (`1..=256`; `1` = single-chunk only) |
@@ -368,6 +414,9 @@ Senders and receivers MAY use batch endpoints when the relay advertises
 | `NULLDROP_WEB_DIR` | *(unset)* | Optional directory for static web client serving (disabled when unset; see §6) |
 | `NULLDROP_CORS_ORIGIN` | *(empty)* | Optional comma-separated exact CORS origin allowlist (same-origin only when empty; see §6) |
 | `NULLDROP_DISABLE_IP_RATE_LIMIT` | `false` | When `true`, bypass the Control and Challenge per-IP token buckets. PoW remains mandatory (challenge required, adaptive difficulty applies) and startup validation is unchanged (does not relax PoW difficulty or any other validation). Intended for `.onion` deployments where every request arrives from the local Tor sidecar (`127.0.0.1`) and per-IP limiting is meaningless. |
+| `NULLDROP_LICENSE_PUBKEY` | *(unset)* | Optional Ed25519 public key for verifying paid-tier licenses: unpadded base64url of 32 raw bytes (43 chars) OR `@/path/to/file` (base64url text or PEM SPKI block) |
+| `NULLDROP_REQUIRE_LICENSE` | `false` | When `true`, `POST /v1/drops` without a valid license returns `401 LICENSE_REQUIRED`. Startup fails if `true` without `NULLDROP_LICENSE_PUBKEY`. |
+| `NULLDROP_LICENSED_MAX_TTL_SECS` | `7776000` | Hard upper cap on unclaimed TTL for licensed drops (90 days; range `1..=31536000`, 365 days max) |
 
 ### 4.2 Relay CLI subcommands
 - `relay serve` (default when no subcommand is given)
@@ -523,3 +572,57 @@ and PoW) is unchanged by these additions.
 ### 6.4 Onion-service deployments
 See `docs/ABUSE.md §2` for why IP-based rate limiting collapses behind an
 `.onion` service and why `NULLDROP_DISABLE_IP_RATE_LIMIT` exists.
+
+---
+
+## 7. Licenses (v1.7.0+)
+
+Hosted relays MAY accept Ed25519-signed single-use licenses for paid tiers
+(larger per-drop size limits and longer unclaimed retention). Self-hosted relays
+remain license-free by default (`NULLDROP_REQUIRE_LICENSE=false`).
+
+### 7.1 Blob format
+```text
+ndl1.<payload_b64>.<sig_b64>
+```
+
+- `payload_b64`: unpadded base64url (`URL_SAFE_NO_PAD`, `=` rejected) of compact
+  UTF-8 JSON:
+  ```json
+  {
+    "v": 1,
+    "id": "<22-char unpadded base64url of 16 random bytes>",
+    "tier": "pro",
+    "max_ttl_secs": 7776000,
+    "max_drop_bytes": 26843545600,
+    "max_uses": 1,
+    "not_before": "2026-12-25T00:00:00Z",
+    "expires_at": "2027-01-24T00:00:00Z"
+  }
+  ```
+- `sig_b64`: unpadded base64url (`URL_SAFE_NO_PAD`, `=` rejected) of the
+  64-byte raw Ed25519 (RFC 8032) signature over:
+  ```text
+  b"nulldrop/v1/license\0" || b"ndl1." || payload_b64.as_bytes()
+  ```
+
+### 7.2 Verification and single-use enforcement
+- **Signature-first verification**: The relay MUST split on `.`, validate the
+  `ndl1` prefix and 64-byte signature, and verify the Ed25519 signature over
+  `b"nulldrop/v1/license\0" || b"ndl1." || payload_b64.as_bytes()` **before**
+  base64url-decoding or parsing the payload JSON. Invalid signature ->
+  `403 LICENSE_INVALID` before any DB access.
+- After signature verification, the relay decodes `payload_b64`, validates all
+  fields (`v == 1`, `max_uses == 1`, 16-byte `id`, `max_ttl_secs >= 1`,
+  `max_drop_bytes >= 1`, `not_before < expires_at`), and checks the clock
+  (`now >= expires_at` -> `403 LICENSE_EXPIRED`; `now < not_before` ->
+  `403 LICENSE_NOT_YET_VALID`).
+- **Single-use tracking**: The relay stores redeemed licenses in
+  `used_licenses(license_id_hash, used_at, expires_at, drop_db_key)` where
+  `license_id_hash = hex(SHA-256("nulldrop/v1/license-id" || id_bytes))`.
+  Raw license IDs are never stored in SQLite or written to logs.
+- Redemption is atomic with drop creation (`INSERT OR IGNORE` inside the same
+  `BEGIN IMMEDIATE` transaction as PoW burn and `INSERT INTO drops`). A
+  duplicate `license_id_hash` rolls back and returns `403 LICENSE_USED`.
+- `used_licenses` rows survive drop deletion (no `ON DELETE CASCADE`) and are
+  pruned by `sweep_expired` only after `expires_at + 3600`.
