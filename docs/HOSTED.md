@@ -69,7 +69,15 @@ nulldrop.com {
 }
 ```
 
-Caddy handles TLS automatically.
+Caddy handles TLS automatically and has no default request body size limit,
+so no extra configuration is needed for batched chunk transfers.
+
+### Nginx reverse proxy (optional)
+
+Nginx body size: if you front NullDrop with nginx, raise
+`client_max_body_size` to at least `10m`. The default is `1m`, which will
+reject batch requests (up to ~4.2 MiB with default
+`NULLDROP_MAX_BATCH_CHUNKS=64`) with an HTML 413 page.
 
 ### Monitoring
 

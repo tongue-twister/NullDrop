@@ -136,6 +136,11 @@ On error:
 - Relay-wide disk cap: when `NULLDROP_MAX_TOTAL_BYTES > 0`, any `PUT` that
   would push total stored bytes across all drops over the cap returns
   `507 STORAGE_FULL`.
+- Batch capability: `POST /v1/drops` and `POST /v1/drops/:id/claim`
+  advertise `max_batch_chunks` (configured via `NULLDROP_MAX_BATCH_CHUNKS`,
+  default `64`, range `1..=256`). When `max_batch_chunks == 1` (or omitted
+  by an older v1.6.0 relay), clients MUST use the single-chunk endpoints
+  rather than batch endpoints.
 
 ---
 
@@ -146,8 +151,10 @@ On error:
 | `POST` | `/v1/pow/challenge` | Challenge | Issue single-use PoW challenge |
 | `POST` | `/v1/drops` | Control | Verify/burn PoW and create drop (`uploading`) |
 | `PUT` | `/v1/drops/:id/chunks/:index` | None | Append contiguous chunk (`?final=true` -> `ready`) |
+| `PUT` | `/v1/drops/:id/chunks` | None | Append contiguous chunk batch (`?start=N&count=M[&final=true]`) |
 | `POST` | `/v1/drops/:id/claim` | Control | Atomically transition `ready -> claimed` |
 | `GET` | `/v1/drops/:id/chunks/:index` | None | Download chunk while `claimed` and unexpired |
+| `GET` | `/v1/drops/:id/chunks` | None | Download chunk batch (`?start=N&count=M`) while `claimed` and unexpired |
 | `DELETE` | `/v1/drops/:id` | Control | Immediately delete drop and file |
 
 ### 3.1 `POST /v1/pow/challenge`
@@ -196,7 +203,9 @@ Creates a new drop in state `uploading`.
   {
     "data": {
       "drop_id": "<22-char base64url>",
-      "upload_url": "/v1/drops/<drop_id>"
+      "upload_url": "/v1/drops/<drop_id>",
+      "expires_at": "2026-12-18T12:00:00Z",
+      "max_batch_chunks": 64
     },
     "error": null,
     "meta": {}
@@ -218,7 +227,7 @@ Appends an opaque chunk to a drop in state `uploading`.
   - Relay-wide stored bytes `> NULLDROP_MAX_TOTAL_BYTES` (when `> 0`) -> `507 STORAGE_FULL`.
 - State checks:
   - Missing or expired drop -> `404 DROP_NOT_FOUND`.
-  - Drop in `ready` or `claimed` -> `409 DROP_FINALIZED`.
+  - Drop in `ready` or `claimed` -> `409 DROP_FINALIZED` (includes `X-Drop-Expires-At` header).
 - Response `200 OK`:
   ```json
   {
@@ -246,7 +255,8 @@ Atomically transitions `ready -> claimed`.
       "download_url": "/v1/drops/<drop_id>/chunks",
       "expires_at": "2026-12-16T12:05:00Z",
       "chunk_count": 2,
-      "total_ciphertext_bytes": 66048
+      "total_ciphertext_bytes": 66048,
+      "max_batch_chunks": 64
     },
     "error": null,
     "meta": {}
@@ -281,6 +291,59 @@ Deletes a drop in `uploading`, `ready`, or `claimed` immediately.
   }
   ```
 
+### 3.7 Batch endpoints (v1.6.5+)
+
+Senders and receivers MAY use batch endpoints when the relay advertises
+`max_batch_chunks > 1` in `POST /v1/drops` (sender) or
+`POST /v1/drops/:id/claim` (receiver).
+
+- `PUT /v1/drops/:id/chunks?start=N&count=M[&final=true]`
+  - Request body: `application/octet-stream`, `[u32_be(len)][bytes] × M`.
+    Each `len_i` MUST be in `1..=65592`. Body length MUST equal
+    `sum(4 + len_i)`.
+  - Query params: `start` (`u32`, required), `count` (`u32`, required,
+    `1..=max_batch_chunks`), `final` (`bool`, optional, default `false`).
+  - Contiguity: `start` MUST equal `current_chunk_count` (same rule as
+    single-chunk `PUT`). On mismatch: `409 CHUNK_OUT_OF_ORDER` with
+    `expected_index`.
+  - Response `200 OK`:
+    ```json
+    {
+      "data": {
+        "start": 0,
+        "count": 4,
+        "bytes": 262248,
+        "finalized": false
+      },
+      "error": null,
+      "meta": {}
+    }
+    ```
+  - If `final=true`: response includes `X-Drop-Expires-At` header.
+  - `409 DROP_FINALIZED` response includes `X-Drop-Expires-At` header
+    (helps clients recover from a lost ack on the final batch).
+
+- `GET /v1/drops/:id/chunks?start=N&count=M`
+  - Query params: `start` (`u32`, required), `count` (`u32`, required,
+    `1..=max_batch_chunks`).
+  - Response `200 OK`: `Content-Type: application/octet-stream`, body =
+    `[u32_be(len)][bytes] × actual_count` where
+    `actual_count = min(count, chunk_count - start)`.
+  - Response includes `X-Drop-Expires-At` header (renewed sliding grace).
+
+- Error responses (batch endpoints):
+  - `start` or `count` missing/invalid -> `400 BAD_REQUEST`
+  - `count == 0` or `count > max_batch_chunks` -> `400 BAD_REQUEST`
+  - Body length mismatch -> `400 BAD_REQUEST`
+  - Any `len_i` out of `1..=65592` -> `413 CHUNK_TOO_LARGE`
+  - `start != current_chunk_count` -> `409 CHUNK_OUT_OF_ORDER`
+  - Batch bytes + current total `> max_drop_bytes` -> `413 DROP_TOO_LARGE`
+  - Batch bytes + relay-wide total `> max_total_bytes` -> `507 STORAGE_FULL`
+  - `start >= chunk_count` on `GET` -> `404 CHUNK_NOT_FOUND`
+
+- Rate limiting: batch endpoints follow the single-chunk rule — not rate
+  limited. PoW is on `POST /v1/drops` only (unchanged).
+
 ---
 
 ## 4. Configuration and CLI
@@ -296,6 +359,7 @@ Deletes a drop in `uploading`, `ready`, or `claimed` immediately.
 | `NULLDROP_UNCLAIMED_TTL_SECS` | `86400` | TTL for `ready` drops after finalization |
 | `NULLDROP_MAX_DROP_BYTES` | `104857600` | Max cumulative stored ciphertext bytes per drop (100 MiB) |
 | `NULLDROP_MAX_TOTAL_BYTES` | `10737418240` | Max total stored ciphertext bytes across all drops (10 GiB; `0` = unlimited) |
+| `NULLDROP_MAX_BATCH_CHUNKS` | `64` | Max chunks per batch `PUT`/`GET` request (`1..=256`; `1` = single-chunk only) |
 | `NULLDROP_POW_DIFFICULTY` | `16` | Base PoW leading zero bits |
 | `NULLDROP_POW_ADAPTIVE_THRESHOLD` | `30` | Created drops per 60s window per +1 bit |
 | `NULLDROP_POW_MAX_DIFFICULTY` | `24` | Upper cap on adaptive difficulty |
