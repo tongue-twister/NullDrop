@@ -433,7 +433,7 @@ and PoW) is unchanged by these additions.
   - `Vary: Origin`
   - `Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS`
   - `Access-Control-Allow-Headers: Content-Type`
-  - `Access-Control-Expose-Headers: Retry-After`
+  - `Access-Control-Expose-Headers: Retry-After, X-Drop-Expires-At`
 - No credentials (`Access-Control-Allow-Credentials` is never emitted),
   and never `*`.
 - CORS headers are added to all matched responses, including errors.

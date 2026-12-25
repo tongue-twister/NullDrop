@@ -1557,3 +1557,45 @@ async fn max_drop_bytes_in_challenge() {
     let v: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(v["data"]["max_drop_bytes"], 42_000_000);
 }
+
+#[tokio::test]
+async fn get_chunk_missing_blob_returns_404_not_500() {
+    let h = TestHarness::new(RelayConfig::default());
+    let drop_id = h.create_drop_with_ip(ip_v4(108)).await;
+    let key = parse_drop_id(&drop_id).unwrap();
+
+    let (s, _, _) = h
+        .send(h.req_from(
+            Method::PUT,
+            &format!("/v1/drops/{drop_id}/chunks/0?final=true"),
+            ip_v4(108),
+            Body::from(vec![0xABu8; 64]),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+
+    let (s, _, _) = h
+        .send(h.req_from(
+            Method::POST,
+            &format!("/v1/drops/{drop_id}/claim"),
+            ip_v4(108),
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+
+    // Simulate concurrent unlink of blob file between SQLite check and File::open.
+    std::fs::remove_file(h.state.store.blob_path(&key.db_key)).unwrap();
+
+    let (s, _, bytes) = h
+        .send(h.req_from(
+            Method::GET,
+            &format!("/v1/drops/{drop_id}/chunks/0"),
+            ip_v4(108),
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "DROP_NOT_FOUND");
+}

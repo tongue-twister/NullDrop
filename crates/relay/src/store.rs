@@ -534,7 +534,13 @@ impl Store {
         };
 
         // File I/O runs outside the SQLite mutex (append-only blob offsets).
-        let mut file = File::open(&path).map_err(|_| ApiError::Internal)?;
+        let mut file = match File::open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(ApiError::DropNotFound);
+            }
+            Err(_) => return Err(ApiError::Internal),
+        };
         file.seek(SeekFrom::Start(offset))
             .map_err(|_| ApiError::Internal)?;
         let mut buf = vec![0u8; len];

@@ -242,7 +242,7 @@ async fn cors_exact_origin_preflight_bypasses_limits_and_headers_on_errors() {
             resp.headers()
                 .get(header::ACCESS_CONTROL_EXPOSE_HEADERS)
                 .unwrap(),
-            "Retry-After"
+            "Retry-After, X-Drop-Expires-At"
         );
         assert!(resp
             .headers()

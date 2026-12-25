@@ -397,14 +397,11 @@ export async function receiveFile(
   dropId: string,
   initialKey: Uint8Array,
   chosenFilenameRaw: string
-): Promise<void> {
+): Promise<"completed" | "cancelled"> {
   const receiveWarning = byId<HTMLElement>("receive-warning");
   const progressWrap = byId<HTMLElement>("download-progress");
   const progressFill = byId<HTMLElement>("download-progress-fill");
   const progressLabel = byId<HTMLElement>("download-progress-label");
-
-  show(progressWrap);
-  setProgress(progressFill, progressLabel, 0, "Claiming drop...");
 
   const chosenName =
     sanitizeFilename(chosenFilenameRaw) ?? defaultFilename(dropId);
@@ -417,7 +414,8 @@ export async function receiveFile(
   try {
     // Prefer File System Access API (Chrome/Edge) to stream decrypted chunks
     // directly to disk with O(chunk) memory. Acquire handle while user gesture
-    // is active; if unavailable or rejected by environment, fall back to Blob.
+    // is active; if user cancels (AbortError), abort before claiming so the
+    // one-time drop is untouched and keyBytes remain intact for retry.
     const fsaWindow = window as WindowWithFsa;
     if (typeof fsaWindow.showSaveFilePicker === "function") {
       try {
@@ -425,10 +423,21 @@ export async function receiveFile(
           suggestedName: chosenName,
         });
         writable = await handle.createWritable();
-      } catch {
+      } catch (pickerErr) {
+        if (
+          pickerErr instanceof DOMException &&
+          pickerErr.name === "AbortError"
+        ) {
+          keyBytes = null;
+          hide(progressWrap);
+          return "cancelled";
+        }
         writable = null;
       }
     }
+
+    show(progressWrap);
+    setProgress(progressFill, progressLabel, 0, "Claiming drop...");
 
     await ensureWasm();
 
@@ -600,6 +609,7 @@ export async function receiveFile(
       opener.free();
     }
   }
+  return "completed";
 }
 
 function initSendView(client: RelayClient): void {
@@ -871,7 +881,17 @@ function initReceiveView(client: RelayClient): void {
     claimBtn.disabled = true;
     saveAsInput.disabled = true;
 
-    await receiveFile(client, dropId, activeKey, saveAsInput.value);
+    const outcome = await receiveFile(
+      client,
+      dropId,
+      activeKey,
+      saveAsInput.value
+    );
+    if (outcome === "cancelled") {
+      keyBytes = activeKey;
+      claimBtn.disabled = false;
+      saveAsInput.disabled = false;
+    }
   });
 }
 

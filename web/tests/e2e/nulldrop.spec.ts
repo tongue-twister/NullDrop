@@ -218,6 +218,11 @@ test("10 MB round-trip SHA-256 match, UI SHA-256 display, copy/QR feedback, zero
     acceptDownloads: true,
     permissions: ["clipboard-read", "clipboard-write"],
   });
+  // Headless Chromium rejects showSaveFilePicker with AbortError (no native save dialog);
+  // disable FSA in e2e contexts that assert Playwright's <a download> event.
+  await recvCtx.addInitScript(() => {
+    delete (window as unknown as Record<string, unknown>).showSaveFilePicker;
+  });
   const recvPage = await recvCtx.newPage();
   attachSpy(recvPage);
 
@@ -282,6 +287,9 @@ test("10 MB round-trip SHA-256 match, UI SHA-256 display, copy/QR feedback, zero
 
   // --- 4. Second visit after real DELETE -> real 404 -> "Link expired." ---
   const revisitCtx = await browser.newContext();
+  await revisitCtx.addInitScript(() => {
+    delete (window as unknown as Record<string, unknown>).showSaveFilePicker;
+  });
   const revisitPage = await revisitCtx.newPage();
   await revisitPage.goto(shareUrl);
   await revisitPage.click("#claim-btn");
@@ -292,6 +300,9 @@ test("10 MB round-trip SHA-256 match, UI SHA-256 display, copy/QR feedback, zero
 
   // --- 5. Route-intercepted 410 DROP_GONE on claim -> "Link expired." (no sleep) ---
   const goneCtx = await browser.newContext();
+  await goneCtx.addInitScript(() => {
+    delete (window as unknown as Record<string, unknown>).showSaveFilePicker;
+  });
   const gonePage = await goneCtx.newPage();
   await gonePage.route("**/v1/drops/*/claim", async (route) => {
     await route.fulfill({
@@ -332,6 +343,9 @@ test("preserves original filename (photo.png) and supports legacy URL .bin fallb
 
   // 2. Receiver sees pre-filled "photo.png" and downloads with suggestedFilename() === "photo.png"
   const recvCtx = await browser.newContext({ acceptDownloads: true });
+  await recvCtx.addInitScript(() => {
+    delete (window as unknown as Record<string, unknown>).showSaveFilePicker;
+  });
   const recvPage = await recvCtx.newPage();
   await recvPage.goto(shareUrl);
   await expect(recvPage.locator("#save-as")).toHaveValue("photo.png");
@@ -356,6 +370,9 @@ test("preserves original filename (photo.png) and supports legacy URL .bin fallb
   await sender2Ctx.close();
 
   const legacyCtx = await browser.newContext({ acceptDownloads: true });
+  await legacyCtx.addInitScript(() => {
+    delete (window as unknown as Record<string, unknown>).showSaveFilePicker;
+  });
   const legacyPage = await legacyCtx.newPage();
   await legacyPage.goto(legacyUrl);
   const prefilled = await legacyPage.locator("#save-as").inputValue();

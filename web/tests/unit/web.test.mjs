@@ -393,4 +393,133 @@ describe("GB-scale API helpers (v1.5.0)", () => {
         .includes("NULLDROP_MAX_DROP_BYTES")
     );
   });
+
+  it("cancelling showSaveFilePicker (AbortError) does not claim drop, preserves keyBytes, hides error UI, and re-enables claimBtn", async () => {
+    const makeEl = (initialHidden = false) => {
+      const classes = new Set(initialHidden ? ["hidden"] : []);
+      const listeners = new Map();
+      return {
+        disabled: false,
+        hidden: false,
+        value: "",
+        textContent: "",
+        style: { width: "" },
+        classList: {
+          add: (c) => classes.add(c),
+          remove: (c) => classes.delete(c),
+          contains: (c) => classes.has(c),
+          toggle: (c, force) => {
+            if (force) classes.add(c);
+            else classes.delete(c);
+          },
+        },
+        setAttribute: () => {},
+        addEventListener: (ev, fn) => listeners.set(ev, fn),
+        trigger: async (ev) => {
+          const fn = listeners.get(ev);
+          if (fn) await fn();
+        },
+      };
+    };
+
+    const elements = new Map([
+      ["clearnet-banner", makeEl(false)],
+      ["receive-view", makeEl(true)],
+      ["tab-send", makeEl(false)],
+      ["tab-receive", makeEl(false)],
+      ["receive-controls", makeEl(false)],
+      ["save-as", makeEl(false)],
+      ["claim-btn", makeEl(false)],
+      ["copy-hash-btn", makeEl(false)],
+      ["result-hash", makeEl(false)],
+      ["receive-warning", makeEl(true)],
+      ["download-progress", makeEl(true)],
+      ["download-progress-fill", makeEl(false)],
+      ["download-progress-label", makeEl(false)],
+      ["result-success", makeEl(true)],
+      ["result-error", makeEl(true)],
+      ["result-error-title", makeEl(false)],
+      ["result-error-detail", makeEl(false)],
+      ["unsupported-view", makeEl(true)],
+    ]);
+
+    const origWindow = globalThis.window;
+    const origDocument = globalThis.document;
+    const origLocation = globalThis.location;
+    const origHistory = globalThis.history;
+    const origWorker = globalThis.Worker;
+    const origFetch = globalThis.fetch;
+
+    const key = new Uint8Array(32);
+    for (let i = 0; i < 32; i++) key[i] = (i + 1) & 0xff;
+    const keySnapshot = new Uint8Array(key);
+    const keyFrag = urlMod.base64UrlEncode(key);
+
+    let fetchCalled = false;
+    globalThis.window = {
+      showSaveFilePicker: async () => {
+        throw new DOMException("aborted", "AbortError");
+      },
+    };
+    globalThis.document = {
+      getElementById: (id) => elements.get(id) ?? null,
+    };
+    globalThis.location = {
+      origin: "http://127.0.0.1:8080",
+      hostname: "127.0.0.1",
+      pathname: "/d/AAAAAAAAAAAAAAAAAAAAAA",
+      hash: `#${keyFrag}`,
+      assign: () => {},
+    };
+    globalThis.history = {
+      replaceState: () => {
+        globalThis.location.hash = "";
+      },
+    };
+    globalThis.Worker = function MockWorker() {};
+    globalThis.fetch = async () => {
+      fetchCalled = true;
+      throw new Error("fetch must not be called on AbortError");
+    };
+
+    try {
+      // 1. Direct receiveFile check: claimDrop not called, keyBytes not zeroized, returns "cancelled"
+      let claimCalled = false;
+      const fakeClient = {
+        claimDrop: async () => {
+          claimCalled = true;
+          throw new Error("claimDrop must not be called");
+        },
+      };
+      const outcome = await mainMod.receiveFile(
+        fakeClient,
+        "AAAAAAAAAAAAAAAAAAAAAA",
+        key,
+        "photo.png"
+      );
+      assert.equal(outcome, "cancelled");
+      assert.equal(claimCalled, false);
+      assert.deepEqual(key, keySnapshot, "keyBytes must NOT be zeroized on AbortError");
+      assert.equal(elements.get("result-error").classList.contains("hidden"), true);
+      assert.equal(elements.get("download-progress").classList.contains("hidden"), true);
+
+      // 2. Full initReceiveView click-handler check via bootstrap(): claimBtn & saveAs re-enabled
+      mainMod.bootstrap();
+      const claimBtn = elements.get("claim-btn");
+      const saveAs = elements.get("save-as");
+      await claimBtn.trigger("click");
+      assert.equal(fetchCalled, false, "claimDrop HTTP request must not be sent");
+      assert.equal(claimBtn.disabled, false, "claimBtn must be re-enabled after cancel");
+      assert.equal(saveAs.disabled, false, "saveAs must be re-enabled after cancel");
+      assert.equal(elements.get("result-error").classList.contains("hidden"), true);
+      assert.equal(elements.get("download-progress").classList.contains("hidden"), true);
+    } finally {
+      globalThis.window = origWindow;
+      globalThis.document = origDocument;
+      globalThis.location = origLocation;
+      globalThis.history = origHistory;
+      globalThis.Worker = origWorker;
+      globalThis.fetch = origFetch;
+    }
+  });
 });

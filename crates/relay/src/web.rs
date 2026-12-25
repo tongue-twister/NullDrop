@@ -255,7 +255,7 @@ fn apply_cors_headers(resp: &mut Response, exact_origin: &str) {
     );
     headers.insert(
         ACCESS_CONTROL_EXPOSE_HEADERS,
-        HeaderValue::from_static("Retry-After"),
+        HeaderValue::from_static("Retry-After, X-Drop-Expires-At"),
     );
 }
 
