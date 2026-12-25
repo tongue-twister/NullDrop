@@ -66,8 +66,8 @@ enum Command {
         /// Maximum uses (must be 1 in v1)
         #[arg(long, default_value_t = 1)]
         max_uses: u32,
-        /// Optional explicit 22-char base64url 16-byte license id
-        #[arg(long, allow_hyphen_values = true)]
+        /// Optional explicit 22-char base64url 16-byte license id (use --id=<val> if leading '-')
+        #[arg(long)]
         id: Option<String>,
         /// Optional output path (default: stdout)
         #[arg(long)]
@@ -76,10 +76,9 @@ enum Command {
     /// Verify a license blob against an Ed25519 public key
     Check {
         /// License blob string or @path/to/license.txt
-        #[arg(allow_hyphen_values = true)]
         blob: String,
-        /// Public key (base64url string or @path/to/pubkey)
-        #[arg(long, allow_hyphen_values = true)]
+        /// Public key (base64url string or @path/to/pubkey; use --pubkey=<val> if leading '-')
+        #[arg(long)]
         pubkey: String,
         /// Emit machine-readable JSON output
         #[arg(long)]
@@ -119,13 +118,23 @@ fn write_owner_only(path: &Path, data: &[u8]) -> Result<(), String> {
     let mut file = opts
         .open(path)
         .map_err(|e| format!("failed to open '{}' for writing: {e}", path.display()))?;
-    file.write_all(data)
-        .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
+    // On Unix, tighten permissions before writing in case the destination file
+    // already existed with permissive mode. On Windows, permissions inherit from
+    // the user profile ACLs.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+        if let Err(e) = file.set_permissions(fs::Permissions::from_mode(0o600)) {
+            drop(file);
+            let _ = fs::remove_file(path);
+            return Err(format!(
+                "failed to set mode 0600 on '{}': {e}",
+                path.display()
+            ));
+        }
     }
+    file.write_all(data)
+        .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
     Ok(())
 }
 
@@ -409,5 +418,32 @@ fn main() -> ExitCode {
             out.as_deref(),
         ),
         Command::Check { blob, pubkey, json } => run_check(&blob, &pubkey, json),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn write_owner_only_does_not_leave_permissive_window() {
+        let dir =
+            std::env::temp_dir().join(format!("nulldrop-license-perm-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join("privkey.pem");
+
+        // Pre-create the file with permissive 0644 mode
+        fs::write(&path, b"old").expect("seed file");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("chmod 0644");
+
+        write_owner_only(&path, b"secret-key-material").expect("write_owner_only");
+
+        let mode = fs::metadata(&path).expect("stat").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "expected mode 0600, got {mode:04o}");
+        assert_eq!(fs::read(&path).expect("read"), b"secret-key-material");
+
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_dir(&dir);
     }
 }

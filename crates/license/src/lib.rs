@@ -270,7 +270,7 @@ pub fn load_keypair_from_pkcs8_der(der: &[u8]) -> Result<Ed25519KeyPair, License
 /// Decode a PEM block into raw DER bytes.
 pub fn pem_to_der(pem: &str) -> Result<Vec<u8>, LicenseError> {
     let mut in_body = false;
-    let mut b64 = String::new();
+    let mut b64 = Zeroizing::new(String::new());
     for line in pem.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("-----BEGIN ") && trimmed.ends_with("-----") {
@@ -290,13 +290,13 @@ pub fn pem_to_der(pem: &str) -> Result<Vec<u8>, LicenseError> {
         ));
     }
     STANDARD
-        .decode(&b64)
+        .decode(b64.as_str())
         .map_err(|_| LicenseError::Malformed("invalid base64 in PEM block".to_string()))
 }
 
 /// Encode raw DER bytes as a 64-column PEM block.
 pub fn der_to_pem(label: &str, der: &[u8]) -> String {
-    let b64 = STANDARD.encode(der);
+    let b64 = Zeroizing::new(STANDARD.encode(der));
     let mut out = String::new();
     out.push_str(&format!("-----BEGIN {label}-----\n"));
     for chunk in b64.as_bytes().chunks(64) {

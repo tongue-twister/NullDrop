@@ -272,15 +272,13 @@ fn license_check_valid_returns_0() {
     let pub_b64 = URL_SAFE_NO_PAD.encode(pubkey);
     let tmp = TempDir::new().unwrap();
 
-    let out = run_cli(
-        &["license", "check", &blob, "--pubkey", &pub_b64],
-        tmp.path(),
-    );
+    let pubkey_arg = format!("--pubkey={pub_b64}");
+    let out = run_cli(&["license", "check", &blob, &pubkey_arg], tmp.path());
     assert_eq!(out.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&out.stdout).contains("VALID"));
 
     let out_json = run_cli(
-        &["--json", "license", "check", &blob, "--pubkey", &pub_b64],
+        &["--json", "license", "check", &blob, &pubkey_arg],
         tmp.path(),
     );
     assert_eq!(out_json.status.code(), Some(0));
@@ -297,10 +295,8 @@ fn license_check_invalid_returns_1() {
     let wrong_pub_b64 = URL_SAFE_NO_PAD.encode(wrong_pubkey);
     let tmp = TempDir::new().unwrap();
 
-    let out = run_cli(
-        &["license", "check", &blob, "--pubkey", &wrong_pub_b64],
-        tmp.path(),
-    );
+    let wrong_pubkey_arg = format!("--pubkey={wrong_pub_b64}");
+    let out = run_cli(&["license", "check", &blob, &wrong_pubkey_arg], tmp.path());
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stdout).contains("INVALID"));
 }
@@ -526,4 +522,45 @@ async fn json_output_includes_licensed_and_tier() {
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["licensed"], Value::Bool(true));
     assert_eq!(v["tier"], Value::String("pro".to_string()));
+}
+
+#[test]
+fn cli_license_help_still_prints_help_when_arg_follows() {
+    let tmp = TempDir::new().unwrap();
+
+    // Without allow_hyphen_values, `--license --help` must NOT swallow `--help` as a license blob;
+    // clap rejects it as a missing value for `--license` (not a license parse error).
+    let out_send = run_cli(&["send", "dummy.bin", "--license", "--help"], tmp.path());
+    assert_eq!(out_send.status.code(), Some(2));
+    let stderr_send = String::from_utf8_lossy(&out_send.stderr);
+    assert!(
+        stderr_send.contains("a value is required for '--license"),
+        "expected clap missing-value error, got: {stderr_send}"
+    );
+    assert!(
+        !stderr_send.contains("invalid --license blob"),
+        "clap must not swallow --help as a license value: {stderr_send}"
+    );
+
+    // `nulldrop send --help` and `nulldrop license check --help` must print help (exit 0).
+    let out_send_help = run_cli(&["send", "--help"], tmp.path());
+    assert_eq!(out_send_help.status.code(), Some(0));
+    let stdout_send_help = String::from_utf8_lossy(&out_send_help.stdout);
+    assert!(
+        stdout_send_help.contains("Usage:") && stdout_send_help.contains("--license"),
+        "expected send help output, got: {stdout_send_help}"
+    );
+
+    let out_check = run_cli(&["license", "check", "--help"], tmp.path());
+    assert_eq!(
+        out_check.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out_check.stderr)
+    );
+    let stdout_check = String::from_utf8_lossy(&out_check.stdout);
+    assert!(
+        stdout_check.contains("Usage:") && stdout_check.contains("--pubkey"),
+        "expected license check help output, got: {stdout_check}"
+    );
 }

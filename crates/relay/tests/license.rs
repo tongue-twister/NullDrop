@@ -336,6 +336,25 @@ async fn capabilities_endpoint_returns_expected_fields() {
 }
 
 #[tokio::test]
+async fn capabilities_without_pubkey_returns_free_ttl() {
+    let h = LicenseHarness::new(
+        RelayConfig {
+            require_license: false,
+            unclaimed_ttl_secs: 172_800,
+            licensed_max_ttl_secs: 7_776_000,
+            ..RelayConfig::default()
+        },
+        false,
+    );
+    let req = h.req(Method::GET, "/v1/capabilities", Body::empty());
+    let (status, _, val) = h.send(req).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(val["data"]["require_license"], json!(false));
+    assert_eq!(val["data"]["free_max_ttl_secs"], json!(172_800));
+    assert_eq!(val["data"]["licensed_max_ttl_secs"], json!(172_800));
+}
+
+#[tokio::test]
 async fn ttl_secs_clamped_to_licensed_max() {
     let h = LicenseHarness::new(
         RelayConfig {

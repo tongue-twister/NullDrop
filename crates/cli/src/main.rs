@@ -100,8 +100,8 @@ enum Command {
         /// Maximum chunks per batch PUT/GET request (overrides NULLDROP_MAX_BATCH_CHUNKS; default 64, range 1..=256)
         #[arg(long)]
         max_batch_chunks: Option<u32>,
-        /// Ed25519 license public key (base64url or @path; overrides NULLDROP_LICENSE_PUBKEY)
-        #[arg(long, allow_hyphen_values = true)]
+        /// Ed25519 license public key (base64url or @path; use --license-pubkey=<val> if leading '-'; overrides NULLDROP_LICENSE_PUBKEY)
+        #[arg(long)]
         license_pubkey: Option<String>,
         /// Require a valid license on POST /v1/drops (overrides NULLDROP_REQUIRE_LICENSE)
         #[arg(long)]
@@ -149,8 +149,8 @@ enum Command {
         /// Disable batching and use single-chunk PUT requests (shorthand for --batch-size 1)
         #[arg(long)]
         no_batch: bool,
-        /// Paid-tier license blob or @/path/to/license.txt (use @file to avoid argv/shell history exposure)
-        #[arg(long, value_name = "BLOB_OR_@FILE", allow_hyphen_values = true)]
+        /// Paid-tier license blob or @/path/to/license.txt (use @file to avoid argv/shell history exposure; use --license=<val> if needed)
+        #[arg(long, value_name = "BLOB_OR_@FILE")]
         license: Option<String>,
         /// Requested unclaimed drop retention (e.g. 30d, 90d, 2160h, 7776000s)
         #[arg(long, value_name = "DURATION")]
@@ -193,10 +193,9 @@ enum LicenseCommand {
     /// Verify a license blob against an Ed25519 public key offline
     Check {
         /// License blob string or @/path/to/license.txt
-        #[arg(allow_hyphen_values = true)]
         blob: String,
-        /// Ed25519 public key (base64url string or @/path/to/pubkey)
-        #[arg(long, allow_hyphen_values = true)]
+        /// Ed25519 public key (base64url string or @/path/to/pubkey; use --pubkey=<val> if leading '-')
+        #[arg(long)]
         pubkey: String,
     },
 }
@@ -223,8 +222,8 @@ enum RelayCommand {
         /// Maximum chunks per batch PUT/GET request (overrides NULLDROP_MAX_BATCH_CHUNKS; default 64, range 1..=256)
         #[arg(long)]
         max_batch_chunks: Option<u32>,
-        /// Ed25519 license public key (base64url or @path; overrides NULLDROP_LICENSE_PUBKEY)
-        #[arg(long, allow_hyphen_values = true)]
+        /// Ed25519 license public key (base64url or @path; use --license-pubkey=<val> if leading '-'; overrides NULLDROP_LICENSE_PUBKEY)
+        #[arg(long)]
         license_pubkey: Option<String>,
         /// Require a valid license on POST /v1/drops (overrides NULLDROP_REQUIRE_LICENSE)
         #[arg(long)]

@@ -267,10 +267,15 @@ fn extract_peer_ip(
 }
 
 async fn get_capabilities(State(state): State<AppState>) -> Response {
+    let licensed_max_ttl_secs = if state.config.license_pubkey.is_some() {
+        state.config.licensed_max_ttl_secs
+    } else {
+        state.config.unclaimed_ttl_secs
+    };
     Envelope::ok(CapabilitiesResponse {
         require_license: state.config.require_license,
         free_max_ttl_secs: state.config.unclaimed_ttl_secs,
-        licensed_max_ttl_secs: state.config.licensed_max_ttl_secs,
+        licensed_max_ttl_secs,
         max_drop_bytes: state.config.max_drop_bytes,
         max_total_bytes: state.config.max_total_bytes,
         max_batch_chunks: state.config.max_batch_chunks,

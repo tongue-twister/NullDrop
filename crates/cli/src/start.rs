@@ -406,7 +406,7 @@ fn run_start_background(
         cmd.args(["--max-batch-chunks", &v.to_string()]);
     }
     if let Some(ref pk) = overrides.license_pubkey {
-        cmd.args(["--license-pubkey", pk]);
+        cmd.arg(format!("--license-pubkey={pk}"));
     }
     if overrides.require_license {
         cmd.arg("--require-license");

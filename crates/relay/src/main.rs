@@ -26,8 +26,8 @@ enum Command {
         /// Maximum chunks per batch PUT/GET request (overrides NULLDROP_MAX_BATCH_CHUNKS)
         #[arg(long)]
         max_batch_chunks: Option<u32>,
-        /// Ed25519 license public key (base64url or @path; overrides NULLDROP_LICENSE_PUBKEY)
-        #[arg(long, allow_hyphen_values = true)]
+        /// Ed25519 license public key (base64url or @path; use --license-pubkey=<val> if leading '-'; overrides NULLDROP_LICENSE_PUBKEY)
+        #[arg(long)]
         license_pubkey: Option<String>,
         /// Require a valid license on POST /v1/drops (overrides NULLDROP_REQUIRE_LICENSE)
         #[arg(long)]
