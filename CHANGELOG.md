@@ -5,6 +5,56 @@ All notable changes to NullDrop are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-25
+
+### Added
+- **Relay: sliding grace renewal** (`NULLDROP_MAX_CLAIM_SECS`, default 86400s / 24h,
+  hard cap 604800s / 7d): each successful `GET /v1/drops/:id/chunks/:index`
+  renews `expires_at` up to `claimed_at + max_claim_secs` and returns the
+  updated deadline in the `X-Drop-Expires-At` RFC 3339 header.
+- **Relay: upload idle TTL** (`NULLDROP_UPLOAD_IDLE_SECS`, default 14400s / 4h):
+  `uploading` drops expire after 4h of inactivity (refreshed on each `PUT` up
+  to `created_at + max_claim_secs`) and reset to `NULLDROP_UNCLAIMED_TTL_SECS`
+  (24h) on finalization.
+- **Relay: relay-wide disk cap** (`NULLDROP_MAX_TOTAL_BYTES`, default 10 GiB;
+  `0` = unlimited) returning `507 STORAGE_FULL`, plus a per-drop chunk count
+  cap (`max_drop_bytes / 65536 + 4`, returning `413 CHUNK_TOO_LARGE`).
+- **Relay: fail-fast size advertising & 409 resume hint**: `POST /v1/pow/challenge`
+  includes `max_drop_bytes`; `409 CHUNK_OUT_OF_ORDER` includes `expected_index`.
+- **Crypto WASM: `Sha256Stream`** incremental SHA-256 hasher (`new`, `update`,
+  `finalize`, `finalizeHex`) for O(chunk) browser integrity verification.
+- **Web client: streaming downloads & fail-fast**: uses File System Access API
+  (`showSaveFilePicker`) when available (Chrome/Edge) to stream decrypted
+  chunks directly to disk with `writable.abort()` on any error; shows a
+  large-file RAM warning (>500 MiB) on Blob-fallback browsers (Firefox/Tor
+  Browser); replaces full-Blob SHA-256 with streaming WASM `Sha256Stream`;
+  refreshes download deadline from `X-Drop-Expires-At`; fails fast before PoW
+  if ciphertext exceeds `max_drop_bytes`; throttles progress DOM repaints
+  (>= 150ms).
+- **CLI: GB-scale ergonomics**: throttles resume state writes (every 64 chunks
+  or 5s, flushed on SIGINT/error); skips pre-upload SHA-256 when `--no-resume`
+  is set; computes receive SHA-256 inline during decryption; jumps directly to
+  `expected_index` on `409 CHUNK_OUT_OF_ORDER` resume; fails fast on
+  `max_drop_bytes` (exit 6, zero chunk PUTs); updates `expires_at` from
+  `X-Drop-Expires-At`; fixes resumed download progress offset (`+40` preamble
+  bytes); throttles progress bar redraws (>= 100ms) with human-readable units;
+  adds `--max-drop-bytes`, `--max-total-bytes`, and `--max-claim-secs` flags to
+  `nulldrop start` and `nulldrop relay serve`.
+
+### Changed
+- **Relay SQLite & I/O**: enabled `PRAGMA synchronous = NORMAL;`, downgraded
+  per-chunk `chunk_uploaded`/`chunk_downloaded` tracing logs to `debug`, and
+  released the SQLite mutex before reading chunk bytes from disk in `get_chunk`.
+
+### Deferred
+- **Chunk batching / pipelining (`K1`)**: sequential one-chunk-per-HTTP-request
+  transfer remains the transport model in v1.5.0; multi-chunk batching to reduce
+  RTT overhead on high-latency links (e.g. Tor) is deferred to `v1.6.0`.
+
+### Security
+- Wire format, AEAD construction, PURB padding, key handling, and zero-storage
+  web invariants are unchanged. No new crates or npm dependencies added.
+
 ## [1.4.0] - 2026-12-24
 
 ### Added

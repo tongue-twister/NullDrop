@@ -41,12 +41,15 @@ Always verify your download against `SHA256SUMS.txt` from the same release
 3. Drop a file, share the one-time link. The recipient opens the link and
    clicks **Download & decrypt**; the file is then gone from the relay.
 
-Prefer a different port, no browser, or a portable data folder next to the
-executable?
+Prefer a different port, no browser, a portable data folder, or GB-scale limits?
 
 ```sh
-nulldrop start --port 9000 --no-browser --portable
+nulldrop start --port 9000 --no-browser --portable --max-drop-bytes 5368709120
 ```
+
+See [`docs/INSTALL.md#large-files-gb-scale`](docs/INSTALL.md#large-files-gb-scale)
+for GB-scale transfer guidance (sliding grace renewal, disk caps, streaming
+downloads, and browser caveats).
 
 ---
 

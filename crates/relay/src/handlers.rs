@@ -129,6 +129,7 @@ pub(crate) async fn method_not_allowed_fallback() -> Response {
         error: Some(ErrorBody {
             code: "BAD_REQUEST",
             message: "method not allowed".to_string(),
+            expected_index: None,
         }),
         meta: EmptyMeta {},
     };
@@ -140,6 +141,7 @@ struct PowChallengeResponse {
     nonce: String,
     difficulty: u8,
     expires_at: String,
+    max_drop_bytes: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -236,6 +238,7 @@ async fn post_pow_challenge(
         nonce: record.nonce,
         difficulty: record.difficulty,
         expires_at,
+        max_drop_bytes: state.config.max_drop_bytes,
     })
     .into_response())
 }
@@ -320,7 +323,7 @@ async fn put_chunk(
         .await
         .map_err(|_| ApiError::Internal)??;
 
-    tracing::info!(
+    tracing::debug!(
         event = "chunk_uploaded",
         log_id = %log_id,
         bytes = byte_len as u64,
@@ -390,12 +393,13 @@ async fn get_chunk(
 
     let log_id = drop_key.log_id.clone();
     let store = Arc::clone(&state.store);
-    let data = tokio::task::spawn_blocking(move || store.get_chunk(&drop_key, index, now))
+    let chunk = tokio::task::spawn_blocking(move || store.get_chunk(&drop_key, index, now))
         .await
         .map_err(|_| ApiError::Internal)??;
 
-    let byte_len = data.len() as u64;
-    tracing::info!(
+    let byte_len = chunk.bytes.len() as u64;
+    let expires_rfc3339 = format_rfc3339(chunk.expires_at).ok_or(ApiError::Internal)?;
+    tracing::debug!(
         event = "chunk_downloaded",
         log_id = %log_id,
         bytes = byte_len,
@@ -403,11 +407,17 @@ async fn get_chunk(
         status = 200u16
     );
 
-    let mut resp = (StatusCode::OK, data).into_response();
+    let mut resp = (StatusCode::OK, chunk.bytes).into_response();
     resp.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/octet-stream"),
     );
+    if let Ok(val) = HeaderValue::from_str(&expires_rfc3339) {
+        resp.headers_mut().insert(
+            axum::http::HeaderName::from_static("x-drop-expires-at"),
+            val,
+        );
+    }
     Ok(resp)
 }
 

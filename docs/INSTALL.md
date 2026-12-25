@@ -205,11 +205,11 @@ check the binary before running it:
 | Command | Description |
 |---|---|
 | `nulldrop` | Start the local relay on `127.0.0.1:8080` and open the web UI in the browser |
-| `nulldrop start [--port N] [--no-browser] [--portable]` | Same as no arguments, with options: custom port, skip opening the browser, store data in `<exe_dir>/data` |
+| `nulldrop start [--port N] [--no-browser] [--portable] [--max-drop-bytes N] [--max-total-bytes N] [--max-claim-secs N]` | Same as no arguments, with options: custom port, skip opening the browser, portable data dir, and size/claim-cap overrides |
 | `nulldrop send <file>` | Encrypt and upload a file; prints the one-time share URL (and a QR code) |
 | `nulldrop receive [<share-url> \| -]` | Download and decrypt; saves under the original filename by default |
 | `nulldrop cancel <drop_id-or-share-url>` | Delete a drop from the relay immediately |
-| `nulldrop relay serve [--port N]` | Run the relay only (headless server mode, used by Docker) |
+| `nulldrop relay serve [--port N] [--max-drop-bytes N] [--max-total-bytes N] [--max-claim-secs N]` | Run the relay only (headless server mode, used by Docker) |
 | `nulldrop relay admin stats` | Print relay statistics |
 | `nulldrop relay admin gc` | Run garbage collection of expired drops |
 
@@ -250,9 +250,12 @@ See [`docs/API.md`](API.md) §4.1 for defaults and normative details.
 |---|---|
 | `NULLDROP_BIND` | Listen address |
 | `NULLDROP_DATA_DIR` | Data directory (SQLite DB + ciphertext blobs) |
-| `NULLDROP_GRACE_SECS` | Grace period after claim before deletion (`<= 300`) |
-| `NULLDROP_UNCLAIMED_TTL_SECS` | Lifetime of an unclaimed drop |
-| `NULLDROP_MAX_DROP_BYTES` | Maximum ciphertext size per drop |
+| `NULLDROP_GRACE_SECS` | Grace period after claim before deletion (`<= 300`); renewed on each `GET` chunk |
+| `NULLDROP_MAX_CLAIM_SECS` | Hard cap on sliding claim duration from `claimed_at` (default `86400`, max `604800`) |
+| `NULLDROP_UPLOAD_IDLE_SECS` | Idle TTL for `uploading` drops between chunk `PUT`s (default `14400`, 4h) |
+| `NULLDROP_UNCLAIMED_TTL_SECS` | Lifetime of a finalized (`ready`) drop before claim |
+| `NULLDROP_MAX_DROP_BYTES` | Maximum ciphertext size per drop (default 100 MiB) |
+| `NULLDROP_MAX_TOTAL_BYTES` | Maximum total stored bytes across all drops (default 10 GiB; `0` = unlimited) |
 | `NULLDROP_POW_DIFFICULTY` | Base proof-of-work difficulty |
 | `NULLDROP_POW_ADAPTIVE_THRESHOLD` | Load threshold for adaptive PoW difficulty |
 | `NULLDROP_POW_MAX_DIFFICULTY` | Maximum adaptive PoW difficulty |
@@ -261,3 +264,32 @@ See [`docs/API.md`](API.md) §4.1 for defaults and normative details.
 | `NULLDROP_WEB_DIR` | Optional override: serve web assets from this directory instead of the embedded UI |
 | `NULLDROP_CORS_ORIGIN` | Allowed CORS origin |
 | `NULLDROP_DISABLE_IP_RATE_LIMIT` | Disable per-IP rate limiting (e.g. behind Tor) |
+
+---
+
+## Large files (GB-scale)
+
+Since **v1.5.0**, NullDrop supports multi-gigabyte drops without running out
+of RAM or expiring mid-transfer:
+
+- **Operator limits:** Raise the per-drop limit and configure total disk and
+  claim duration caps via CLI flags or environment variables:
+  ```sh
+  # Example: allow up to 5 GiB per drop, 50 GiB total disk, 24h max claim window
+  nulldrop relay serve \
+    --max-drop-bytes 5368709120 \
+    --max-total-bytes 53687091200 \
+    --max-claim-secs 86400
+  ```
+- **Sliding grace window:** Each downloaded chunk extends the claimed drop's
+  grace deadline (`X-Drop-Expires-At`) up to `NULLDROP_MAX_CLAIM_SECS`, so slow
+  downloads (including over Tor) do not expire after 5 minutes.
+- **Recommended clients:** Use the **CLI** (`nulldrop send` / `nulldrop receive`)
+  or **Chrome / Edge** (which stream decrypted chunks straight to disk via the
+  File System Access API with O(chunk) memory). Firefox and Tor Browser lack
+  the File System Access API and buffer downloads in memory; for files larger
+  than 500 MiB, the web UI displays a warning recommending the CLI.
+- **Known limitation (deferred to v1.6.0):** Chunks are currently uploaded and
+  downloaded sequentially one 64 KiB frame per HTTP request (`K1`). On
+  high-latency links (e.g. Tor), per-chunk RTT dominates throughput; chunk
+  batching / pipelining is planned for `v1.6.0`.

@@ -12,12 +12,14 @@ const webRoot = resolve(__dirname, "..", "..");
 let tmpDir;
 let urlMod;
 let shaMod;
+let apiMod;
 let mainMod;
 
 before(async () => {
   tmpDir = mkdtempSync(join(tmpdir(), "nulldrop-web-unit-"));
   const urlOut = join(tmpDir, "url.mjs");
   const shaOut = join(tmpDir, "sha256.mjs");
+  const apiOut = join(tmpDir, "api.mjs");
   const mainOut = join(tmpDir, "main.mjs");
 
   await build({
@@ -31,6 +33,14 @@ before(async () => {
   await build({
     entryPoints: [resolve(webRoot, "src", "sha256.ts")],
     outfile: shaOut,
+    bundle: true,
+    format: "esm",
+    target: "es2022",
+  });
+
+  await build({
+    entryPoints: [resolve(webRoot, "src", "api.ts")],
+    outfile: apiOut,
     bundle: true,
     format: "esm",
     target: "es2022",
@@ -52,7 +62,7 @@ before(async () => {
           }));
           b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({
             contents:
-              "export default async function(){}; export function generateFileKey(){return new Uint8Array(32)}; export class StreamSealer{}; export class StreamOpener{};",
+              "export default async function(){}; export function generateFileKey(){return new Uint8Array(32)}; export class StreamSealer{}; export class StreamOpener{}; export class Sha256Stream{update(){} finalizeHex(){return ''} free(){}};",
             loader: "js",
           }));
         },
@@ -62,6 +72,7 @@ before(async () => {
 
   urlMod = await import(pathToFileURL(urlOut).href);
   shaMod = await import(pathToFileURL(shaOut).href);
+  apiMod = await import(pathToFileURL(apiOut).href);
   mainMod = await import(pathToFileURL(mainOut).href);
 });
 
@@ -346,5 +357,40 @@ describe("Clearnet banner visibility (v1.4.0)", () => {
         `expected shouldShowClearnetBanner(${JSON.stringify(host)}) === ${expected}`
       );
     }
+  });
+});
+
+describe("GB-scale API helpers (v1.5.0)", () => {
+  it("parses X-Drop-Expires-At RFC3339 header and ignores invalid values", () => {
+    const valid = "2026-12-25T12:00:00Z";
+    assert.equal(
+      apiMod.parseDropExpiresAtHeader(valid),
+      Date.parse(valid)
+    );
+    assert.equal(apiMod.parseDropExpiresAtHeader(null), null);
+    assert.equal(apiMod.parseDropExpiresAtHeader(""), null);
+    assert.equal(apiMod.parseDropExpiresAtHeader("not-a-date"), null);
+  });
+
+  it("maps STORAGE_FULL and detailed DROP_TOO_LARGE messages cleanly", () => {
+    const fullErr = new apiMod.RelayHttpError(
+      507,
+      "STORAGE_FULL",
+      "relay storage full"
+    );
+    assert.ok(
+      apiMod.mapErrorToUxMessage(fullErr, "send").includes("storage is full")
+    );
+
+    const tooLargeErr = new apiMod.RelayHttpError(
+      413,
+      "DROP_TOO_LARGE",
+      "File too large (2000 > 1000 bytes). The relay limit is 1000. Ask the operator to raise NULLDROP_MAX_DROP_BYTES or use a different relay."
+    );
+    assert.ok(
+      apiMod
+        .mapErrorToUxMessage(tooLargeErr, "send")
+        .includes("NULLDROP_MAX_DROP_BYTES")
+    );
   });
 });

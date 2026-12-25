@@ -363,7 +363,7 @@ async fn grace_expiry_deletes_rows_and_unlinks_file_sync_and_sweep() {
     assert_eq!(s, StatusCode::OK);
     assert!(h.state.store.blob_path(&key_b.db_key).exists());
 
-    // At t + 299s, still downloadable
+    // At t + 299s, still downloadable (and sliding grace renews expires_at to t + 599s)
     h.clock.advance(299);
     let (s, _, _) = h
         .send(h.req_from(
@@ -375,8 +375,8 @@ async fn grace_expiry_deletes_rows_and_unlinks_file_sync_and_sweep() {
         .await;
     assert_eq!(s, StatusCode::OK);
 
-    // At t + 300s (grace expired), in-request GET deletes drop A synchronously
-    h.clock.advance(1);
+    // At t + 599s (renewed sliding grace expired), in-request GET deletes drop A synchronously
+    h.clock.advance(300);
     let (s, _, bytes) = h
         .send(h.req_from(
             Method::GET,
@@ -1252,4 +1252,308 @@ async fn disable_ip_rate_limit_bypasses_buckets_while_enforcing_pow() {
     assert_eq!(s, StatusCode::BAD_REQUEST);
     let v: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(v["error"]["code"], "POW_INVALID");
+}
+
+#[tokio::test]
+async fn grace_renewal_on_get_chunk() {
+    let cfg = RelayConfig {
+        grace_secs: 100,
+        max_claim_secs: 1_000,
+        ..RelayConfig::default()
+    };
+    let h = TestHarness::new(cfg);
+    let drop_id = h.create_drop_with_ip(ip_v4(101)).await;
+    let (s, _, _) = h
+        .send(h.req_from(
+            Method::PUT,
+            &format!("/v1/drops/{drop_id}/chunks/0?final=true"),
+            ip_v4(101),
+            Body::from(vec![1u8; 64]),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+
+    let (s, _, _) = h
+        .send(h.req_from(
+            Method::POST,
+            &format!("/v1/drops/{drop_id}/claim"),
+            ip_v4(101),
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+
+    // Advance grace/2 (50s), GET chunk -> expires_at renewed to now + 100.
+    h.clock.advance(50);
+    let expected_rfc = nulldrop_relay::clock::format_rfc3339(h.clock.now_secs() + 100).unwrap();
+    let (s, hdrs, _) = h
+        .send(h.req_from(
+            Method::GET,
+            &format!("/v1/drops/{drop_id}/chunks/0"),
+            ip_v4(101),
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let header_val = hdrs
+        .get("x-drop-expires-at")
+        .and_then(|v| v.to_str().ok())
+        .expect("X-Drop-Expires-At header missing");
+    assert_eq!(header_val, expected_rfc);
+
+    // Advance another 80s (past original t0+100, before renewed t0+150) -> still alive.
+    h.clock.advance(80);
+    let (s, _, _) = h
+        .send(h.req_from(
+            Method::GET,
+            &format!("/v1/drops/{drop_id}/chunks/0"),
+            ip_v4(101),
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn grace_renewal_capped_by_max_claim_secs() {
+    let cfg = RelayConfig {
+        grace_secs: 100,
+        max_claim_secs: 100,
+        ..RelayConfig::default()
+    };
+    let h = TestHarness::new(cfg);
+    let drop_id = h.create_drop_with_ip(ip_v4(102)).await;
+    let (s, _, _) = h
+        .send(h.req_from(
+            Method::PUT,
+            &format!("/v1/drops/{drop_id}/chunks/0?final=true"),
+            ip_v4(102),
+            Body::from(vec![2u8; 64]),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+
+    let claimed_at = h.clock.now_secs();
+    let cap_rfc = nulldrop_relay::clock::format_rfc3339(claimed_at + 100).unwrap();
+    let (s, _, _) = h
+        .send(h.req_from(
+            Method::POST,
+            &format!("/v1/drops/{drop_id}/claim"),
+            ip_v4(102),
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+
+    h.clock.advance(60);
+    let (s, hdrs, _) = h
+        .send(h.req_from(
+            Method::GET,
+            &format!("/v1/drops/{drop_id}/chunks/0"),
+            ip_v4(102),
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        hdrs.get("x-drop-expires-at")
+            .and_then(|v| v.to_str().ok())
+            .unwrap(),
+        cap_rfc
+    );
+
+    h.clock.advance(40);
+    let (s, _, _) = h
+        .send(h.req_from(
+            Method::GET,
+            &format!("/v1/drops/{drop_id}/chunks/0"),
+            ip_v4(102),
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn upload_idle_expiry() {
+    let cfg = RelayConfig {
+        upload_idle_secs: 14_400,
+        unclaimed_ttl_secs: 86_400,
+        ..RelayConfig::default()
+    };
+    let h = TestHarness::new(cfg);
+
+    let drop_idle = h.create_drop_with_ip(ip_v4(103)).await;
+    let (s, _, _) = h
+        .send(h.req_from(
+            Method::PUT,
+            &format!("/v1/drops/{drop_idle}/chunks/0"),
+            ip_v4(103),
+            Body::from(vec![3u8; 32]),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+
+    let drop_ready = h.create_drop_with_ip(ip_v4(103)).await;
+    let (s, _, _) = h
+        .send(h.req_from(
+            Method::PUT,
+            &format!("/v1/drops/{drop_ready}/chunks/0?final=true"),
+            ip_v4(103),
+            Body::from(vec![4u8; 32]),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+
+    h.clock.advance(14_401);
+    let report = h.state.sweep_expired(h.clock.now_secs()).unwrap();
+    assert_eq!(report.drops_deleted, 1);
+
+    let (s, _, _) = h
+        .send(h.req_from(
+            Method::POST,
+            &format!("/v1/drops/{drop_idle}/claim"),
+            ip_v4(103),
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    let (s, _, _) = h
+        .send(h.req_from(
+            Method::POST,
+            &format!("/v1/drops/{drop_ready}/claim"),
+            ip_v4(103),
+            Body::empty(),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn disk_cap_returns_507() {
+    let cfg = RelayConfig {
+        max_drop_bytes: 10 * 1024 * 1024,
+        max_total_bytes: 100_000,
+        ..RelayConfig::default()
+    };
+    let h = TestHarness::new(cfg);
+    let drop_id = h.create_drop_with_ip(ip_v4(104)).await;
+
+    let (s, _, _) = h
+        .send(h.req_from(
+            Method::PUT,
+            &format!("/v1/drops/{drop_id}/chunks/0"),
+            ip_v4(104),
+            Body::from(vec![5u8; 60_000]),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+
+    let (s, _, bytes) = h
+        .send(h.req_from(
+            Method::PUT,
+            &format!("/v1/drops/{drop_id}/chunks/1"),
+            ip_v4(104),
+            Body::from(vec![6u8; 60_000]),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::INSUFFICIENT_STORAGE);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "STORAGE_FULL");
+
+    let (s, _, _) = h
+        .send(h.req_from(
+            Method::PUT,
+            &format!("/v1/drops/{drop_id}/chunks/1?final=true"),
+            ip_v4(104),
+            Body::from(vec![7u8; 10_000]),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn chunk_count_cap_returns_413() {
+    let cfg = RelayConfig {
+        max_drop_bytes: 65_536 * 2,
+        ..RelayConfig::default()
+    };
+    let h = TestHarness::new(cfg);
+    let drop_id = h.create_drop_with_ip(ip_v4(105)).await;
+
+    for i in 0..6u32 {
+        let (s, _, _) = h
+            .send(h.req_from(
+                Method::PUT,
+                &format!("/v1/drops/{drop_id}/chunks/{i}"),
+                ip_v4(105),
+                Body::from(vec![1u8; 1]),
+            ))
+            .await;
+        assert_eq!(s, StatusCode::OK, "chunk {i} should succeed");
+    }
+
+    let (s, _, bytes) = h
+        .send(h.req_from(
+            Method::PUT,
+            &format!("/v1/drops/{drop_id}/chunks/6"),
+            ip_v4(105),
+            Body::from(vec![1u8; 1]),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "CHUNK_TOO_LARGE");
+    assert!(v["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("chunk count cap"));
+}
+
+#[tokio::test]
+async fn conflict_409_expected_index_present() {
+    let h = TestHarness::new(RelayConfig::default());
+    let drop_id = h.create_drop_with_ip(ip_v4(106)).await;
+
+    for i in 0..2u32 {
+        let (s, _, _) = h
+            .send(h.req_from(
+                Method::PUT,
+                &format!("/v1/drops/{drop_id}/chunks/{i}"),
+                ip_v4(106),
+                Body::from(vec![9u8; 16]),
+            ))
+            .await;
+        assert_eq!(s, StatusCode::OK);
+    }
+
+    let (s, _, bytes) = h
+        .send(h.req_from(
+            Method::PUT,
+            &format!("/v1/drops/{drop_id}/chunks/0"),
+            ip_v4(106),
+            Body::from(vec![9u8; 16]),
+        ))
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "CHUNK_OUT_OF_ORDER");
+    assert_eq!(v["error"]["expected_index"], 2);
+}
+
+#[tokio::test]
+async fn max_drop_bytes_in_challenge() {
+    let cfg = RelayConfig {
+        max_drop_bytes: 42_000_000,
+        ..RelayConfig::default()
+    };
+    let h = TestHarness::new(cfg);
+
+    let (s, _, bytes) = h
+        .send(h.req_from(Method::POST, "/v1/pow/challenge", ip_v4(107), Body::empty()))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["data"]["max_drop_bytes"], 42_000_000);
 }

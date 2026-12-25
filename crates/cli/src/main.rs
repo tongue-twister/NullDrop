@@ -80,6 +80,15 @@ enum Command {
         /// Store relay data alongside the executable (<exe_dir>/data/)
         #[arg(long)]
         portable: bool,
+        /// Maximum ciphertext bytes per drop (overrides NULLDROP_MAX_DROP_BYTES)
+        #[arg(long)]
+        max_drop_bytes: Option<u64>,
+        /// Maximum total stored bytes across all drops (0 = unlimited; overrides NULLDROP_MAX_TOTAL_BYTES)
+        #[arg(long)]
+        max_total_bytes: Option<u64>,
+        /// Hard cap on sliding claim duration in seconds (overrides NULLDROP_MAX_CLAIM_SECS)
+        #[arg(long)]
+        max_claim_secs: Option<u64>,
     },
     /// Run the blind relay server or administrative maintenance commands
     Relay {
@@ -131,6 +140,15 @@ enum RelayCommand {
         /// Port to bind on (overrides port in NULLDROP_BIND)
         #[arg(long)]
         port: Option<u16>,
+        /// Maximum ciphertext bytes per drop (overrides NULLDROP_MAX_DROP_BYTES)
+        #[arg(long)]
+        max_drop_bytes: Option<u64>,
+        /// Maximum total stored bytes across all drops (0 = unlimited; overrides NULLDROP_MAX_TOTAL_BYTES)
+        #[arg(long)]
+        max_total_bytes: Option<u64>,
+        /// Hard cap on sliding claim duration in seconds (overrides NULLDROP_MAX_CLAIM_SECS)
+        #[arg(long)]
+        max_claim_secs: Option<u64>,
     },
     /// Administrative maintenance commands
     Admin {
@@ -151,15 +169,39 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
 
     let command = match cli.command {
-        None => return start::run_start(None, false, false),
+        None => return start::run_start(start::RelayOverrides::default(), false, false),
         Some(Command::Start {
             port,
             no_browser,
             portable,
-        }) => return start::run_start(port, no_browser, portable),
+            max_drop_bytes,
+            max_total_bytes,
+            max_claim_secs,
+        }) => {
+            return start::run_start(
+                start::RelayOverrides {
+                    port,
+                    max_drop_bytes,
+                    max_total_bytes,
+                    max_claim_secs,
+                },
+                no_browser,
+                portable,
+            )
+        }
         Some(Command::Relay { command }) => {
             return match command {
-                RelayCommand::Serve { port } => start::run_relay_serve(port),
+                RelayCommand::Serve {
+                    port,
+                    max_drop_bytes,
+                    max_total_bytes,
+                    max_claim_secs,
+                } => start::run_relay_serve(start::RelayOverrides {
+                    port,
+                    max_drop_bytes,
+                    max_total_bytes,
+                    max_claim_secs,
+                }),
                 RelayCommand::Admin { action } => match action {
                     RelayAdminAction::Stats => start::run_relay_admin_stats(),
                     RelayAdminAction::Gc => start::run_relay_admin_gc(),

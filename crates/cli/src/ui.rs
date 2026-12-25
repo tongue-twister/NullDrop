@@ -1,14 +1,18 @@
 //! Terminal progress bar and Unicode half-block QR renderer (stderr only).
 
+use std::cell::Cell;
 use std::io::{self, IsTerminal, Write};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use qrcodegen::{QrCode, QrCodeEcc};
+
+const PROGRESS_REDRAW_INTERVAL: Duration = Duration::from_millis(100);
 
 pub struct ProgressBar {
     enabled: bool,
     total: u64,
     started: Instant,
+    last_draw: Cell<Option<Instant>>,
     label: &'static str,
 }
 
@@ -19,6 +23,7 @@ impl ProgressBar {
             enabled,
             total,
             started: Instant::now(),
+            last_draw: Cell::new(None),
             label,
         }
     }
@@ -27,6 +32,15 @@ impl ProgressBar {
         if !self.enabled {
             return;
         }
+        let now = Instant::now();
+        if current < self.total {
+            if let Some(prev) = self.last_draw.get() {
+                if now.duration_since(prev) < PROGRESS_REDRAW_INTERVAL {
+                    return;
+                }
+            }
+        }
+        self.last_draw.set(Some(now));
         let pct = if self.total == 0 {
             100.0
         } else {
@@ -36,10 +50,10 @@ impl ProgressBar {
         let rate_mb = (current as f64 / (1024.0 * 1024.0)) / elapsed;
         let _ = write!(
             io::stderr(),
-            "\r{}: {} / {} bytes ({:.1}%, {:.2} MiB/s)   ",
+            "\r{}: {} / {} ({:.1}%, {:.2} MiB/s)   ",
             self.label,
-            current,
-            self.total,
+            format_human_bytes(current),
+            format_human_bytes(self.total),
             pct,
             rate_mb
         );
@@ -50,6 +64,22 @@ impl ProgressBar {
         if self.enabled {
             let _ = writeln!(io::stderr());
         }
+    }
+}
+
+fn format_human_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b < KIB {
+        format!("{bytes} B")
+    } else if b < MIB {
+        format!("{:.1} KiB", b / KIB)
+    } else if b < GIB {
+        format!("{:.2} MiB", b / MIB)
+    } else {
+        format!("{:.2} GiB", b / GIB)
     }
 }
 

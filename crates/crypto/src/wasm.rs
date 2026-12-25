@@ -1,6 +1,9 @@
 //! Thin `wasm-bindgen` adapter over the pure-Rust incremental API.
 //! Compiled only for `target_arch = "wasm32"`.
 
+use std::fmt::Write as _;
+
+use sha2::{Digest, Sha256};
 use wasm_bindgen::prelude::*;
 use zeroize::Zeroizing;
 
@@ -108,5 +111,61 @@ impl WasmStreamOpener {
     #[wasm_bindgen(js_name = isDone)]
     pub fn is_done(&self) -> bool {
         self.inner.is_done()
+    }
+}
+
+/// Incremental streaming SHA-256 hasher for O(chunk) memory verification in the browser.
+#[wasm_bindgen(js_name = Sha256Stream)]
+pub struct WasmSha256Stream {
+    hasher: Sha256,
+}
+
+impl Default for WasmSha256Stream {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[wasm_bindgen(js_class = Sha256Stream)]
+impl WasmSha256Stream {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> WasmSha256Stream {
+        WasmSha256Stream {
+            hasher: Sha256::new(),
+        }
+    }
+
+    pub fn update(&mut self, data: &[u8]) {
+        self.hasher.update(data);
+    }
+
+    pub fn finalize(self) -> Vec<u8> {
+        self.hasher.finalize().to_vec()
+    }
+
+    #[wasm_bindgen(js_name = finalizeHex)]
+    pub fn finalize_hex(self) -> String {
+        let digest = self.hasher.finalize();
+        let mut out = String::with_capacity(64);
+        for b in digest {
+            let _ = write!(&mut out, "{b:02x}");
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WasmSha256Stream;
+
+    #[test]
+    fn sha256_stream_matches_nist_abc_vector() {
+        let mut s = WasmSha256Stream::new();
+        s.update(b"a");
+        s.update(b"bc");
+        assert_eq!(
+            s.finalize_hex(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 }

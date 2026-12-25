@@ -4,6 +4,7 @@
 
 import initWasm, {
   generateFileKey,
+  Sha256Stream,
   StreamOpener,
   StreamSealer,
 } from "../../crates/crypto/pkg/nulldrop_crypto.js";
@@ -24,7 +25,25 @@ export { buildApiUrl, sanitizeFilename };
 
 const HEADER_LEN = 40;
 const THROUGHPUT_INTERVAL_MS = 500;
+const PROGRESS_THROTTLE_MS = 150;
+const LARGE_FILE_FALLBACK_WARN_BYTES = 500 * 1024 * 1024;
 const COPY_FEEDBACK_MS = 2000;
+
+interface FsaWritableStream {
+  write(data: BufferSource): Promise<void>;
+  close(): Promise<void>;
+  abort(): Promise<void>;
+}
+
+interface FsaFileHandle {
+  createWritable(): Promise<FsaWritableStream>;
+}
+
+interface WindowWithFsa extends Window {
+  showSaveFilePicker?: (options?: {
+    suggestedName?: string;
+  }) => Promise<FsaFileHandle>;
+}
 
 let wasmReadyPromise: Promise<void> | null = null;
 
@@ -73,27 +92,28 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-function bytesToHex(bytes: Uint8Array): string {
-  let out = "";
-  for (let i = 0; i < bytes.length; i++) {
-    out += bytes[i].toString(16).padStart(2, "0");
-  }
-  return out;
-}
-
-async function computeSha256Hex(blob: Blob): Promise<string> {
-  const buf = await blob.arrayBuffer();
-  const digest = await crypto.subtle.digest("SHA-256", buf);
-  return bytesToHex(new Uint8Array(digest));
-}
+const lastProgressPaintMs = new WeakMap<HTMLElement, number>();
 
 function setProgress(
   fillEl: HTMLElement,
   labelEl: HTMLElement,
   percent: number,
-  label: string
+  label: string,
+  force = false
 ): void {
   const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+  const now = performance.now();
+  const prev = lastProgressPaintMs.get(fillEl);
+  if (
+    !force &&
+    clamped > 0 &&
+    clamped < 100 &&
+    prev !== undefined &&
+    now - prev < PROGRESS_THROTTLE_MS
+  ) {
+    return;
+  }
+  lastProgressPaintMs.set(fillEl, now);
   fillEl.style.width = `${clamped}%`;
   labelEl.textContent = label;
 }
@@ -219,12 +239,24 @@ function solvePowInWorker(
 
 async function createDropWithPow(
   client: RelayClient,
+  totalWireBytes: number,
   onStatus: (msg: string) => void,
   signal: AbortSignal
 ): Promise<string> {
   for (let powAttempt = 0; powAttempt < 2; powAttempt++) {
     onStatus("Requesting proof-of-work challenge...");
     const challenge = await client.requestPowChallenge(onStatus, signal);
+    if (
+      typeof challenge.max_drop_bytes === "number" &&
+      challenge.max_drop_bytes > 0 &&
+      totalWireBytes > challenge.max_drop_bytes
+    ) {
+      throw new RelayHttpError(
+        413,
+        "DROP_TOO_LARGE",
+        `File too large (${totalWireBytes} > ${challenge.max_drop_bytes} bytes). The relay limit is ${challenge.max_drop_bytes}. Ask the operator to raise NULLDROP_MAX_DROP_BYTES or use a different relay.`
+      );
+    }
     onStatus(`Solving proof-of-work (difficulty ${challenge.difficulty})...`);
     const counter = await solvePowInWorker(
       challenge.nonce,
@@ -287,6 +319,7 @@ export async function sendFile(
 
     const dropId = await createDropWithPow(
       client,
+      totalWireBytes,
       (msg) => {
         progressLabel.textContent = msg;
       },
@@ -339,7 +372,8 @@ export async function sendFile(
         progressFill,
         progressLabel,
         pct,
-        tracker.format(ackedWireBytes, totalWireBytes, isFinal)
+        tracker.format(ackedWireBytes, totalWireBytes, isFinal),
+        isFinal
       );
       chunkIndex++;
     }
@@ -372,10 +406,30 @@ export async function receiveFile(
   show(progressWrap);
   setProgress(progressFill, progressLabel, 0, "Claiming drop...");
 
+  const chosenName =
+    sanitizeFilename(chosenFilenameRaw) ?? defaultFilename(dropId);
+
   let keyBytes: Uint8Array | null = initialKey;
   let opener: StreamOpener | null = null;
+  let sha: Sha256Stream | null = null;
+  let writable: FsaWritableStream | null = null;
 
   try {
+    // Prefer File System Access API (Chrome/Edge) to stream decrypted chunks
+    // directly to disk with O(chunk) memory. Acquire handle while user gesture
+    // is active; if unavailable or rejected by environment, fall back to Blob.
+    const fsaWindow = window as WindowWithFsa;
+    if (typeof fsaWindow.showSaveFilePicker === "function") {
+      try {
+        const handle = await fsaWindow.showSaveFilePicker({
+          suggestedName: chosenName,
+        });
+        writable = await handle.createWritable();
+      } catch {
+        writable = null;
+      }
+    }
+
     await ensureWasm();
 
     const claimed = await client.claimDrop(dropId, (msg) => {
@@ -383,21 +437,38 @@ export async function receiveFile(
     });
     show(receiveWarning);
 
-    const deadlineMs = Date.parse(claimed.expires_at);
+    let deadlineMs = Date.parse(claimed.expires_at);
     const chunkCount = claimed.chunk_count;
     const totalCipherBytes = claimed.total_ciphertext_bytes;
     if (chunkCount < 1) {
       throw new Error("Decryption failed: invalid key or corrupted file.");
     }
 
+    if (!writable) {
+      const estimatedPlaintext = Math.max(
+        0,
+        totalCipherBytes - 16 * chunkCount - HEADER_LEN
+      );
+      if (estimatedPlaintext > LARGE_FILE_FALLBACK_WARN_BYTES) {
+        receiveWarning.textContent =
+          "This file is large. For best results, use the CLI (nulldrop receive) or Chrome/Edge. This browser will buffer the file in memory and may run out of RAM.";
+        show(receiveWarning);
+      }
+    }
+
     const tracker = createThroughputTracker();
     const plaintextParts: BlobPart[] = [];
     let receivedCipherBytes = 0;
+    sha = new Sha256Stream();
 
     for (let i = 0; i < chunkCount; i++) {
-      const rawChunk = await client.getChunk(dropId, i, deadlineMs, (msg) => {
+      const chunkResp = await client.getChunk(dropId, i, deadlineMs, (msg) => {
         progressLabel.textContent = msg;
       });
+      if (chunkResp.expiresAtMs !== null) {
+        deadlineMs = chunkResp.expiresAtMs;
+      }
+      const rawChunk = chunkResp.bytes;
       receivedCipherBytes += rawChunk.length;
 
       let frame: Uint8Array;
@@ -429,7 +500,14 @@ export async function receiveFile(
       const isFinal = i + 1 === chunkCount;
       const pt = opener.openChunk(i, frame, isFinal);
       if (pt.length > 0) {
-        plaintextParts.push(new Uint8Array(pt));
+        sha.update(pt);
+        if (writable) {
+          await writable.write(new Uint8Array(pt));
+          zeroize(pt);
+        } else {
+          plaintextParts.push(new Uint8Array(pt));
+          zeroize(pt);
+        }
       }
 
       const pct =
@@ -440,7 +518,8 @@ export async function receiveFile(
         progressFill,
         progressLabel,
         pct,
-        tracker.format(receivedCipherBytes, totalCipherBytes, isFinal)
+        tracker.format(receivedCipherBytes, totalCipherBytes, isFinal),
+        isFinal
       );
     }
 
@@ -448,20 +527,25 @@ export async function receiveFile(
       throw new Error("Decryption failed: invalid key or corrupted file.");
     }
 
-    // Only trigger Blob download after final chunk AEAD + length-prefix check succeed.
-    const blob = new Blob(plaintextParts, { type: "application/octet-stream" });
-    const sha256Hex = await computeSha256Hex(blob);
-    const objectUrl = URL.createObjectURL(blob);
-    const chosenName =
-      sanitizeFilename(chosenFilenameRaw) ?? defaultFilename(dropId);
+    const sha256Hex = sha.finalizeHex();
+    sha = null;
 
-    const a = document.createElement("a");
-    a.href = objectUrl;
-    a.download = chosenName;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    // Only finalize file output after final chunk AEAD + length-prefix check succeed.
+    if (writable) {
+      await writable.close();
+      writable = null;
+    } else {
+      const blob = new Blob(plaintextParts, { type: "application/octet-stream" });
+      const objectUrl = URL.createObjectURL(blob);
+
+      const a = document.createElement("a");
+      a.href = objectUrl;
+      a.download = chosenName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    }
 
     // Delete drop after save
     let deleteStatus = 0;
@@ -481,6 +565,14 @@ export async function receiveFile(
       );
     }
   } catch (err) {
+    if (writable) {
+      try {
+        await writable.abort();
+      } catch {
+        // Ignore abort cleanup error
+      }
+      writable = null;
+    }
     hide(receiveWarning);
     if (err instanceof RelayHttpError) {
       const msg = mapErrorToUxMessage(err, "receive");
@@ -496,6 +588,10 @@ export async function receiveFile(
       );
     }
   } finally {
+    if (sha) {
+      sha.free();
+      sha = null;
+    }
     if (keyBytes) {
       zeroize(keyBytes);
       keyBytes = null;

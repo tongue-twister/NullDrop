@@ -36,6 +36,18 @@ export interface PowChallengeData {
   nonce: string;
   difficulty: number;
   expires_at: string;
+  max_drop_bytes?: number;
+}
+
+export interface GetChunkResult {
+  bytes: Uint8Array;
+  expiresAtMs: number | null;
+}
+
+export function parseDropExpiresAtHeader(value: string | null): number | null {
+  if (!value) return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
 export interface CreateDropData {
@@ -280,7 +292,7 @@ export class RelayClient {
     index: number,
     deadlineMs: number,
     onStatus?: RetryStatusCallback
-  ): Promise<Uint8Array> {
+  ): Promise<GetChunkResult> {
     const url = buildApiUrl(
       this.origin,
       `/v1/drops/${encodeURIComponent(dropId)}/chunks/${index}`
@@ -290,8 +302,11 @@ export class RelayClient {
       { method: "GET" },
       { maxRetries: 3, deadlineMs, onStatus }
     );
+    const expiresAtMs = parseDropExpiresAtHeader(
+      resp.headers.get("X-Drop-Expires-At")
+    );
     const buf = await resp.arrayBuffer();
-    return new Uint8Array(buf);
+    return { bytes: new Uint8Array(buf), expiresAtMs };
   }
 
   public async deleteDrop(dropId: string): Promise<number> {
@@ -331,7 +346,11 @@ export function mapErrorToUxMessage(
           : "Rate limited. Please wait and try again.";
       case "CHUNK_TOO_LARGE":
       case "DROP_TOO_LARGE":
-        return "File exceeds the relay size limit.";
+        return err.message.startsWith("File too large")
+          ? err.message
+          : "File exceeds the relay size limit.";
+      case "STORAGE_FULL":
+        return "Relay storage is full. Try again later or use a different relay.";
       case "DROP_FINALIZED":
       case "CHUNK_OUT_OF_ORDER":
         return "Upload interrupted. Start a new drop.";

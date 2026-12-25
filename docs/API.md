@@ -68,12 +68,13 @@ On error:
 | `404` | `CHUNK_NOT_FOUND` | Chunk index `>= chunk_count` |
 | `409` | `DROP_NOT_READY` | `POST /claim` attempted while drop is not in `ready` state (e.g. `uploading`) |
 | `409` | `DROP_FINALIZED` | `PUT` chunk attempted after drop is `ready` or `claimed` |
-| `409` | `CHUNK_OUT_OF_ORDER` | `PUT` chunk `index != current chunk_count` |
+| `409` | `CHUNK_OUT_OF_ORDER` | `PUT` chunk `index != current chunk_count` (error object includes `"expected_index": <u32>`) |
 | `410` | `DROP_GONE` | Drop already `claimed` (concurrent claim loser or subsequent claim while row exists) |
-| `413` | `CHUNK_TOO_LARGE` | Chunk body is `0` bytes or `> 65592` bytes |
+| `413` | `CHUNK_TOO_LARGE` | Chunk body is `0` bytes, `> 65592` bytes, or exceeds per-drop chunk count cap |
 | `413` | `DROP_TOO_LARGE` | Cumulative stored ciphertext bytes would exceed `NULLDROP_MAX_DROP_BYTES` |
 | `429` | `RATE_LIMITED` | Rate limit exceeded; response includes `Retry-After` header (ceil seconds) |
 | `500` | `INTERNAL_ERROR` | Unexpected server/storage error |
+| `507` | `STORAGE_FULL` | Relay-wide stored bytes would exceed `NULLDROP_MAX_TOTAL_BYTES` |
 
 ---
 
@@ -82,12 +83,14 @@ On error:
 ### 2.1 States
 `uploading -> ready -> claimed -> deleted`
 
-- **`uploading`**: Created by `POST /v1/drops`. Accepts contiguous `PUT`
-  chunks starting at index `0`. Subject to unclaimed TTL
-  (`NULLDROP_UNCLAIMED_TTL_SECS`, default `86400`).
+- **`uploading`**: Created by `POST /v1/drops` with initial
+  `expires_at = now + NULLDROP_UPLOAD_IDLE_SECS` (default `14400`, 4 hours).
+  Accepts contiguous `PUT` chunks starting at index `0`. Each non-final `PUT`
+  refreshes `expires_at = min(now + NULLDROP_UPLOAD_IDLE_SECS, created_at + NULLDROP_MAX_CLAIM_SECS)`.
 - **`ready`**: Entered when a `PUT` chunk carries `?final=true` (requires
-  `chunk_count >= 1` including that chunk). Further `PUT` requests return
-  `409 DROP_FINALIZED`. Subject to unclaimed TTL.
+  `chunk_count >= 1` including that chunk), resetting
+  `expires_at = now + NULLDROP_UNCLAIMED_TTL_SECS` (default `86400`, 24 hours).
+  Further `PUT` requests return `409 DROP_FINALIZED`.
 - **`claimed`**: Entered atomically from `ready` via `POST /v1/drops/:id/claim`:
   ```sql
   UPDATE drops
@@ -99,8 +102,10 @@ On error:
   - Any concurrent loser or subsequent `POST /claim` while the row exists
     in `claimed` receives `410 DROP_GONE`.
   - While `state == 'claimed'` and `now < expires_at`, `GET` chunk
-    requests are repeatable (supports download resume). Reading the last
-    chunk does NOT delete the drop.
+    requests are repeatable (supports download resume) and renew the sliding
+    grace window: `expires_at = max(expires_at, min(now + grace_secs, claimed_at + NULLDROP_MAX_CLAIM_SECS))`.
+    The updated deadline is returned in the `X-Drop-Expires-At` RFC 3339 header.
+    Reading the last chunk does NOT delete the drop.
 - **`deleted`**: No tombstone row is retained. Once deleted, subsequent
   requests for that `drop_id` return `404 DROP_NOT_FOUND`.
 
@@ -116,8 +121,8 @@ On error:
   `NULLDROP_SWEEP_INTERVAL_SECS` (default `10`).
 
 ### 2.3 Storage layout
-- SQLite database on `<data_dir>` with `PRAGMA temp_store = MEMORY;` and
-  WAL mode enabled.
+- SQLite database on `<data_dir>` with `PRAGMA temp_store = MEMORY;`,
+  `PRAGMA synchronous = NORMAL;`, and WAL mode enabled.
 - Chunk bytes are stored in one opaque file per drop:
   `<data_dir>/drops/<db_key_hex>`.
 - The `chunks` table records `(db_key, idx, offset, len)` metadata.
@@ -126,6 +131,11 @@ On error:
   never parses or inspects them.
 - Allowed chunk size per `PUT`: `1..=65592` bytes (`40 + 65536 + 16`).
   `0` bytes or `> 65592` bytes returns `413 CHUNK_TOO_LARGE`.
+- Per-drop chunk count cap: `max_drop_bytes / 65536 + 4` chunks; exceeding it
+  returns `413 CHUNK_TOO_LARGE`.
+- Relay-wide disk cap: when `NULLDROP_MAX_TOTAL_BYTES > 0`, any `PUT` that
+  would push total stored bytes across all drops over the cap returns
+  `507 STORAGE_FULL`.
 
 ---
 
@@ -150,7 +160,8 @@ Issues a short-lived, single-use proof-of-work challenge stored in SQLite
     "data": {
       "nonce": "<64-char lowercase hex (32 random bytes)>",
       "difficulty": 16,
-      "expires_at": "2026-12-16T12:02:00Z"
+      "expires_at": "2026-12-16T12:02:00Z",
+      "max_drop_bytes": 104857600
     },
     "error": null,
     "meta": {}
@@ -199,10 +210,12 @@ Appends an opaque chunk to a drop in state `uploading`.
   after storing the chunk (requires `chunk_count >= 1`).
 - Request body: raw `application/octet-stream`, `1..=65592` bytes.
 - Contiguity: `:index` MUST equal the drop's current `chunk_count` (0-based);
-  otherwise `409 CHUNK_OUT_OF_ORDER`.
+  otherwise `409 CHUNK_OUT_OF_ORDER` with `"expected_index": <chunk_count>` in
+  the error object.
 - Size limits:
-  - Body `0` bytes or `> 65592` bytes -> `413 CHUNK_TOO_LARGE`.
+  - Body `0` bytes, `> 65592` bytes, or chunk count cap exceeded -> `413 CHUNK_TOO_LARGE`.
   - Cumulative stored bytes `> NULLDROP_MAX_DROP_BYTES` -> `413 DROP_TOO_LARGE`.
+  - Relay-wide stored bytes `> NULLDROP_MAX_TOTAL_BYTES` (when `> 0`) -> `507 STORAGE_FULL`.
 - State checks:
   - Missing or expired drop -> `404 DROP_NOT_FOUND`.
   - Drop in `ready` or `claimed` -> `409 DROP_FINALIZED`.
@@ -248,7 +261,9 @@ Downloads one opaque chunk while the drop is `claimed` and unexpired.
   - Drop not in `claimed` -> `409 DROP_NOT_READY`.
   - `:index >= chunk_count` -> `404 CHUNK_NOT_FOUND`.
 - Response `200 OK`: `Content-Type: application/octet-stream` with raw
-  chunk bytes. Repeatable until `expires_at`.
+  chunk bytes and `X-Drop-Expires-At: <RFC3339>` reflecting the renewed
+  sliding grace deadline (capped at `claimed_at + NULLDROP_MAX_CLAIM_SECS`).
+  Repeatable until `expires_at`.
 
 ### 3.6 `DELETE /v1/drops/:id`
 Deletes a drop in `uploading`, `ready`, or `claimed` immediately.
@@ -275,9 +290,12 @@ Deletes a drop in `uploading`, `ready`, or `claimed` immediately.
 |---|---|---|
 | `NULLDROP_BIND` | `127.0.0.1:8080` | Bind address |
 | `NULLDROP_DATA_DIR` | `./data` | SQLite DB and `drops/` directory |
-| `NULLDROP_GRACE_SECS` | `300` | Startup error if `> 300` |
-| `NULLDROP_UNCLAIMED_TTL_SECS` | `86400` | TTL for `uploading`/`ready` drops |
-| `NULLDROP_MAX_DROP_BYTES` | `104857600` | Max cumulative stored ciphertext bytes (100 MiB) |
+| `NULLDROP_GRACE_SECS` | `300` | Startup error if `> 300`; sliding grace extension per `GET` chunk |
+| `NULLDROP_MAX_CLAIM_SECS` | `86400` | Hard cap on sliding claim lifetime from `claimed_at` (1..=604800, 7d max) |
+| `NULLDROP_UPLOAD_IDLE_SECS` | `14400` | Idle TTL (4h) for `uploading` drops between chunk `PUT`s |
+| `NULLDROP_UNCLAIMED_TTL_SECS` | `86400` | TTL for `ready` drops after finalization |
+| `NULLDROP_MAX_DROP_BYTES` | `104857600` | Max cumulative stored ciphertext bytes per drop (100 MiB) |
+| `NULLDROP_MAX_TOTAL_BYTES` | `10737418240` | Max total stored ciphertext bytes across all drops (10 GiB; `0` = unlimited) |
 | `NULLDROP_POW_DIFFICULTY` | `16` | Base PoW leading zero bits |
 | `NULLDROP_POW_ADAPTIVE_THRESHOLD` | `30` | Created drops per 60s window per +1 bit |
 | `NULLDROP_POW_MAX_DIFFICULTY` | `24` | Upper cap on adaptive difficulty |

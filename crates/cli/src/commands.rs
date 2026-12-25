@@ -4,6 +4,7 @@ use std::fs::{self, File};
 use std::io::{self, IsTerminal, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -16,7 +17,10 @@ use time::OffsetDateTime;
 use zeroize::Zeroizing;
 
 use crate::error::CliError;
-use crate::http::RelayHttpClient;
+use crate::http::{PutChunkOutcome, RelayHttpClient};
+
+const STATE_WRITE_CHUNK_INTERVAL: u32 = 64;
+const STATE_WRITE_TIME_INTERVAL: Duration = Duration::from_secs(5);
 use crate::pow::solve_pow;
 use crate::state::{
     create_owner_only_file, derive_state_key, hash_drop_id_for_state, open_part_for_resume,
@@ -104,7 +108,11 @@ pub fn run_send(opts: SendOptions, interrupted: &AtomicBool) -> Result<(), CliEr
     let canonical_path = fs::canonicalize(&opts.file)
         .map_err(|e| CliError::General(format!("cannot canonicalize input file: {e}")))?;
     let file_size = meta.len();
-    let file_sha256 = sha256_file(&canonical_path, interrupted)?;
+    let file_sha256 = if opts.no_resume {
+        String::new()
+    } else {
+        sha256_file(&canonical_path, interrupted)?
+    };
 
     let host = resolve_host(opts.host.as_deref())?;
     let tor_resolution = resolve_tor_for_host(&opts.tor_mode, &host)?;
@@ -210,9 +218,16 @@ pub fn run_send(opts: SendOptions, interrupted: &AtomicBool) -> Result<(), CliEr
         acked_wire_bytes = acked_wire_bytes.saturating_add(HEADER_LEN as u64);
     }
     let mut first_resumed_chunk = resumed_from_state;
+    let mut chunks_since_state_write: u32 = 0;
+    let mut last_state_write = Instant::now();
 
     while !sealer.is_done() {
         if interrupted.load(Ordering::SeqCst) {
+            if chunks_since_state_write > 0 {
+                if let (Some(dir), Some(st)) = (&state_dir, upload_state_opt.as_ref()) {
+                    let _ = write_state_atomic(dir, &state_key, st);
+                }
+            }
             progress.finish();
             return Err(CliError::Interrupted);
         }
@@ -233,63 +248,73 @@ pub fn run_send(opts: SendOptions, interrupted: &AtomicBool) -> Result<(), CliEr
         drop(slice_buf);
 
         match client.put_chunk(&drop_id, chunk_idx, &wire_chunk, is_final, interrupted) {
-            Ok(_) => {
+            Ok(PutChunkOutcome::Ok(_)) => {
                 first_resumed_chunk = false;
                 acked_wire_bytes = acked_wire_bytes.saturating_add(wire_chunk.len() as u64);
                 progress.update(acked_wire_bytes);
 
                 if let (Some(dir), Some(st)) = (&state_dir, upload_state_opt.as_mut()) {
                     st.next_chunk_index = sealer.current_chunk_index();
-                    write_state_atomic(dir, &state_key, st)?;
+                    chunks_since_state_write = chunks_since_state_write.saturating_add(1);
+                    if chunks_since_state_write >= STATE_WRITE_CHUNK_INTERVAL
+                        || last_state_write.elapsed() >= STATE_WRITE_TIME_INTERVAL
+                    {
+                        write_state_atomic(dir, &state_key, st)?;
+                        chunks_since_state_write = 0;
+                        last_state_write = Instant::now();
+                    }
                 }
             }
-            Err(CliError::Relay {
-                status: 409,
-                ref code,
-                ..
-            }) if first_resumed_chunk && code == "CHUNK_OUT_OF_ORDER" => {
-                // Crash-window recovery: previous chunk may have been accepted right before crash.
-                // Advance to next_chunk_index + 1 at most once; if that also fails -> abort + remove state.
-                first_resumed_chunk = false;
-                if let (Some(dir), Some(st)) = (&state_dir, upload_state_opt.as_mut()) {
-                    st.next_chunk_index = sealer.current_chunk_index();
-                    write_state_atomic(dir, &state_key, st)?;
-                }
-                if sealer.is_done() {
-                    // The lost ack was on the final chunk; verify via next iteration? No, sealer is done.
-                    break;
-                }
-                let next_idx = sealer.current_chunk_index();
-                let next_need = sealer.next_plaintext_needed();
-                let next_final = sealer.next_is_final();
-                let mut next_buf = Zeroizing::new(vec![0u8; next_need]);
-                if next_need > 0 {
-                    file.read_exact(&mut next_buf).map_err(|e| {
-                        CliError::General(format!("failed to read input file: {e}"))
-                    })?;
-                }
-                let (next_wire, _) = sealer
-                    .seal_next_chunk(&next_buf)
-                    .map_err(CliError::from_format_error)?;
-                drop(next_buf);
-
-                match client.put_chunk(&drop_id, next_idx, &next_wire, next_final, interrupted) {
-                    Ok(_) => {
-                        acked_wire_bytes = acked_wire_bytes.saturating_add(next_wire.len() as u64);
-                        progress.update(acked_wire_bytes);
-                        if let (Some(dir), Some(st)) = (&state_dir, upload_state_opt.as_mut()) {
-                            st.next_chunk_index = sealer.current_chunk_index();
-                            write_state_atomic(dir, &state_key, st)?;
-                        }
+            Ok(PutChunkOutcome::OutOfOrder { expected_index }) => {
+                if !first_resumed_chunk {
+                    if let Some(dir) = &state_dir {
+                        remove_state(dir, &state_key);
                     }
-                    Err(e) => {
+                    progress.finish();
+                    return Err(CliError::from_relay_status(
+                        409,
+                        "CHUNK_OUT_OF_ORDER".to_string(),
+                        "chunk index out of order".to_string(),
+                    ));
+                }
+                // Crash-window recovery: relay already accepted chunks beyond our persisted
+                // state (especially with throttled state writes). Use expected_index when
+                // provided, or advance +1 on older relays.
+                first_resumed_chunk = false;
+                let target_idx = match expected_index {
+                    Some(exp) if exp > chunk_idx && exp <= total_chunks => exp,
+                    None => chunk_idx.saturating_add(1),
+                    Some(_) => {
                         if let Some(dir) = &state_dir {
                             remove_state(dir, &state_key);
                         }
                         progress.finish();
-                        return Err(e);
+                        return Err(CliError::from_relay_status(
+                            409,
+                            "CHUNK_OUT_OF_ORDER".to_string(),
+                            "chunk index out of order".to_string(),
+                        ));
                     }
+                };
+                if target_idx == total_chunks {
+                    break;
                 }
+                let salt = sealer.salt();
+                let nonce_prefix = sealer.nonce_prefix();
+                sealer = StreamSealer::resume(&dek, file_size, salt, nonce_prefix, target_idx)
+                    .map_err(CliError::from_format_error)?;
+                file.seek(SeekFrom::Start(sealer.file_offset()))
+                    .map_err(|e| CliError::General(format!("failed to seek input file: {e}")))?;
+                acked_wire_bytes = u64::from(target_idx)
+                    .saturating_mul(65_552)
+                    .saturating_add(HEADER_LEN as u64);
+                if let (Some(dir), Some(st)) = (&state_dir, upload_state_opt.as_mut()) {
+                    st.next_chunk_index = target_idx;
+                    write_state_atomic(dir, &state_key, st)?;
+                    chunks_since_state_write = 0;
+                    last_state_write = Instant::now();
+                }
+                continue;
             }
             Err(CliError::Relay {
                 status: 409,
@@ -303,6 +328,10 @@ pub fn run_send(opts: SendOptions, interrupted: &AtomicBool) -> Result<(), CliEr
                 if is_unrecoverable_upload_error(&err) {
                     if let Some(dir) = &state_dir {
                         remove_state(dir, &state_key);
+                    }
+                } else if chunks_since_state_write > 0 {
+                    if let (Some(dir), Some(st)) = (&state_dir, upload_state_opt.as_ref()) {
+                        let _ = write_state_atomic(dir, &state_key, st);
                     }
                 }
                 progress.finish();
@@ -372,7 +401,12 @@ struct FreshUpload {
 fn init_fresh_upload(params: &FreshUploadParams<'_>) -> Result<FreshUpload, CliError> {
     let dek = Zeroizing::new(generate_file_key());
     let sealer = StreamSealer::new(&dek, params.file_size).map_err(CliError::from_format_error)?;
-    let drop_id = create_drop_with_pow(params.client, params.json_mode, params.interrupted)?;
+    let drop_id = create_drop_with_pow(
+        params.client,
+        sealer.total_wire_bytes(),
+        params.json_mode,
+        params.interrupted,
+    )?;
 
     let state = if let Some(dir) = params.state_dir {
         let now_secs = OffsetDateTime::now_utc().unix_timestamp();
@@ -405,11 +439,23 @@ fn init_fresh_upload(params: &FreshUploadParams<'_>) -> Result<FreshUpload, CliE
 
 fn create_drop_with_pow(
     client: &RelayHttpClient,
+    total_wire_bytes: u64,
     json_mode: bool,
     interrupted: &AtomicBool,
 ) -> Result<String, CliError> {
     for attempt in 0..2 {
         let challenge = client.post_pow_challenge(interrupted)?;
+        if let Some(max_drop_bytes) = challenge.max_drop_bytes {
+            if max_drop_bytes > 0 && total_wire_bytes > max_drop_bytes {
+                return Err(CliError::from_relay_status(
+                    413,
+                    "DROP_TOO_LARGE".to_string(),
+                    format!(
+                        "file too large ({total_wire_bytes} > {max_drop_bytes} bytes); relay limit is {max_drop_bytes} bytes (set NULLDROP_MAX_DROP_BYTES to raise)"
+                    ),
+                ));
+            }
+        }
         if !json_mode {
             if challenge.difficulty > 16 {
                 let _ = writeln!(
@@ -592,13 +638,49 @@ pub fn run_receive(opts: ReceiveOptions, interrupted: &AtomicBool) -> Result<(),
         ));
     }
 
+    let mut dl_hasher = Sha256::new();
+    if dl_state.emitted_file_bytes > 0 {
+        part_file
+            .seek(SeekFrom::Start(0))
+            .map_err(|e| CliError::General(format!("failed to seek .part file: {e}")))?;
+        let mut remaining = dl_state.emitted_file_bytes;
+        let mut buf = [0u8; 65_536];
+        while remaining > 0 {
+            if interrupted.load(Ordering::SeqCst) {
+                return Err(CliError::Interrupted);
+            }
+            let want = (remaining as usize).min(buf.len());
+            let n = part_file
+                .read(&mut buf[..want])
+                .map_err(|e| CliError::General(format!("failed to read .part file: {e}")))?;
+            if n == 0 {
+                break;
+            }
+            dl_hasher.update(&buf[..n]);
+            remaining -= n as u64;
+        }
+        part_file
+            .seek(SeekFrom::Start(dl_state.emitted_file_bytes))
+            .map_err(|e| CliError::General(format!("failed to seek .part file: {e}")))?;
+    }
+
     let progress = ProgressBar::new("Downloading", dl_state.total_ciphertext_bytes, opts.json);
     let mut downloaded_cipher_bytes: u64 =
         u64::from(dl_state.next_chunk_index).saturating_mul(65_552);
+    if dl_state.next_chunk_index > 0 {
+        downloaded_cipher_bytes = downloaded_cipher_bytes.saturating_add(HEADER_LEN as u64);
+    }
+    let mut chunks_since_state_write: u32 = 0;
+    let mut last_state_write = Instant::now();
 
     while u64::from(dl_state.next_chunk_index) < dl_state.chunk_count {
         if interrupted.load(Ordering::SeqCst) {
             let _ = part_file.flush();
+            if chunks_since_state_write > 0 {
+                if let Some(dir) = &state_dir {
+                    let _ = write_state_atomic(dir, &state_key, &dl_state);
+                }
+            }
             progress.finish();
             return Err(CliError::Interrupted);
         }
@@ -606,8 +688,8 @@ pub fn run_receive(opts: ReceiveOptions, interrupted: &AtomicBool) -> Result<(),
         let idx = dl_state.next_chunk_index;
         let is_final = u64::from(idx) + 1 == dl_state.chunk_count;
 
-        let raw_chunk = match client.get_chunk(&parsed.drop_id, idx, interrupted) {
-            Ok(bytes) => bytes,
+        let chunk_resp = match client.get_chunk(&parsed.drop_id, idx, interrupted) {
+            Ok(resp) => resp,
             Err(err) => {
                 if matches!(
                     err,
@@ -621,11 +703,21 @@ pub fn run_receive(opts: ReceiveOptions, interrupted: &AtomicBool) -> Result<(),
                         state_dir.as_deref(),
                         &state_key,
                     );
+                } else if chunks_since_state_write > 0 {
+                    if let Some(dir) = &state_dir {
+                        let _ = write_state_atomic(dir, &state_key, &dl_state);
+                    }
                 }
                 progress.finish();
                 return Err(err);
             }
         };
+        if let Some(exp) = chunk_resp.expires_at {
+            if exp > dl_state.expires_at {
+                dl_state.expires_at = exp;
+            }
+        }
+        let raw_chunk = chunk_resp.bytes;
 
         let frame: &[u8] = if idx == 0 {
             if raw_chunk.len() < HEADER_LEN {
@@ -682,6 +774,7 @@ pub fn run_receive(opts: ReceiveOptions, interrupted: &AtomicBool) -> Result<(),
         };
 
         if !plaintext.is_empty() {
+            dl_hasher.update(&plaintext);
             part_file
                 .write_all(&plaintext)
                 .map_err(|e| CliError::General(format!("failed to write .part file: {e}")))?;
@@ -693,7 +786,14 @@ pub fn run_receive(opts: ReceiveOptions, interrupted: &AtomicBool) -> Result<(),
         dl_state.total_decrypted_bytes = opener.total_decrypted_bytes();
 
         if let Some(dir) = &state_dir {
-            write_state_atomic(dir, &state_key, &dl_state)?;
+            chunks_since_state_write = chunks_since_state_write.saturating_add(1);
+            if chunks_since_state_write >= STATE_WRITE_CHUNK_INTERVAL
+                || last_state_write.elapsed() >= STATE_WRITE_TIME_INTERVAL
+            {
+                write_state_atomic(dir, &state_key, &dl_state)?;
+                chunks_since_state_write = 0;
+                last_state_write = Instant::now();
+            }
         }
 
         downloaded_cipher_bytes = downloaded_cipher_bytes.saturating_add(raw_chunk.len() as u64);
@@ -729,7 +829,7 @@ pub fn run_receive(opts: ReceiveOptions, interrupted: &AtomicBool) -> Result<(),
     drop(part_file);
 
     let final_part_path = PathBuf::from(&dl_state.part_path);
-    let final_sha256 = sha256_file(&final_part_path, interrupted)?;
+    let final_sha256 = hex::encode(dl_hasher.finalize());
 
     // Atomic promotion to target path
     #[cfg(windows)]

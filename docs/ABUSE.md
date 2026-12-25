@@ -102,12 +102,24 @@ Already-issued challenges retain the difficulty stored when they were issued.
 
 ## 4. Storage limits and TTLs
 - Per-chunk limit: `1..=65592` bytes (`413 CHUNK_TOO_LARGE` if `0` or `> 65592`).
+- Per-drop chunk count cap: `NULLDROP_MAX_DROP_BYTES / 65536 + 4` chunks
+  (`413 CHUNK_TOO_LARGE`), preventing tiny-chunk SQLite row flooding.
 - Per-drop cumulative stored ciphertext limit: `NULLDROP_MAX_DROP_BYTES`
-  (default `104857600`, 100 MiB; `413 DROP_TOO_LARGE`).
-- Unclaimed TTL (`uploading` / `ready`): `NULLDROP_UNCLAIMED_TTL_SECS`
-  (default `86400`, 24 hours).
+  (default `104857600`, 100 MiB; `413 DROP_TOO_LARGE`). Advertised in
+  `POST /v1/pow/challenge` so clients can fail fast before uploading.
+- Relay-wide total disk cap: `NULLDROP_MAX_TOTAL_BYTES` (default
+  `10737418240`, 10 GiB; `0` disables the cap; `507 STORAGE_FULL`).
+- Upload idle TTL (`uploading`): `NULLDROP_UPLOAD_IDLE_SECS` (default
+  `14400`, 4 hours), refreshed on each chunk `PUT` up to
+  `created_at + NULLDROP_MAX_CLAIM_SECS`.
+- Ready TTL (`ready`): `NULLDROP_UNCLAIMED_TTL_SECS` (default `86400`, 24 hours)
+  from upload finalization.
 - Claimed grace period: `min(NULLDROP_GRACE_SECS, 300)` (default `300`, 5
-  minutes; relay refuses to start if `NULLDROP_GRACE_SECS > 300`).
+  minutes; relay refuses to start if `NULLDROP_GRACE_SECS > 300`). Each
+  successful `GET` chunk renews `expires_at` by `grace_secs` up to a hard cap
+  of `claimed_at + NULLDROP_MAX_CLAIM_SECS` (default `86400`, 24 hours; hard
+  cap `604800`, 7 days) so large downloads over slow links (including Tor)
+  can finish without losing one-time claim semantics.
 - Expired drops are deleted synchronously on request and periodically by
   `sweep_expired(now)` every `NULLDROP_SWEEP_INTERVAL_SECS` (default `10`).
 

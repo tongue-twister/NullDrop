@@ -12,6 +12,8 @@ pub struct EmptyMeta {}
 pub struct ErrorBody {
     pub code: &'static str,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_index: Option<u32>,
 }
 
 #[derive(Debug, Serialize)]
@@ -40,10 +42,12 @@ pub enum ApiError {
     ChunkNotFound,
     DropNotReady(String),
     DropFinalized,
-    ChunkOutOfOrder,
+    ChunkOutOfOrder { expected_index: u32 },
     DropGone,
     ChunkTooLarge,
+    ChunkCountCapReached,
     DropTooLarge,
+    StorageFull,
     RateLimited { retry_after_secs: u64 },
     Internal,
 }
@@ -55,11 +59,14 @@ impl ApiError {
                 StatusCode::BAD_REQUEST
             }
             Self::DropNotFound | Self::ChunkNotFound => StatusCode::NOT_FOUND,
-            Self::DropNotReady(_) | Self::DropFinalized | Self::ChunkOutOfOrder => {
+            Self::DropNotReady(_) | Self::DropFinalized | Self::ChunkOutOfOrder { .. } => {
                 StatusCode::CONFLICT
             }
             Self::DropGone => StatusCode::GONE,
-            Self::ChunkTooLarge | Self::DropTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::ChunkTooLarge | Self::ChunkCountCapReached | Self::DropTooLarge => {
+                StatusCode::PAYLOAD_TOO_LARGE
+            }
+            Self::StorageFull => StatusCode::INSUFFICIENT_STORAGE,
             Self::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -74,10 +81,11 @@ impl ApiError {
             Self::ChunkNotFound => "CHUNK_NOT_FOUND",
             Self::DropNotReady(_) => "DROP_NOT_READY",
             Self::DropFinalized => "DROP_FINALIZED",
-            Self::ChunkOutOfOrder => "CHUNK_OUT_OF_ORDER",
+            Self::ChunkOutOfOrder { .. } => "CHUNK_OUT_OF_ORDER",
             Self::DropGone => "DROP_GONE",
-            Self::ChunkTooLarge => "CHUNK_TOO_LARGE",
+            Self::ChunkTooLarge | Self::ChunkCountCapReached => "CHUNK_TOO_LARGE",
             Self::DropTooLarge => "DROP_TOO_LARGE",
+            Self::StorageFull => "STORAGE_FULL",
             Self::RateLimited { .. } => "RATE_LIMITED",
             Self::Internal => "INTERNAL_ERROR",
         }
@@ -90,12 +98,23 @@ impl ApiError {
             Self::ChunkNotFound => "chunk not found".to_string(),
             Self::DropNotReady(m) => m.clone(),
             Self::DropFinalized => "drop is already finalized".to_string(),
-            Self::ChunkOutOfOrder => "chunk index does not match next expected index".to_string(),
+            Self::ChunkOutOfOrder { .. } => {
+                "chunk index does not match next expected index".to_string()
+            }
             Self::DropGone => "drop has already been claimed".to_string(),
             Self::ChunkTooLarge => "chunk must be between 1 and 65592 bytes".to_string(),
+            Self::ChunkCountCapReached => "chunk count cap reached".to_string(),
             Self::DropTooLarge => "drop exceeds maximum allowed size".to_string(),
+            Self::StorageFull => "relay storage full".to_string(),
             Self::RateLimited { .. } => "rate limit exceeded".to_string(),
             Self::Internal => "internal server error".to_string(),
+        }
+    }
+
+    fn expected_index(&self) -> Option<u32> {
+        match self {
+            Self::ChunkOutOfOrder { expected_index } => Some(*expected_index),
+            _ => None,
         }
     }
 }
@@ -108,6 +127,7 @@ impl IntoResponse for ApiError {
             error: Some(ErrorBody {
                 code: self.code(),
                 message: self.message(),
+                expected_index: self.expected_index(),
             }),
             meta: EmptyMeta {},
         };

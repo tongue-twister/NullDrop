@@ -155,7 +155,29 @@ fn open_browser(url: &str) {
     }
 }
 
-pub fn run_start(port: Option<u16>, no_browser: bool, portable: bool) -> ExitCode {
+#[derive(Debug, Default)]
+pub struct RelayOverrides {
+    pub port: Option<u16>,
+    pub max_drop_bytes: Option<u64>,
+    pub max_total_bytes: Option<u64>,
+    pub max_claim_secs: Option<u64>,
+}
+
+fn apply_overrides(config: &mut RelayConfig, overrides: &RelayOverrides) -> Result<(), String> {
+    config.bind = apply_port_override(&config.bind, overrides.port)?;
+    if let Some(v) = overrides.max_drop_bytes {
+        config.max_drop_bytes = v;
+    }
+    if let Some(v) = overrides.max_total_bytes {
+        config.max_total_bytes = v;
+    }
+    if let Some(v) = overrides.max_claim_secs {
+        config.max_claim_secs = v;
+    }
+    config.validate().map_err(|e| e.to_string())
+}
+
+pub fn run_start(overrides: RelayOverrides, no_browser: bool, portable: bool) -> ExitCode {
     let mut config = match RelayConfig::from_env() {
         Ok(cfg) => cfg,
         Err(err) => {
@@ -163,13 +185,10 @@ pub fn run_start(port: Option<u16>, no_browser: bool, portable: bool) -> ExitCod
             return ExitCode::FAILURE;
         }
     };
-    config.bind = match apply_port_override(&config.bind, port) {
-        Ok(b) => b,
-        Err(err) => {
-            eprintln!("error: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
+    if let Err(err) = apply_overrides(&mut config, &overrides) {
+        eprintln!("error: {err}");
+        return ExitCode::FAILURE;
+    }
     config.data_dir = resolve_start_data_dir(portable);
 
     let (probe_addr, browser_url) = match probe_addr_and_browser_url(&config.bind) {
@@ -256,7 +275,7 @@ pub fn run_start(port: Option<u16>, no_browser: bool, portable: bool) -> ExitCod
     })
 }
 
-pub fn run_relay_serve(port: Option<u16>) -> ExitCode {
+pub fn run_relay_serve(overrides: RelayOverrides) -> ExitCode {
     init_tracing();
 
     let mut config = match RelayConfig::from_env() {
@@ -266,13 +285,10 @@ pub fn run_relay_serve(port: Option<u16>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    config.bind = match apply_port_override(&config.bind, port) {
-        Ok(b) => b,
-        Err(err) => {
-            eprintln!("error: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
+    if let Err(err) = apply_overrides(&mut config, &overrides) {
+        eprintln!("error: {err}");
+        return ExitCode::FAILURE;
+    }
 
     let web_source = resolve_web_source(&config);
     let rt = match tokio::runtime::Runtime::new() {
