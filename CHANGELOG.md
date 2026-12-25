@@ -5,6 +5,51 @@ All notable changes to NullDrop are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0] - 2026-12-25
+
+### Added
+- Ed25519 license infrastructure (`ndl1.<payload>.<sig>`).
+- `crates/license` workspace crate: shared verification library and operator binary
+  `nulldrop-license` (`keygen`, `issue`, `check`).
+- Relay: `NULLDROP_LICENSE_PUBKEY`, `NULLDROP_REQUIRE_LICENSE`,
+  `NULLDROP_LICENSED_MAX_TTL_SECS` env vars + matching CLI flags on `start`,
+  `relay serve`, and standalone `relay serve`.
+- Relay: `GET /v1/capabilities` endpoint (advertises license support and tier limits).
+- Relay: `POST /v1/drops` accepts optional `ttl_secs` and `license` fields in the JSON
+  body; responds with `licensed` and optional `tier`.
+- Relay: per-drop `max_drop_bytes` and `unclaimed_ttl_secs` columns in `drops` table
+  (idempotent `ALTER TABLE` schema migration backfilling existing rows).
+- Relay: `used_licenses` table (`license_id_hash` PK, atomic burn in same `BEGIN IMMEDIATE`
+  transaction as drop creation, pruned 1h after license expiry).
+- CLI: `--license <blob-or-@file>` and `--ttl <dur>` flags on `send`.
+- CLI: `nulldrop license check <blob-or-@file> --pubkey <b64-or-@file>`.
+- Web: optional license input + drop retention TTL selector (shown only when relay
+  advertises license support).
+- New error codes: `401 LICENSE_REQUIRED`; `403 LICENSE_INVALID`, `LICENSE_EXPIRED`,
+  `LICENSE_NOT_YET_VALID`, `LICENSE_USED`.
+- New adversary A4 (license issuer / hosted relay operator) in `docs/THREAT_MODEL.md`.
+- `ring = "0.17"` promoted to direct dependency of relay, CLI, and license crate
+  (already present transitively in `Cargo.lock` via `ureq`/`rustls` — zero new
+  third-party crates).
+
+### Changed
+- `POST /v1/drops` response adds `licensed` (bool) and `tier` (optional).
+- Relay `drop_created` log gains `licensed` field; new `license_rejected` log event
+  on failure.
+- CLI `401`/`403` license errors now exit `2` (was `1`).
+- CLI and web multi-day expiry display uses `Xd Yh` format when `> 48h`.
+
+### Security
+- Wire format (`docs/FORMAT.md §§1-8`) and `crates/crypto` unchanged.
+- New threat model entry: A4 license issuer. Single-use random license IDs prevent
+  cross-drop linkability across separate purchases.
+- License signature is verified BEFORE base64url-decoding or JSON-parsing the payload
+  (defense in depth).
+- `used_licenses` stores `id_hash` (`SHA-256("nulldrop/v1/license-id" || id_bytes)`),
+  never raw `id`.
+- Existing A1/A2/A3 properties preserved (blind relay, fragment never sent, zero
+  browser storage).
+
 ## [1.6.5] - 2026-12-25
 
 ### Added

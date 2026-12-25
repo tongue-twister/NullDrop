@@ -19,6 +19,10 @@ NullDrop is free to use, self-hosted, and Apache-2.0 licensed. There is no accou
 - **CLI**: `nulldrop send file.bin --host https://nulldrop.com`
 - **Batch transfer**: chunks are sent in batches of up to 64 per HTTP request (default), reducing round-trips ~64×. A 1 GB file over a 50ms-RTT link drops from ~4 hours to ~4 minutes.
 
+### Licenses
+
+Some hosted relays (like <https://nulldrop.com>) may offer larger files or longer retention via paid single-use license codes. No account required: enter the code in the web UI or pass `--license <file>` to `nulldrop send`. Self-hosted relays remain license-free.
+
 ---
 
 ## Download

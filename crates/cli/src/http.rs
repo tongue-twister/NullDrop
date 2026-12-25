@@ -49,6 +49,10 @@ pub struct PowChallengeResponse {
 #[derive(Debug, Serialize)]
 struct CreateDropBody<'a> {
     pow: PowSolutionBody<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ttl_secs: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    license: Option<&'a str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -64,6 +68,10 @@ pub struct CreateDropResponse {
     pub expires_at: Option<String>,
     #[serde(default)]
     pub max_batch_chunks: Option<u32>,
+    #[serde(default)]
+    pub licensed: Option<bool>,
+    #[serde(default)]
+    pub tier: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -191,11 +199,15 @@ impl RelayHttpClient {
         &self,
         nonce: &str,
         counter: u64,
+        ttl_secs: Option<u64>,
+        license: Option<&str>,
         interrupted: &AtomicBool,
     ) -> Result<CreateDropResponse, CliError> {
         let url = build_api_url(&self.base_host, "/v1/drops")?;
         let body_str = serde_json::to_string(&CreateDropBody {
             pow: PowSolutionBody { nonce, counter },
+            ttl_secs,
+            license,
         })
         .map_err(|e| CliError::General(format!("failed to serialize request: {e}")))?;
 

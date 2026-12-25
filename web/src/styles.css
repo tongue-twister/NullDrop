@@ -798,6 +798,31 @@ code {
 .send-warning[hidden] {
   display: none;
 }
+
+/* License section (v1.7.0) */
+.license-section {
+  margin-top: var(--space-4);
+  padding: var(--space-4);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.license-section[hidden] {
+  display: none;
+}
+.license-section__label {
+  display: block;
+  margin-bottom: var(--space-2);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  color: var(--text-primary);
+}
+.license-section__ttl {
+  margin-top: var(--space-3);
+}
+.license-section__ttl[hidden] {
+  display: none;
+}
 .send-warning__icon {
   flex-shrink: 0;
   color: var(--warning);

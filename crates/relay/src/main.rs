@@ -27,7 +27,7 @@ enum Command {
         #[arg(long)]
         max_batch_chunks: Option<u32>,
         /// Ed25519 license public key (base64url or @path; overrides NULLDROP_LICENSE_PUBKEY)
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         license_pubkey: Option<String>,
         /// Require a valid license on POST /v1/drops (overrides NULLDROP_REQUIRE_LICENSE)
         #[arg(long)]

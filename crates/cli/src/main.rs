@@ -22,7 +22,8 @@ use std::sync::Arc;
 use clap::{Parser, Subcommand};
 
 use crate::commands::{
-    run_cancel, run_receive, run_send, CancelOptions, ReceiveOptions, SendOptions,
+    run_cancel, run_license_check, run_receive, run_send, CancelOptions, ReceiveOptions,
+    SendOptions,
 };
 use crate::error::{format_json_error, EXIT_OK};
 use crate::url::resolve_tor_mode;
@@ -99,6 +100,15 @@ enum Command {
         /// Maximum chunks per batch PUT/GET request (overrides NULLDROP_MAX_BATCH_CHUNKS; default 64, range 1..=256)
         #[arg(long)]
         max_batch_chunks: Option<u32>,
+        /// Ed25519 license public key (base64url or @path; overrides NULLDROP_LICENSE_PUBKEY)
+        #[arg(long, allow_hyphen_values = true)]
+        license_pubkey: Option<String>,
+        /// Require a valid license on POST /v1/drops (overrides NULLDROP_REQUIRE_LICENSE)
+        #[arg(long)]
+        require_license: bool,
+        /// Hard upper cap on licensed unclaimed TTL in seconds (overrides NULLDROP_LICENSED_MAX_TTL_SECS)
+        #[arg(long)]
+        licensed_max_ttl_secs: Option<u64>,
     },
     /// Show status of a background relay
     Status {
@@ -139,6 +149,12 @@ enum Command {
         /// Disable batching and use single-chunk PUT requests (shorthand for --batch-size 1)
         #[arg(long)]
         no_batch: bool,
+        /// Paid-tier license blob or @/path/to/license.txt (use @file to avoid argv/shell history exposure)
+        #[arg(long, value_name = "BLOB_OR_@FILE", allow_hyphen_values = true)]
+        license: Option<String>,
+        /// Requested unclaimed drop retention (e.g. 30d, 90d, 2160h, 7776000s)
+        #[arg(long, value_name = "DURATION")]
+        ttl: Option<String>,
     },
     /// Claim, download, and decrypt a NullDrop share URL
     Receive {
@@ -165,6 +181,24 @@ enum Command {
         /// Bare 22-character drop_id or full NullDrop share URL
         drop_id_or_url: String,
     },
+    /// Inspect and verify paid-tier license blobs offline
+    License {
+        #[command(subcommand)]
+        command: LicenseCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum LicenseCommand {
+    /// Verify a license blob against an Ed25519 public key offline
+    Check {
+        /// License blob string or @/path/to/license.txt
+        #[arg(allow_hyphen_values = true)]
+        blob: String,
+        /// Ed25519 public key (base64url string or @/path/to/pubkey)
+        #[arg(long, allow_hyphen_values = true)]
+        pubkey: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -189,6 +223,15 @@ enum RelayCommand {
         /// Maximum chunks per batch PUT/GET request (overrides NULLDROP_MAX_BATCH_CHUNKS; default 64, range 1..=256)
         #[arg(long)]
         max_batch_chunks: Option<u32>,
+        /// Ed25519 license public key (base64url or @path; overrides NULLDROP_LICENSE_PUBKEY)
+        #[arg(long, allow_hyphen_values = true)]
+        license_pubkey: Option<String>,
+        /// Require a valid license on POST /v1/drops (overrides NULLDROP_REQUIRE_LICENSE)
+        #[arg(long)]
+        require_license: bool,
+        /// Hard upper cap on licensed unclaimed TTL in seconds (overrides NULLDROP_LICENSED_MAX_TTL_SECS)
+        #[arg(long)]
+        licensed_max_ttl_secs: Option<u64>,
         /// Internal flag: create a new session on Unix when spawned by `start --background`
         #[arg(long, hide = true)]
         detached: bool,
@@ -223,6 +266,9 @@ fn main() -> ExitCode {
             max_claim_secs,
             unclaimed_ttl_secs,
             max_batch_chunks,
+            license_pubkey,
+            require_license,
+            licensed_max_ttl_secs,
         }) => {
             return start::run_start(
                 start::RelayOverrides {
@@ -232,6 +278,9 @@ fn main() -> ExitCode {
                     max_claim_secs,
                     unclaimed_ttl_secs,
                     max_batch_chunks,
+                    license_pubkey,
+                    require_license,
+                    licensed_max_ttl_secs,
                 },
                 no_browser,
                 portable,
@@ -249,6 +298,9 @@ fn main() -> ExitCode {
                     max_claim_secs,
                     unclaimed_ttl_secs,
                     max_batch_chunks,
+                    license_pubkey,
+                    require_license,
+                    licensed_max_ttl_secs,
                     detached,
                 } => start::run_relay_serve(
                     start::RelayOverrides {
@@ -258,6 +310,9 @@ fn main() -> ExitCode {
                         max_claim_secs,
                         unclaimed_ttl_secs,
                         max_batch_chunks,
+                        license_pubkey,
+                        require_license,
+                        licensed_max_ttl_secs,
                     },
                     detached,
                 ),
@@ -265,6 +320,13 @@ fn main() -> ExitCode {
                     RelayAdminAction::Stats => start::run_relay_admin_stats(),
                     RelayAdminAction::Gc => start::run_relay_admin_gc(),
                 },
+            };
+        }
+        Some(Command::License { command }) => {
+            return match command {
+                LicenseCommand::Check { blob, pubkey } => {
+                    run_license_check(&blob, &pubkey, cli.json)
+                }
             };
         }
         Some(other) => other,
@@ -288,6 +350,8 @@ fn main() -> ExitCode {
                 no_name_in_url,
                 batch_size,
                 no_batch,
+                license,
+                ttl,
             } => run_send(
                 SendOptions {
                     file,
@@ -300,6 +364,8 @@ fn main() -> ExitCode {
                     no_name_in_url,
                     batch_size,
                     no_batch,
+                    license,
+                    ttl,
                 },
                 &interrupted,
             ),
@@ -336,7 +402,8 @@ fn main() -> ExitCode {
             Command::Start { .. }
             | Command::Status { .. }
             | Command::Stop { .. }
-            | Command::Relay { .. } => Ok(()),
+            | Command::Relay { .. }
+            | Command::License { .. } => Ok(()),
         },
     };
 

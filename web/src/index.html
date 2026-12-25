@@ -151,6 +151,28 @@
               </button>
             </div>
 
+            <div class="license-section" id="license-section" hidden>
+              <label class="license-section__label" for="license-input">
+                License code
+              </label>
+              <input
+                class="input input--mono"
+                id="license-input"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="ndl1.&lt;payload&gt;.&lt;sig&gt;"
+              />
+              <div class="license-section__ttl" id="ttl-section" hidden>
+                <label class="license-section__label" for="ttl-selector">
+                  Drop retention
+                </label>
+                <select id="ttl-selector" class="input">
+                  <option value="">Default (free tier)</option>
+                </select>
+              </div>
+            </div>
+
             <div class="actions">
               <button
                 id="send-btn"

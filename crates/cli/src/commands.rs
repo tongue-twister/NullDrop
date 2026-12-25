@@ -3,6 +3,7 @@
 use std::fs::{self, File};
 use std::io::{self, IsTerminal, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -10,13 +11,16 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use nulldrop_crypto::format::{HEADER_LEN, NONCE_PREFIX_LEN, SALT_LEN};
 use nulldrop_crypto::{generate_file_key, StreamOpener, StreamSealer};
+use nulldrop_license::{
+    decode_pubkey, parse_blob_unverified, parse_duration_secs, verify_blob, LicensePayload,
+};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 use zeroize::Zeroizing;
 
-use crate::error::CliError;
+use crate::error::{CliError, EXIT_GENERAL, EXIT_OK, EXIT_USAGE};
 use crate::http::{PutChunkBatchOutcome, PutChunkOutcome, RelayHttpClient};
 
 const STATE_WRITE_CHUNK_INTERVAL: u32 = 64;
@@ -45,6 +49,10 @@ struct SendJsonOut {
     chunks: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     expires_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    licensed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tier: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -75,6 +83,8 @@ pub struct SendOptions {
     pub no_name_in_url: bool,
     pub batch_size: Option<u32>,
     pub no_batch: bool,
+    pub license: Option<String>,
+    pub ttl: Option<String>,
 }
 
 pub struct ReceiveOptions {
@@ -105,6 +115,24 @@ pub fn run_send(opts: SendOptions, interrupted: &AtomicBool) -> Result<(), CliEr
             "stdin ('-') is not supported for send; pass a regular file path".to_string(),
         ));
     }
+
+    // Parse and validate --license and --ttl locally BEFORE any network call.
+    let parsed_license: Option<(String, LicensePayload)> = match opts.license.as_deref() {
+        Some(raw) => {
+            let blob = read_value_or_file(raw)?;
+            let payload = parse_blob_unverified(&blob)
+                .map_err(|e| CliError::Usage(format!("invalid --license blob: {e}")))?;
+            Some((blob, payload))
+        }
+        None => None,
+    };
+    let ttl_secs: Option<u64> = match opts.ttl.as_deref() {
+        Some(raw) => Some(
+            parse_duration_secs(raw)
+                .map_err(|e| CliError::Usage(format!("invalid --ttl value: {e}")))?,
+        ),
+        None => None,
+    };
 
     let meta = fs::metadata(&opts.file)
         .map_err(|e| CliError::General(format!("cannot stat input file: {e}")))?;
@@ -162,8 +190,15 @@ pub fn run_send(opts: SendOptions, interrupted: &AtomicBool) -> Result<(), CliEr
         state: mut upload_state_opt,
         expires_at: mut drop_expires_at,
         max_batch_chunks,
+        licensed: drop_licensed,
+        tier: drop_tier,
     } = if !opts.fresh {
         if let Some(st) = existing_state {
+            if parsed_license.is_some() && !st.licensed.unwrap_or(false) {
+                return Err(CliError::Usage(
+                    "Cannot add license on resumed upload. Use --fresh.".to_string(),
+                ));
+            }
             if st.file_size != file_size || st.file_sha256 != file_sha256 {
                 return Err(CliError::General(
                     "input file changed since previous upload; pass --fresh to start a new drop"
@@ -186,6 +221,7 @@ pub fn run_send(opts: SendOptions, interrupted: &AtomicBool) -> Result<(), CliEr
                 );
             }
             let saved_max_batch = st.max_batch_chunks;
+            let saved_licensed = st.licensed;
             FreshUpload {
                 drop_id: st.drop_id.clone(),
                 dek,
@@ -193,6 +229,8 @@ pub fn run_send(opts: SendOptions, interrupted: &AtomicBool) -> Result<(), CliEr
                 state: Some(st),
                 expires_at: None,
                 max_batch_chunks: saved_max_batch,
+                licensed: saved_licensed,
+                tier: None,
             }
         } else {
             init_fresh_upload(&FreshUploadParams {
@@ -203,6 +241,10 @@ pub fn run_send(opts: SendOptions, interrupted: &AtomicBool) -> Result<(), CliEr
                 state_dir: state_dir.as_deref(),
                 state_key: &state_key,
                 json_mode: opts.json,
+                ttl_secs,
+                license: parsed_license
+                    .as_ref()
+                    .map(|(b, p)| (b.as_str(), p.max_drop_bytes)),
                 interrupted,
             })?
         }
@@ -215,6 +257,10 @@ pub fn run_send(opts: SendOptions, interrupted: &AtomicBool) -> Result<(), CliEr
             state_dir: state_dir.as_deref(),
             state_key: &state_key,
             json_mode: opts.json,
+            ttl_secs,
+            license: parsed_license
+                .as_ref()
+                .map(|(b, p)| (b.as_str(), p.max_drop_bytes)),
             interrupted,
         })?
     };
@@ -558,6 +604,8 @@ pub fn run_send(opts: SendOptions, interrupted: &AtomicBool) -> Result<(), CliEr
             ciphertext_bytes: total_wire_bytes,
             chunks: total_chunks,
             expires_at: drop_expires_at,
+            licensed: drop_licensed,
+            tier: drop_tier,
         };
         let line = serde_json::to_string(&out)
             .map_err(|e| CliError::General(format!("failed to serialize output: {e}")))?;
@@ -569,6 +617,13 @@ pub fn run_send(opts: SendOptions, interrupted: &AtomicBool) -> Result<(), CliEr
             }
         }
         println!("{}", share_url.as_str());
+        if drop_licensed == Some(true) {
+            if let Some(ref tier) = drop_tier {
+                let _ = writeln!(io::stderr(), "Licensed drop (tier: {tier}).");
+            } else {
+                let _ = writeln!(io::stderr(), "Licensed drop.");
+            }
+        }
         if let Some(ref exp) = drop_expires_at {
             let _ = writeln!(io::stderr(), "{}", format_expires_human(exp));
         }
@@ -585,6 +640,8 @@ struct FreshUploadParams<'a> {
     state_dir: Option<&'a Path>,
     state_key: &'a str,
     json_mode: bool,
+    ttl_secs: Option<u64>,
+    license: Option<(&'a str, u64)>,
     interrupted: &'a AtomicBool,
 }
 
@@ -595,15 +652,19 @@ struct FreshUpload {
     state: Option<UploadState>,
     expires_at: Option<String>,
     max_batch_chunks: Option<u32>,
+    licensed: Option<bool>,
+    tier: Option<String>,
 }
 
 fn init_fresh_upload(params: &FreshUploadParams<'_>) -> Result<FreshUpload, CliError> {
     let dek = Zeroizing::new(generate_file_key());
     let sealer = StreamSealer::new(&dek, params.file_size).map_err(CliError::from_format_error)?;
-    let (drop_id, expires_at, max_batch_chunks) = create_drop_with_pow(
+    let created = create_drop_with_pow(
         params.client,
         sealer.total_wire_bytes(),
         params.json_mode,
+        params.ttl_secs,
+        params.license,
         params.interrupted,
     )?;
 
@@ -611,7 +672,7 @@ fn init_fresh_upload(params: &FreshUploadParams<'_>) -> Result<FreshUpload, CliE
         let now_secs = OffsetDateTime::now_utc().unix_timestamp();
         let st = UploadState {
             host: params.host.to_string(),
-            drop_id: drop_id.clone(),
+            drop_id: created.drop_id.clone(),
             dek: URL_SAFE_NO_PAD.encode(dek.as_ref()),
             salt: hex::encode(sealer.salt()),
             nonce_prefix: hex::encode(sealer.nonce_prefix()),
@@ -620,7 +681,9 @@ fn init_fresh_upload(params: &FreshUploadParams<'_>) -> Result<FreshUpload, CliE
             next_chunk_index: 0,
             total_chunks: sealer.total_chunks(),
             created_at: now_secs,
-            max_batch_chunks,
+            max_batch_chunks: created.max_batch_chunks,
+            licensed: created.licensed,
+            license_max_drop_bytes: params.license.map(|(_, max_b)| max_b),
         };
         // Write initial upload state immediately after POST /v1/drops 200 and before PUT chunk 0.
         write_state_atomic(dir, params.state_key, &st)?;
@@ -630,12 +693,14 @@ fn init_fresh_upload(params: &FreshUploadParams<'_>) -> Result<FreshUpload, CliE
     };
 
     Ok(FreshUpload {
-        drop_id,
+        drop_id: created.drop_id,
         dek,
         sealer,
         state,
-        expires_at,
-        max_batch_chunks,
+        expires_at: created.expires_at,
+        max_batch_chunks: created.max_batch_chunks,
+        licensed: created.licensed,
+        tier: created.tier,
     })
 }
 
@@ -644,29 +709,54 @@ fn format_expires_human(rfc3339: &str) -> String {
         return format!("Expires: {rfc3339}");
     };
     let rem_secs = (dt.unix_timestamp() - OffsetDateTime::now_utc().unix_timestamp()).max(0);
-    let hours = rem_secs / 3600;
-    let mins = (rem_secs % 3600) / 60;
+    let rel = if rem_secs > 48 * 3600 {
+        let days = rem_secs / 86_400;
+        let hours = (rem_secs % 86_400) / 3600;
+        format!("in {days}d {hours}h")
+    } else {
+        let hours = rem_secs / 3600;
+        let mins = (rem_secs % 3600) / 60;
+        format!("in {hours}h {mins}m")
+    };
     format!(
-        "Expires: {:04}-{:02}-{:02} {:02}:{:02} UTC (in {}h {}m)",
+        "Expires: {:04}-{:02}-{:02} {:02}:{:02} UTC ({rel})",
         dt.year(),
         u8::from(dt.month()),
         dt.day(),
         dt.hour(),
         dt.minute(),
-        hours,
-        mins
     )
+}
+
+struct CreatedDropInfo {
+    drop_id: String,
+    expires_at: Option<String>,
+    max_batch_chunks: Option<u32>,
+    licensed: Option<bool>,
+    tier: Option<String>,
 }
 
 fn create_drop_with_pow(
     client: &RelayHttpClient,
     total_wire_bytes: u64,
     json_mode: bool,
+    ttl_secs: Option<u64>,
+    license: Option<(&str, u64)>,
     interrupted: &AtomicBool,
-) -> Result<(String, Option<String>, Option<u32>), CliError> {
+) -> Result<CreatedDropInfo, CliError> {
     for attempt in 0..2 {
         let challenge = client.post_pow_challenge(interrupted)?;
-        if let Some(max_drop_bytes) = challenge.max_drop_bytes {
+        if let Some((_, lic_max_bytes)) = license {
+            if lic_max_bytes > 0 && total_wire_bytes > lic_max_bytes {
+                return Err(CliError::from_relay_status(
+                    413,
+                    "DROP_TOO_LARGE".to_string(),
+                    format!(
+                        "file too large ({total_wire_bytes} > {lic_max_bytes} bytes); license limit is {lic_max_bytes} bytes"
+                    ),
+                ));
+            }
+        } else if let Some(max_drop_bytes) = challenge.max_drop_bytes {
             if max_drop_bytes > 0 && total_wire_bytes > max_drop_bytes {
                 return Err(CliError::from_relay_status(
                     413,
@@ -689,11 +779,23 @@ fn create_drop_with_pow(
             }
         }
         let counter = solve_pow(&challenge.nonce, challenge.difficulty, interrupted)?;
-        match client.post_drops(&challenge.nonce, counter, interrupted) {
+        match client.post_drops(
+            &challenge.nonce,
+            counter,
+            ttl_secs,
+            license.map(|(b, _)| b),
+            interrupted,
+        ) {
             Ok(created) => {
                 let id = validate_drop_id(&created.drop_id)
                     .map_err(|_| CliError::General("relay returned invalid drop_id".to_string()))?;
-                return Ok((id, created.expires_at, created.max_batch_chunks));
+                return Ok(CreatedDropInfo {
+                    drop_id: id,
+                    expires_at: created.expires_at,
+                    max_batch_chunks: created.max_batch_chunks,
+                    licensed: created.licensed,
+                    tier: created.tier,
+                });
             }
             Err(CliError::Relay {
                 status: 400,
@@ -713,6 +815,94 @@ fn create_drop_with_pow(
         "POW_EXPIRED".to_string(),
         "proof-of-work failed after retry".to_string(),
     ))
+}
+
+fn read_value_or_file(arg: &str) -> Result<String, CliError> {
+    if let Some(path) = arg.strip_prefix('@') {
+        if path.is_empty() {
+            return Err(CliError::Usage("empty file path after '@'".to_string()));
+        }
+        fs::read_to_string(path)
+            .map(|s| s.trim().to_string())
+            .map_err(|e| CliError::Usage(format!("failed to read '{path}': {e}")))
+    } else {
+        Ok(arg.trim().to_string())
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct LicenseCheckJsonOut {
+    valid: bool,
+    payload: Option<LicensePayload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+pub fn run_license_check(blob_arg: &str, pubkey_arg: &str, json_mode: bool) -> ExitCode {
+    let blob = match read_value_or_file(blob_arg) {
+        Ok(b) => b,
+        Err(err) => {
+            eprintln!("error: {}", err.user_message());
+            return ExitCode::from(EXIT_USAGE);
+        }
+    };
+    let pubkey_str = match read_value_or_file(pubkey_arg) {
+        Ok(p) => p,
+        Err(err) => {
+            eprintln!("error: {}", err.user_message());
+            return ExitCode::from(EXIT_USAGE);
+        }
+    };
+    let pubkey = match decode_pubkey(&pubkey_str) {
+        Ok(pk) => pk,
+        Err(err) => {
+            eprintln!("error: invalid public key: {err}");
+            return ExitCode::from(EXIT_USAGE);
+        }
+    };
+
+    let now_unix = u64::try_from(OffsetDateTime::now_utc().unix_timestamp()).unwrap_or(0);
+    match verify_blob(&blob, &pubkey, now_unix) {
+        Ok(payload) => {
+            if json_mode {
+                let out = LicenseCheckJsonOut {
+                    valid: true,
+                    payload: Some(payload),
+                    error: None,
+                };
+                if let Ok(line) = serde_json::to_string(&out) {
+                    println!("{line}");
+                }
+            } else {
+                println!("v:              {}", payload.v);
+                println!("id:             {}", payload.id);
+                println!("tier:           {}", payload.tier);
+                println!("max_ttl_secs:   {}", payload.max_ttl_secs);
+                println!("max_drop_bytes: {}", payload.max_drop_bytes);
+                println!("max_uses:       {}", payload.max_uses);
+                println!("not_before:     {}", payload.not_before);
+                println!("expires_at:     {}", payload.expires_at);
+                println!("VALID");
+            }
+            ExitCode::from(EXIT_OK)
+        }
+        Err(err) => {
+            if json_mode {
+                let out = LicenseCheckJsonOut {
+                    valid: false,
+                    payload: None,
+                    error: Some(err.to_string()),
+                };
+                if let Ok(line) = serde_json::to_string(&out) {
+                    println!("{line}");
+                }
+            } else {
+                eprintln!("error: {err}");
+                println!("INVALID");
+            }
+            ExitCode::from(EXIT_GENERAL)
+        }
+    }
 }
 
 pub fn run_receive(opts: ReceiveOptions, interrupted: &AtomicBool) -> Result<(), CliError> {

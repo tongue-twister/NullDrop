@@ -10,6 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use include_dir::{include_dir, Dir};
+use nulldrop_relay::config::parse_license_pubkey_arg;
 use nulldrop_relay::{
     admin_gc, admin_stats, init_tracing, serve, shutdown_signal, EmbeddedSource, FsSource,
     RelayConfig, WebSource,
@@ -172,6 +173,9 @@ pub struct RelayOverrides {
     pub max_claim_secs: Option<u64>,
     pub unclaimed_ttl_secs: Option<u64>,
     pub max_batch_chunks: Option<u32>,
+    pub license_pubkey: Option<String>,
+    pub require_license: bool,
+    pub licensed_max_ttl_secs: Option<u64>,
 }
 
 fn apply_overrides(config: &mut RelayConfig, overrides: &RelayOverrides) -> Result<(), String> {
@@ -190,6 +194,15 @@ fn apply_overrides(config: &mut RelayConfig, overrides: &RelayOverrides) -> Resu
     }
     if let Some(v) = overrides.max_batch_chunks {
         config.max_batch_chunks = v;
+    }
+    if let Some(ref pk_arg) = overrides.license_pubkey {
+        config.license_pubkey = Some(parse_license_pubkey_arg(pk_arg).map_err(|e| e.to_string())?);
+    }
+    if overrides.require_license {
+        config.require_license = true;
+    }
+    if let Some(v) = overrides.licensed_max_ttl_secs {
+        config.licensed_max_ttl_secs = v;
     }
     config.validate().map_err(|e| e.to_string())
 }
@@ -391,6 +404,15 @@ fn run_start_background(
     }
     if let Some(v) = overrides.max_batch_chunks {
         cmd.args(["--max-batch-chunks", &v.to_string()]);
+    }
+    if let Some(ref pk) = overrides.license_pubkey {
+        cmd.args(["--license-pubkey", pk]);
+    }
+    if overrides.require_license {
+        cmd.arg("--require-license");
+    }
+    if let Some(v) = overrides.licensed_max_ttl_secs {
+        cmd.args(["--licensed-max-ttl-secs", &v.to_string()]);
     }
     cmd.env("NULLDROP_DATA_DIR", &config.data_dir);
     cmd.stdin(Stdio::null())

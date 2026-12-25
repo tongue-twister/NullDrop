@@ -9,7 +9,13 @@ import initWasm, {
   StreamSealer,
 } from "../../crates/crypto/pkg/nulldrop_crypto.js";
 import { QrCode } from "../vendor/qrcodegen/qrcodegen";
-import { mapErrorToUxMessage, RelayClient, RelayHttpError } from "./api";
+import {
+  type Capabilities,
+  DEFAULT_CAPABILITIES,
+  mapErrorToUxMessage,
+  RelayClient,
+  RelayHttpError,
+} from "./api";
 import {
   buildApiUrl,
   buildShareUrl,
@@ -238,16 +244,85 @@ function solvePowInWorker(
   });
 }
 
+export interface UnverifiedLicensePayload {
+  v: number;
+  id: string;
+  tier: string;
+  max_ttl_secs: number;
+  max_drop_bytes: number;
+  max_uses: number;
+  not_before: string;
+  expires_at: string;
+}
+
+/**
+ * Unverified client-side parse of a license blob (`ndl1.<payload_b64>.<sig_b64>`)
+ * used only for upload size pre-checks. The relay performs authoritative Ed25519
+ * signature verification.
+ */
+export function parseLicensePayloadUnverified(
+  blob: string
+): UnverifiedLicensePayload | null {
+  const trimmed = blob.trim();
+  const parts = trimmed.split(".");
+  if (parts.length !== 3 || parts[0] !== "ndl1") {
+    return null;
+  }
+  const payloadB64 = parts[1];
+  const sigB64 = parts[2];
+  if (!payloadB64 || !sigB64 || payloadB64.includes("=") || sigB64.includes("=")) {
+    return null;
+  }
+  try {
+    const std = payloadB64.replace(/-/g, "+").replace(/_/g, "/");
+    const pad = "=".repeat((4 - (std.length % 4)) % 4);
+    const bin = atob(std + pad);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    const json = JSON.parse(new TextDecoder().decode(bytes)) as Partial<UnverifiedLicensePayload>;
+    if (
+      json.v !== 1 ||
+      typeof json.id !== "string" ||
+      typeof json.tier !== "string" ||
+      typeof json.max_ttl_secs !== "number" ||
+      typeof json.max_drop_bytes !== "number" ||
+      json.max_uses !== 1 ||
+      typeof json.not_before !== "string" ||
+      typeof json.expires_at !== "string"
+    ) {
+      return null;
+    }
+    return json as UnverifiedLicensePayload;
+  } catch {
+    return null;
+  }
+}
+
 async function createDropWithPow(
   client: RelayClient,
   totalWireBytes: number,
   onStatus: (msg: string) => void,
-  signal: AbortSignal
+  signal: AbortSignal,
+  opts?: { ttlSecs?: number; license?: string; licenseMaxDropBytes?: number }
 ): Promise<{ dropId: string; maxBatchChunks: number }> {
   for (let powAttempt = 0; powAttempt < 2; powAttempt++) {
     onStatus("Requesting proof-of-work challenge...");
     const challenge = await client.requestPowChallenge(onStatus, signal);
-    if (
+    if (opts?.license) {
+      if (
+        typeof opts.licenseMaxDropBytes === "number" &&
+        opts.licenseMaxDropBytes > 0 &&
+        totalWireBytes > opts.licenseMaxDropBytes
+      ) {
+        throw new RelayHttpError(
+          413,
+          "DROP_TOO_LARGE",
+          `File too large (${totalWireBytes} > ${opts.licenseMaxDropBytes} bytes). Your license limit is ${opts.licenseMaxDropBytes} bytes.`
+        );
+      }
+    } else if (
       typeof challenge.max_drop_bytes === "number" &&
       challenge.max_drop_bytes > 0 &&
       totalWireBytes > challenge.max_drop_bytes
@@ -270,7 +345,10 @@ async function createDropWithPow(
         challenge.nonce,
         counter,
         onStatus,
-        signal
+        signal,
+        opts
+          ? { ttlSecs: opts.ttlSecs, license: opts.license }
+          : undefined
       );
       currentDropExpiresAt = created.expires_at ?? null;
       return {
@@ -310,7 +388,8 @@ export async function sendFile(
   client: RelayClient,
   file: File,
   signal: AbortSignal,
-  onActiveDropId: (dropId: string | null) => void
+  onActiveDropId: (dropId: string | null) => void,
+  opts?: { ttlSecs?: number; license?: string; capabilities?: Capabilities }
 ): Promise<{ shareUrl: string; qrSvg: string }> {
   const progressFill = byId<HTMLElement>("upload-progress-fill");
   const progressLabel = byId<HTMLElement>("upload-progress-label");
@@ -326,13 +405,42 @@ export async function sendFile(
     sealer = new StreamSealer(keyBytes, file.size);
     const totalWireBytes = sealer.totalWireBytes();
 
+    const trimmedLicense = opts?.license?.trim() || undefined;
+    let licenseMaxDropBytes: number | undefined;
+    if (trimmedLicense) {
+      const parsedLic = parseLicensePayloadUnverified(trimmedLicense);
+      if (!parsedLic) {
+        throw new RelayHttpError(
+          403,
+          "LICENSE_INVALID",
+          "License code is invalid or malformed."
+        );
+      }
+      licenseMaxDropBytes = parsedLic.max_drop_bytes;
+    } else if (
+      opts?.capabilities &&
+      opts.capabilities.max_drop_bytes > 0 &&
+      totalWireBytes > opts.capabilities.max_drop_bytes
+    ) {
+      throw new RelayHttpError(
+        413,
+        "DROP_TOO_LARGE",
+        `File too large (${totalWireBytes} > ${opts.capabilities.max_drop_bytes} bytes). The relay limit is ${opts.capabilities.max_drop_bytes}.`
+      );
+    }
+
     const { dropId, maxBatchChunks } = await createDropWithPow(
       client,
       totalWireBytes,
       (msg) => {
         progressLabel.textContent = msg;
       },
-      signal
+      signal,
+      {
+        ttlSecs: opts?.ttlSecs,
+        license: trimmedLicense,
+        licenseMaxDropBytes,
+      }
     );
     onActiveDropId(dropId);
 
@@ -818,6 +926,63 @@ function initSendView(client: RelayClient): void {
   const sendError = byId<HTMLElement>("send-error");
   const sendErrorTitle = byId<HTMLElement>("send-error-title");
   const sendErrorDetail = byId<HTMLElement>("send-error-detail");
+  const licenseSection = document.getElementById("license-section");
+  const licenseInput = document.getElementById("license-input") as HTMLInputElement | null;
+  const ttlSection = document.getElementById("ttl-section");
+  const ttlSelector = document.getElementById("ttl-selector") as HTMLSelectElement | null;
+
+  let currentCapabilities: Capabilities = { ...DEFAULT_CAPABILITIES };
+  let currentTtlSecs: number | undefined;
+
+  const populateTtlOptions = (maxSecs: number) => {
+    if (!ttlSelector) return;
+    while (ttlSelector.options.length > 1) {
+      ttlSelector.remove(1);
+    }
+    const candidates: Array<[string, number]> = [
+      ["7 days", 604_800],
+      ["30 days", 2_592_000],
+      ["90 days", 7_776_000],
+    ];
+    for (const [label, secs] of candidates) {
+      if (secs <= maxSecs) {
+        const opt = document.createElement("option");
+        opt.value = String(secs);
+        opt.textContent = label;
+        ttlSelector.appendChild(opt);
+      }
+    }
+  };
+
+  if (licenseInput && ttlSection && ttlSelector) {
+    licenseInput.addEventListener("input", () => {
+      const hasLicense = licenseInput.value.trim().length > 0;
+      ttlSection.hidden = !hasLicense;
+      if (!hasLicense) {
+        ttlSelector.value = "";
+        currentTtlSecs = undefined;
+      }
+    });
+    ttlSelector.addEventListener("change", () => {
+      const parsed = Number.parseInt(ttlSelector.value, 10);
+      currentTtlSecs = Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+    });
+  }
+
+  void client.getCapabilities().then((caps) => {
+    currentCapabilities = caps;
+    const showLicense =
+      caps.require_license || caps.licensed_max_ttl_secs > caps.free_max_ttl_secs;
+    if (licenseSection) {
+      licenseSection.hidden = !showLicense;
+    }
+    if (showLicense && licenseInput) {
+      licenseInput.placeholder = caps.require_license
+        ? "Required — paste your license blob"
+        : "Optional — paste a license blob for larger files or longer retention";
+      populateTtlOptions(caps.licensed_max_ttl_secs);
+    }
+  });
 
   setActiveTab("send");
   show(sendView);
@@ -982,12 +1147,25 @@ function initSendView(client: RelayClient): void {
     activeDropId = null;
 
     try {
+      const activeLicense =
+        licenseSection && !licenseSection.hidden && licenseInput
+          ? licenseInput.value.trim() || undefined
+          : undefined;
+      const activeTtl =
+        activeLicense && ttlSection && !ttlSection.hidden
+          ? currentTtlSecs
+          : undefined;
       const { shareUrl, qrSvg } = await sendFile(
         client,
         file,
         abortController.signal,
         (dropId) => {
           activeDropId = dropId;
+        },
+        {
+          license: activeLicense,
+          ttlSecs: activeTtl,
+          capabilities: currentCapabilities,
         }
       );
 
@@ -1005,7 +1183,11 @@ function initSendView(client: RelayClient): void {
         progressLabel.textContent = "Upload cancelled.";
       } else {
         sendErrorTitle.textContent = mapErrorToUxMessage(err, "send");
-        sendErrorDetail.textContent = "Please try again.";
+        const isLicenseErr =
+          err instanceof RelayHttpError && err.code.startsWith("LICENSE_");
+        sendErrorDetail.textContent = isLicenseErr
+          ? "Check your license code and try again."
+          : "Please try again.";
         show(sendError);
       }
     } finally {
@@ -1105,7 +1287,10 @@ export function shouldShowBackgroundOptions(hostname: string): boolean {
   return false;
 }
 
-function formatExpiryRelative(expiresAtIso: string | null): {
+export function formatExpiryRelative(
+  expiresAtIso: string | null,
+  nowMs = Date.now()
+): {
   text: string;
   title: string;
 } {
@@ -1116,7 +1301,15 @@ function formatExpiryRelative(expiresAtIso: string | null): {
   if (!Number.isFinite(expMs)) {
     return { text: expiresAtIso, title: expiresAtIso };
   }
-  const remSecs = Math.max(0, Math.floor((expMs - Date.now()) / 1000));
+  const remSecs = Math.max(0, Math.floor((expMs - nowMs) / 1000));
+  if (remSecs > 48 * 3600) {
+    const days = Math.floor(remSecs / 86_400);
+    const hours = Math.floor((remSecs % 86_400) / 3600);
+    return {
+      text: `in ${days}d ${hours}h`,
+      title: new Date(expMs).toUTCString(),
+    };
+  }
   const hours = Math.floor(remSecs / 3600);
   const mins = Math.floor((remSecs % 3600) / 60);
   return {

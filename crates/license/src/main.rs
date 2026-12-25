@@ -67,7 +67,7 @@ enum Command {
         #[arg(long, default_value_t = 1)]
         max_uses: u32,
         /// Optional explicit 22-char base64url 16-byte license id
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         id: Option<String>,
         /// Optional output path (default: stdout)
         #[arg(long)]
@@ -76,9 +76,10 @@ enum Command {
     /// Verify a license blob against an Ed25519 public key
     Check {
         /// License blob string or @path/to/license.txt
+        #[arg(allow_hyphen_values = true)]
         blob: String,
         /// Public key (base64url string or @path/to/pubkey)
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         pubkey: String,
         /// Emit machine-readable JSON output
         #[arg(long)]

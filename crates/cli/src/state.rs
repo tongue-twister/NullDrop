@@ -28,6 +28,10 @@ pub struct UploadState {
     pub created_at: i64,
     #[serde(default)]
     pub max_batch_chunks: Option<u32>,
+    #[serde(default)]
+    pub licensed: Option<bool>,
+    #[serde(default)]
+    pub license_max_drop_bytes: Option<u64>,
 }
 
 impl Drop for UploadState {

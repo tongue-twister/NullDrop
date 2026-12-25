@@ -91,7 +91,7 @@ pub fn sanitize_untrusted_text(s: &str) -> String {
 
 pub fn map_relay_exit_code(status: u16, code: &str) -> u8 {
     match (status, code) {
-        (400, _) => EXIT_USAGE,
+        (400, _) | (401, _) | (403, _) => EXIT_USAGE,
         (404, _) | (410, _) | (409, _) => EXIT_STATE,
         (413, _) | (429, _) => EXIT_LIMIT,
         (500..=599, _) => EXIT_GENERAL,

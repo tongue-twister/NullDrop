@@ -60,11 +60,31 @@ export function parseDropExpiresAtHeader(value: string | null): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+export interface Capabilities {
+  require_license: boolean;
+  free_max_ttl_secs: number;
+  licensed_max_ttl_secs: number;
+  max_drop_bytes: number;
+  max_total_bytes: number;
+  max_batch_chunks: number;
+}
+
+export const DEFAULT_CAPABILITIES: Capabilities = {
+  require_license: false,
+  free_max_ttl_secs: 172_800,
+  licensed_max_ttl_secs: 172_800,
+  max_drop_bytes: 0,
+  max_total_bytes: 0,
+  max_batch_chunks: 0,
+};
+
 export interface CreateDropData {
   drop_id: string;
   upload_url: string;
   expires_at?: string;
   max_batch_chunks?: number;
+  licensed?: boolean;
+  tier?: string;
 }
 
 export interface PutChunkData {
@@ -239,6 +259,28 @@ export class RelayClient {
     this.origin = origin;
   }
 
+  public async getCapabilities(): Promise<Capabilities> {
+    const url = buildApiUrl(this.origin, "/v1/capabilities");
+    try {
+      const resp = await fetch(url, {
+        method: "GET",
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        cache: "no-store",
+      });
+      if (!resp.ok) {
+        return { ...DEFAULT_CAPABILITIES };
+      }
+      const env = (await resp.json()) as ApiEnvelope<Capabilities>;
+      if (!env.data) {
+        return { ...DEFAULT_CAPABILITIES };
+      }
+      return env.data;
+    } catch {
+      return { ...DEFAULT_CAPABILITIES };
+    }
+  }
+
   public async requestPowChallenge(
     onStatus?: RetryStatusCallback,
     signal?: AbortSignal
@@ -256,15 +298,27 @@ export class RelayClient {
     nonce: string,
     counter: number,
     onStatus?: RetryStatusCallback,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    opts?: { ttlSecs?: number; license?: string }
   ): Promise<CreateDropData> {
     const url = buildApiUrl(this.origin, "/v1/drops");
+    const payload: {
+      pow: { nonce: string; counter: number };
+      ttl_secs?: number;
+      license?: string;
+    } = { pow: { nonce, counter } };
+    if (opts?.ttlSecs !== undefined) {
+      payload.ttl_secs = opts.ttlSecs;
+    }
+    if (opts?.license) {
+      payload.license = opts.license;
+    }
     const resp = await fetchWithRetry(
       url,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ pow: { nonce, counter } }),
+        body: JSON.stringify(payload),
       },
       { onStatus, signal }
     );
@@ -457,6 +511,16 @@ export function mapErrorToUxMessage(
       case "POW_EXPIRED":
       case "POW_INVALID":
         return "Proof-of-work verification failed. Please try again.";
+      case "LICENSE_REQUIRED":
+        return "This relay requires a license code. Enter your license above, or use a free relay.";
+      case "LICENSE_INVALID":
+        return "License code is invalid or malformed.";
+      case "LICENSE_EXPIRED":
+        return "License code has expired.";
+      case "LICENSE_NOT_YET_VALID":
+        return "License code is not yet valid.";
+      case "LICENSE_USED":
+        return "This license code has already been used.";
       case "CHUNK_NOT_FOUND":
       case "INTERNAL_ERROR":
         return "Relay error. Try again.";

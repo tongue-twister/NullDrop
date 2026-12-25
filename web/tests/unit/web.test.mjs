@@ -645,3 +645,44 @@ describe("Batch lost-ack retry gate (v1.6.5)", () => {
     }
   });
 });
+
+describe("License helpers and multi-day expiry display (v1.7.0)", () => {
+  it("parse_license_payload_from_blob parses valid unverified blob and rejects malformed", () => {
+    const payload = {
+      v: 1,
+      id: "AAAAAAAAAAAAAAAAAAAAAA",
+      tier: "pro",
+      max_ttl_secs: 7776000,
+      max_drop_bytes: 26843545600,
+      max_uses: 1,
+      not_before: "2026-01-01T00:00:00Z",
+      expires_at: "2027-01-01T00:00:00Z",
+    };
+    const payloadB64 = urlMod.base64UrlEncode(
+      new TextEncoder().encode(JSON.stringify(payload))
+    );
+    const fakeSig = urlMod.base64UrlEncode(new Uint8Array(64).fill(0xab));
+    const blob = `ndl1.${payloadB64}.${fakeSig}`;
+
+    const parsed = mainMod.parseLicensePayloadUnverified(blob);
+    assert.deepEqual(parsed, payload);
+
+    assert.equal(mainMod.parseLicensePayloadUnverified("ndl2.a.b"), null);
+    assert.equal(mainMod.parseLicensePayloadUnverified("not-a-blob"), null);
+    assert.equal(
+      mainMod.parseLicensePayloadUnverified(`ndl1.${payloadB64}=.${fakeSig}`),
+      null
+    );
+  });
+
+  it("format_expiry_multi_day formats > 48h as Xd Yh and <= 48h as Xh Ym", () => {
+    const baseMs = Date.parse("2026-12-25T00:00:00Z");
+    const ninetyDays = new Date(baseMs + 90 * 86_400 * 1000).toISOString();
+    const res90 = mainMod.formatExpiryRelative(ninetyDays, baseMs);
+    assert.equal(res90.text, "in 90d 0h");
+
+    const thirtySixHours = new Date(baseMs + 36 * 3600 * 1000).toISOString();
+    const res36 = mainMod.formatExpiryRelative(thirtySixHours, baseMs);
+    assert.equal(res36.text, "in 36h 0m");
+  });
+});

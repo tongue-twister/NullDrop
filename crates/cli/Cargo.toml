@@ -12,8 +12,10 @@ name = "nulldrop"
 path = "src/main.rs"
 
 [dependencies]
-nulldrop-crypto = { path = "../crypto" }
-nulldrop-relay  = { path = "../relay" }
+nulldrop-crypto  = { path = "../crypto" }
+nulldrop-relay   = { path = "../relay" }
+nulldrop-license = { workspace = true }
+ring             = { workspace = true }
 include_dir     = { workspace = true }
 tokio           = { workspace = true }
 axum            = { workspace = true }

@@ -499,3 +499,37 @@ test("100 MB batched round-trip uses ~25 batch PUT requests and matches SHA-256"
   expect(batchGetCount).toBeLessThanOrEqual(30);
   await receiverCtx.close();
 });
+
+test("capabilities_404_falls_back_to_free_ui (v1.6.5 relay compat)", async ({
+  browser,
+}) => {
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+
+  // Simulate a v1.6.5 relay that does not implement GET /v1/capabilities
+  await page.route("**/v1/capabilities", async (route) => {
+    await route.fulfill({
+      status: 404,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: null,
+        error: { code: "DROP_NOT_FOUND", message: "drop not found" },
+        meta: {},
+      }),
+    });
+  });
+
+  const samplePath = join(workDir, "caps-fallback.bin");
+  writeFileSync(samplePath, Buffer.from("v1.6.5 compat check"));
+
+  await page.goto(`${baseUrl}/`);
+  await expect(page.locator("#license-section")).toBeHidden();
+
+  await page.setInputFiles("#file-input", samplePath);
+  await page.click("#send-btn");
+  await expect(page.locator("#upload-result")).toBeVisible({ timeout: 30_000 });
+  const shareUrl = await page.locator("#share-url").inputValue();
+  expect(shareUrl).toContain("/d/");
+  expect(shareUrl).toContain("#");
+  await ctx.close();
+});
