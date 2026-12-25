@@ -15,6 +15,8 @@ pub const DEFAULT_MAX_BATCH_CHUNKS: u32 = 64;
 pub const MAX_BATCH_CHUNKS_HARD_CAP: u32 = 256;
 pub const MAX_CHUNK_BYTES: usize = 65_592;
 pub const DEFAULT_POW_TTL_SECS: u64 = 120;
+pub const DEFAULT_LICENSED_MAX_TTL_SECS: u64 = 7_776_000; // 90 days
+pub const MAX_LICENSED_MAX_TTL_SECS: u64 = 31_536_000; // 365 days
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -46,6 +48,9 @@ pub struct RelayConfig {
     pub disable_ip_rate_limit: bool,
     pub web_dir: Option<PathBuf>,
     pub cors_origins: Vec<String>,
+    pub license_pubkey: Option<[u8; 32]>,
+    pub require_license: bool,
+    pub licensed_max_ttl_secs: u64,
 }
 
 impl Default for RelayConfig {
@@ -69,6 +74,9 @@ impl Default for RelayConfig {
             disable_ip_rate_limit: false,
             web_dir: None,
             cors_origins: Vec::new(),
+            license_pubkey: None,
+            require_license: false,
+            licensed_max_ttl_secs: DEFAULT_LICENSED_MAX_TTL_SECS,
         }
     }
 }
@@ -140,6 +148,23 @@ impl RelayConfig {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect();
+        }
+        if let Ok(v) = env::var("NULLDROP_LICENSE_PUBKEY") {
+            if !v.trim().is_empty() {
+                cfg.license_pubkey =
+                    Some(
+                        parse_license_pubkey_arg(&v).map_err(|e| ConfigError::InvalidEnv {
+                            var: "NULLDROP_LICENSE_PUBKEY",
+                            reason: e.to_string(),
+                        })?,
+                    );
+            }
+        }
+        if let Some(v) = parse_env_bool("NULLDROP_REQUIRE_LICENSE")? {
+            cfg.require_license = v;
+        }
+        if let Some(v) = parse_env_u64("NULLDROP_LICENSED_MAX_TTL_SECS")? {
+            cfg.licensed_max_ttl_secs = v;
         }
 
         cfg.validate()?;
@@ -215,8 +240,44 @@ impl RelayConfig {
                 )));
             }
         }
+        if self.require_license && self.license_pubkey.is_none() {
+            return Err(ConfigError::Invalid(
+                "NULLDROP_REQUIRE_LICENSE=true requires NULLDROP_LICENSE_PUBKEY".to_string(),
+            ));
+        }
+        if self.license_pubkey == Some([0u8; 32]) {
+            return Err(ConfigError::Invalid(
+                "NULLDROP_LICENSE_PUBKEY must not be all-zero".to_string(),
+            ));
+        }
+        if self.licensed_max_ttl_secs == 0 || self.licensed_max_ttl_secs > MAX_LICENSED_MAX_TTL_SECS
+        {
+            return Err(ConfigError::Invalid(format!(
+                "NULLDROP_LICENSED_MAX_TTL_SECS must be between 1 and {MAX_LICENSED_MAX_TTL_SECS}"
+            )));
+        }
         Ok(())
     }
+}
+
+/// Parse a license public key from either an unpadded base64url string,
+/// a PEM SPKI string, or `@/path/to/file`.
+pub fn parse_license_pubkey_arg(raw: &str) -> Result<[u8; 32], ConfigError> {
+    let trimmed = raw.trim();
+    let content = if let Some(path) = trimmed.strip_prefix('@') {
+        if path.is_empty() {
+            return Err(ConfigError::Invalid(
+                "empty file path in license pubkey".to_string(),
+            ));
+        }
+        std::fs::read_to_string(path).map_err(|e| {
+            ConfigError::Invalid(format!("failed to read license pubkey file '{path}': {e}"))
+        })?
+    } else {
+        trimmed.to_string()
+    };
+    nulldrop_license::decode_pubkey(&content)
+        .map_err(|e| ConfigError::Invalid(format!("invalid license pubkey: {e}")))
 }
 
 fn parse_env_u64(var: &'static str) -> Result<Option<u64>, ConfigError> {

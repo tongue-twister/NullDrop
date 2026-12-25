@@ -40,6 +40,11 @@ pub enum ApiError {
     BadRequest(String),
     PowInvalid(String),
     PowExpired(String),
+    LicenseRequired,
+    LicenseInvalid(String),
+    LicenseExpired,
+    LicenseNotYetValid,
+    LicenseUsed,
     DropNotFound,
     ChunkNotFound,
     DropNotReady(String),
@@ -60,6 +65,11 @@ impl ApiError {
             Self::BadRequest(_) | Self::PowInvalid(_) | Self::PowExpired(_) => {
                 StatusCode::BAD_REQUEST
             }
+            Self::LicenseRequired => StatusCode::UNAUTHORIZED,
+            Self::LicenseInvalid(_)
+            | Self::LicenseExpired
+            | Self::LicenseNotYetValid
+            | Self::LicenseUsed => StatusCode::FORBIDDEN,
             Self::DropNotFound | Self::ChunkNotFound => StatusCode::NOT_FOUND,
             Self::DropNotReady(_) | Self::DropFinalized { .. } | Self::ChunkOutOfOrder { .. } => {
                 StatusCode::CONFLICT
@@ -79,6 +89,11 @@ impl ApiError {
             Self::BadRequest(_) => "BAD_REQUEST",
             Self::PowInvalid(_) => "POW_INVALID",
             Self::PowExpired(_) => "POW_EXPIRED",
+            Self::LicenseRequired => "LICENSE_REQUIRED",
+            Self::LicenseInvalid(_) => "LICENSE_INVALID",
+            Self::LicenseExpired => "LICENSE_EXPIRED",
+            Self::LicenseNotYetValid => "LICENSE_NOT_YET_VALID",
+            Self::LicenseUsed => "LICENSE_USED",
             Self::DropNotFound => "DROP_NOT_FOUND",
             Self::ChunkNotFound => "CHUNK_NOT_FOUND",
             Self::DropNotReady(_) => "DROP_NOT_READY",
@@ -95,7 +110,17 @@ impl ApiError {
 
     fn message(&self) -> String {
         match self {
-            Self::BadRequest(m) | Self::PowInvalid(m) | Self::PowExpired(m) => m.clone(),
+            Self::BadRequest(m)
+            | Self::PowInvalid(m)
+            | Self::PowExpired(m)
+            | Self::LicenseInvalid(m) => m.clone(),
+            Self::LicenseRequired => {
+                "This relay requires a license. Use nulldrop v1.7.0+ with --license flag."
+                    .to_string()
+            }
+            Self::LicenseExpired => "license has expired".to_string(),
+            Self::LicenseNotYetValid => "license is not yet valid".to_string(),
+            Self::LicenseUsed => "license has already been used".to_string(),
             Self::DropNotFound => "drop not found".to_string(),
             Self::ChunkNotFound => "chunk not found".to_string(),
             Self::DropNotReady(m) => m.clone(),

@@ -18,13 +18,15 @@ use crate::pow::{compute_adaptive_difficulty, decode_nonce_hex, generate_nonce_h
 
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS drops (
-    db_key        TEXT PRIMARY KEY,
-    state         TEXT NOT NULL CHECK (state IN ('uploading', 'ready', 'claimed')),
-    created_at    INTEGER NOT NULL,
-    claimed_at    INTEGER,
-    expires_at    INTEGER NOT NULL,
-    chunk_count   INTEGER NOT NULL DEFAULT 0,
-    total_bytes   INTEGER NOT NULL DEFAULT 0
+    db_key             TEXT PRIMARY KEY,
+    state              TEXT NOT NULL CHECK (state IN ('uploading', 'ready', 'claimed')),
+    created_at         INTEGER NOT NULL,
+    claimed_at         INTEGER,
+    expires_at         INTEGER NOT NULL,
+    chunk_count        INTEGER NOT NULL DEFAULT 0,
+    total_bytes        INTEGER NOT NULL DEFAULT 0,
+    max_drop_bytes     INTEGER NOT NULL DEFAULT 0,
+    unclaimed_ttl_secs INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS chunks (
@@ -50,6 +52,16 @@ CREATE TABLE IF NOT EXISTS drop_creation_events (
 
 CREATE INDEX IF NOT EXISTS idx_drop_creation_events_created_at
     ON drop_creation_events(created_at);
+
+CREATE TABLE IF NOT EXISTS used_licenses (
+    license_id_hash TEXT PRIMARY KEY,
+    used_at         INTEGER NOT NULL,
+    expires_at      INTEGER NOT NULL,
+    drop_db_key     TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_used_licenses_expires_at
+    ON used_licenses(expires_at);
 "#;
 
 #[derive(Debug)]
@@ -61,6 +73,14 @@ struct DropRow {
     expires_at: i64,
     chunk_count: u64,
     total_bytes: u64,
+    max_drop_bytes: u64,
+    unclaimed_ttl_secs: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct LicenseBurn {
+    pub id_hash_hex: String,
+    pub expires_at: i64,
 }
 
 #[derive(Debug)]
@@ -137,6 +157,8 @@ impl Store {
         conn.execute_batch(SCHEMA_SQL)
             .map_err(|_| ApiError::Internal)?;
 
+        migrate_drops_per_drop_limits(&conn, &config)?;
+
         Ok(Self {
             conn: Mutex::new(conn),
             drops_dir,
@@ -212,6 +234,25 @@ impl Store {
         counter: u64,
         now_secs: i64,
     ) -> Result<CreatedDrop, ApiError> {
+        self.create_drop_with_limits(
+            nonce_hex,
+            counter,
+            now_secs,
+            self.config.max_drop_bytes,
+            self.config.unclaimed_ttl_secs,
+            None,
+        )
+    }
+
+    pub fn create_drop_with_limits(
+        &self,
+        nonce_hex: &str,
+        counter: u64,
+        now_secs: i64,
+        max_drop_bytes: u64,
+        unclaimed_ttl_secs: u64,
+        license: Option<&LicenseBurn>,
+    ) -> Result<CreatedDrop, ApiError> {
         let nonce_bytes = decode_nonce_hex(nonce_hex)?;
 
         let mut conn = self.conn.lock().map_err(|_| ApiError::Internal)?;
@@ -264,14 +305,30 @@ impl Store {
         }
 
         let (raw_drop_id, drop_key) = generate_drop_id()?;
+        if let Some(lic) = license {
+            burn_license(
+                &tx,
+                &lic.id_hash_hex,
+                now_secs,
+                lic.expires_at,
+                &drop_key.db_key,
+            )?;
+        }
+
         let drop_expires_at = now_secs.saturating_add(
             i64::try_from(self.config.upload_idle_secs).map_err(|_| ApiError::Internal)?,
         );
 
         tx.execute(
-            "INSERT INTO drops (db_key, state, created_at, expires_at, chunk_count, total_bytes)
-             VALUES (?1, 'uploading', ?2, ?3, 0, 0)",
-            params![&drop_key.db_key, now_secs, drop_expires_at],
+            "INSERT INTO drops (db_key, state, created_at, expires_at, chunk_count, total_bytes, max_drop_bytes, unclaimed_ttl_secs)
+             VALUES (?1, 'uploading', ?2, ?3, 0, 0, ?4, ?5)",
+            params![
+                &drop_key.db_key,
+                now_secs,
+                drop_expires_at,
+                i64::try_from(max_drop_bytes).map_err(|_| ApiError::Internal)?,
+                i64::try_from(unclaimed_ttl_secs).map_err(|_| ApiError::Internal)?,
+            ],
         )
         .map_err(|_| ApiError::Internal)?;
 
@@ -296,7 +353,7 @@ impl Store {
         bytes: &[u8],
         finalize: bool,
         now_secs: i64,
-    ) -> Result<(), ApiError> {
+    ) -> Result<i64, ApiError> {
         let chunk_len = bytes.len() as u64;
 
         let mut conn = self.conn.lock().map_err(|_| ApiError::Internal)?;
@@ -332,7 +389,7 @@ impl Store {
             return Err(ApiError::ChunkOutOfOrder { expected_index });
         }
 
-        let max_chunks = self.config.max_drop_bytes / 65_536 + 4;
+        let max_chunks = row.max_drop_bytes / 65_536 + 4;
         if row.chunk_count >= max_chunks {
             return Err(ApiError::ChunkCountCapReached);
         }
@@ -341,7 +398,7 @@ impl Store {
             .total_bytes
             .checked_add(chunk_len)
             .ok_or(ApiError::DropTooLarge)?;
-        if new_total > self.config.max_drop_bytes {
+        if new_total > row.max_drop_bytes {
             return Err(ApiError::DropTooLarge);
         }
 
@@ -367,7 +424,7 @@ impl Store {
         let new_state = if finalize { "ready" } else { "uploading" };
         let new_expires_at = if finalize {
             now_secs.saturating_add(
-                i64::try_from(self.config.unclaimed_ttl_secs).map_err(|_| ApiError::Internal)?,
+                i64::try_from(row.unclaimed_ttl_secs).map_err(|_| ApiError::Internal)?,
             )
         } else {
             let idle_exp = now_secs.saturating_add(
@@ -412,7 +469,7 @@ impl Store {
             return Err(err);
         }
 
-        Ok(())
+        Ok(new_expires_at)
     }
 
     pub fn put_chunk_batch(
@@ -422,7 +479,7 @@ impl Store {
         chunks: &[&[u8]],
         finalize: bool,
         now_secs: i64,
-    ) -> Result<usize, ApiError> {
+    ) -> Result<(usize, i64), ApiError> {
         let batch_count = chunks.len() as u64;
         let mut total_batch_bytes: u64 = 0;
         for c in chunks {
@@ -464,7 +521,7 @@ impl Store {
             return Err(ApiError::ChunkOutOfOrder { expected_index });
         }
 
-        let max_chunks = self.config.max_drop_bytes / 65_536 + 4;
+        let max_chunks = row.max_drop_bytes / 65_536 + 4;
         if row
             .chunk_count
             .checked_add(batch_count)
@@ -477,7 +534,7 @@ impl Store {
             .total_bytes
             .checked_add(total_batch_bytes)
             .ok_or(ApiError::DropTooLarge)?;
-        if new_total > self.config.max_drop_bytes {
+        if new_total > row.max_drop_bytes {
             return Err(ApiError::DropTooLarge);
         }
 
@@ -503,7 +560,7 @@ impl Store {
         let new_state = if finalize { "ready" } else { "uploading" };
         let new_expires_at = if finalize {
             now_secs.saturating_add(
-                i64::try_from(self.config.unclaimed_ttl_secs).map_err(|_| ApiError::Internal)?,
+                i64::try_from(row.unclaimed_ttl_secs).map_err(|_| ApiError::Internal)?,
             )
         } else {
             let idle_exp = now_secs.saturating_add(
@@ -558,7 +615,8 @@ impl Store {
             return Err(err);
         }
 
-        usize::try_from(total_batch_bytes).map_err(|_| ApiError::Internal)
+        let total_usize = usize::try_from(total_batch_bytes).map_err(|_| ApiError::Internal)?;
+        Ok((total_usize, new_expires_at))
     }
 
     pub fn claim_drop(&self, drop_key: &DropKey, now_secs: i64) -> Result<ClaimOutcome, ApiError> {
@@ -957,6 +1015,13 @@ impl Store {
         )
         .map_err(|_| ApiError::Internal)?;
 
+        let license_prune_before = now_secs.saturating_sub(3600);
+        tx.execute(
+            "DELETE FROM used_licenses WHERE expires_at <= ?1",
+            params![license_prune_before],
+        )
+        .map_err(|_| ApiError::Internal)?;
+
         tx.commit().map_err(|_| ApiError::Internal)?;
 
         Ok(SweepReport {
@@ -1005,10 +1070,74 @@ impl Store {
     }
 }
 
+fn migrate_drops_per_drop_limits(conn: &Connection, config: &RelayConfig) -> Result<(), ApiError> {
+    let mut stmt = conn
+        .prepare("PRAGMA table_info(drops)")
+        .map_err(|_| ApiError::Internal)?;
+    let cols: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(1))
+        .map_err(|_| ApiError::Internal)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| ApiError::Internal)?;
+    drop(stmt);
+
+    let default_max_bytes = i64::try_from(config.max_drop_bytes).map_err(|_| ApiError::Internal)?;
+    let default_unclaimed_ttl =
+        i64::try_from(config.unclaimed_ttl_secs).map_err(|_| ApiError::Internal)?;
+
+    if !cols.iter().any(|c| c == "max_drop_bytes") {
+        conn.execute(
+            "ALTER TABLE drops ADD COLUMN max_drop_bytes INTEGER NOT NULL DEFAULT 0",
+            [],
+        )
+        .map_err(|_| ApiError::Internal)?;
+    }
+    conn.execute(
+        "UPDATE drops SET max_drop_bytes = ?1 WHERE max_drop_bytes = 0",
+        params![default_max_bytes],
+    )
+    .map_err(|_| ApiError::Internal)?;
+
+    if !cols.iter().any(|c| c == "unclaimed_ttl_secs") {
+        conn.execute(
+            "ALTER TABLE drops ADD COLUMN unclaimed_ttl_secs INTEGER NOT NULL DEFAULT 0",
+            [],
+        )
+        .map_err(|_| ApiError::Internal)?;
+    }
+    conn.execute(
+        "UPDATE drops SET unclaimed_ttl_secs = ?1 WHERE unclaimed_ttl_secs = 0",
+        params![default_unclaimed_ttl],
+    )
+    .map_err(|_| ApiError::Internal)?;
+
+    Ok(())
+}
+
+fn burn_license(
+    tx: &rusqlite::Transaction<'_>,
+    license_id_hash: &str,
+    used_at: i64,
+    expires_at: i64,
+    drop_db_key: &str,
+) -> Result<(), ApiError> {
+    let inserted = tx
+        .execute(
+            "INSERT OR IGNORE INTO used_licenses (license_id_hash, used_at, expires_at, drop_db_key)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![license_id_hash, used_at, expires_at, drop_db_key],
+        )
+        .map_err(|_| ApiError::Internal)?;
+    if inserted == 0 {
+        return Err(ApiError::LicenseUsed);
+    }
+    Ok(())
+}
+
 fn fetch_drop(tx: &rusqlite::Transaction<'_>, db_key: &str) -> Result<Option<DropRow>, ApiError> {
     let row = tx
         .query_row(
-            "SELECT db_key, state, created_at, claimed_at, expires_at, chunk_count, total_bytes
+            "SELECT db_key, state, created_at, claimed_at, expires_at, chunk_count, total_bytes, max_drop_bytes, unclaimed_ttl_secs
                FROM drops
               WHERE db_key = ?1",
             params![db_key],
@@ -1021,6 +1150,8 @@ fn fetch_drop(tx: &rusqlite::Transaction<'_>, db_key: &str) -> Result<Option<Dro
                     expires_at: r.get(4)?,
                     chunk_count: u64::try_from(r.get::<_, i64>(5)?).unwrap_or(0),
                     total_bytes: u64::try_from(r.get::<_, i64>(6)?).unwrap_or(0),
+                    max_drop_bytes: u64::try_from(r.get::<_, i64>(7)?).unwrap_or(0),
+                    unclaimed_ttl_secs: u64::try_from(r.get::<_, i64>(8)?).unwrap_or(0),
                 })
             },
         )

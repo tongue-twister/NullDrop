@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 
-use nulldrop_relay::config::RelayConfig;
+use nulldrop_relay::config::{parse_license_pubkey_arg, RelayConfig};
 use nulldrop_relay::{
     admin_gc, admin_stats, init_tracing, serve, shutdown_signal, FsSource, WebSource,
 };
@@ -26,6 +26,15 @@ enum Command {
         /// Maximum chunks per batch PUT/GET request (overrides NULLDROP_MAX_BATCH_CHUNKS)
         #[arg(long)]
         max_batch_chunks: Option<u32>,
+        /// Ed25519 license public key (base64url or @path; overrides NULLDROP_LICENSE_PUBKEY)
+        #[arg(long)]
+        license_pubkey: Option<String>,
+        /// Require a valid license on POST /v1/drops (overrides NULLDROP_REQUIRE_LICENSE)
+        #[arg(long)]
+        require_license: bool,
+        /// Hard upper cap on licensed unclaimed TTL in seconds (overrides NULLDROP_LICENSED_MAX_TTL_SECS)
+        #[arg(long)]
+        licensed_max_ttl_secs: Option<u64>,
     },
     /// Administrative maintenance commands
     Admin {
@@ -57,15 +66,38 @@ async fn main() -> ExitCode {
 
     match cli.command.unwrap_or(Command::Serve {
         max_batch_chunks: None,
+        license_pubkey: None,
+        require_license: false,
+        licensed_max_ttl_secs: None,
     }) {
-        Command::Serve { max_batch_chunks } => {
+        Command::Serve {
+            max_batch_chunks,
+            license_pubkey,
+            require_license,
+            licensed_max_ttl_secs,
+        } => {
             let mut config = config;
             if let Some(n) = max_batch_chunks {
                 config.max_batch_chunks = n;
-                if let Err(err) = config.validate() {
-                    eprintln!("configuration error: {err}");
-                    return ExitCode::FAILURE;
+            }
+            if let Some(ref pk_arg) = license_pubkey {
+                match parse_license_pubkey_arg(pk_arg) {
+                    Ok(pk) => config.license_pubkey = Some(pk),
+                    Err(err) => {
+                        eprintln!("configuration error: {err}");
+                        return ExitCode::FAILURE;
+                    }
                 }
+            }
+            if require_license {
+                config.require_license = true;
+            }
+            if let Some(ttl) = licensed_max_ttl_secs {
+                config.licensed_max_ttl_secs = ttl;
+            }
+            if let Err(err) = config.validate() {
+                eprintln!("configuration error: {err}");
+                return ExitCode::FAILURE;
             }
             let web_source = config
                 .web_dir

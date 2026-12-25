@@ -12,8 +12,11 @@ use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, post, put};
+use axum::routing::{any, get, post, put};
 use axum::Router;
+use nulldrop_license::{
+    decode_id_bytes, id_hash_hex, parse_rfc3339_unix, verify_blob, LicenseError,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::clock::{format_rfc3339, Clock};
@@ -21,7 +24,7 @@ use crate::config::{RelayConfig, MAX_CHUNK_BYTES};
 use crate::error::{ApiError, EmptyMeta, Envelope, ErrorBody};
 use crate::ids::parse_drop_id;
 use crate::ratelimit::{BucketKind, RateLimiter};
-use crate::store::{Store, SweepReport};
+use crate::store::{LicenseBurn, Store, SweepReport};
 
 const MAX_JSON_BODY_BYTES: usize = 4 * 1024;
 
@@ -68,6 +71,10 @@ pub fn build_router_with_web(
     web_source: Option<Arc<dyn crate::web::WebSource>>,
 ) -> Router {
     let mut router = Router::new()
+        .route(
+            "/v1/capabilities",
+            get(get_capabilities).fallback(method_not_allowed_fallback),
+        )
         .route(
             "/v1/pow/challenge",
             post(post_pow_challenge).fallback(method_not_allowed_fallback),
@@ -143,6 +150,16 @@ pub(crate) async fn method_not_allowed_fallback() -> Response {
 }
 
 #[derive(Debug, Serialize)]
+struct CapabilitiesResponse {
+    require_license: bool,
+    free_max_ttl_secs: u64,
+    licensed_max_ttl_secs: u64,
+    max_drop_bytes: u64,
+    max_total_bytes: u64,
+    max_batch_chunks: u32,
+}
+
+#[derive(Debug, Serialize)]
 struct PowChallengeResponse {
     nonce: String,
     difficulty: u8,
@@ -153,6 +170,10 @@ struct PowChallengeResponse {
 #[derive(Debug, Deserialize)]
 struct CreateDropRequest {
     pow: PowSolution,
+    #[serde(default)]
+    ttl_secs: Option<u64>,
+    #[serde(default)]
+    license: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -167,6 +188,9 @@ struct CreateDropResponse {
     upload_url: String,
     expires_at: String,
     max_batch_chunks: u32,
+    licensed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tier: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -242,6 +266,18 @@ fn extract_peer_ip(
         .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
 }
 
+async fn get_capabilities(State(state): State<AppState>) -> Response {
+    Envelope::ok(CapabilitiesResponse {
+        require_license: state.config.require_license,
+        free_max_ttl_secs: state.config.unclaimed_ttl_secs,
+        licensed_max_ttl_secs: state.config.licensed_max_ttl_secs,
+        max_drop_bytes: state.config.max_drop_bytes,
+        max_total_bytes: state.config.max_total_bytes,
+        max_batch_chunks: state.config.max_batch_chunks,
+    })
+    .into_response()
+}
+
 async fn post_pow_challenge(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -298,31 +334,143 @@ async fn post_drops(
         }
     })?;
 
+    if req.ttl_secs == Some(0) {
+        return Err(ApiError::BadRequest("ttl_secs must be >= 1".to_string()));
+    }
+
+    let (effective_max_drop_bytes, effective_unclaimed_ttl, licensed, tier, license_burn) =
+        if let Some(ref license_blob) = req.license {
+            let Some(pubkey) = state.config.license_pubkey else {
+                tracing::info!(
+                    event = "license_rejected",
+                    reason = "invalid",
+                    ts = now,
+                    status = 403u16
+                );
+                return Err(ApiError::LicenseInvalid(
+                    "relay has no license pubkey configured".to_string(),
+                ));
+            };
+            let now_u64 = u64::try_from(now).unwrap_or(0);
+            let payload = verify_blob(license_blob, &pubkey, now_u64).map_err(|err| {
+                let (reason, api_err) = match err {
+                    LicenseError::Expired => ("expired", ApiError::LicenseExpired),
+                    LicenseError::NotYetValid => ("not_yet_valid", ApiError::LicenseNotYetValid),
+                    LicenseError::InvalidSignature => (
+                        "invalid",
+                        ApiError::LicenseInvalid("invalid license signature".to_string()),
+                    ),
+                    LicenseError::Malformed(s) | LicenseError::BadPayload(s) => {
+                        ("invalid", ApiError::LicenseInvalid(s))
+                    }
+                    other => ("invalid", ApiError::LicenseInvalid(other.to_string())),
+                };
+                tracing::info!(
+                    event = "license_rejected",
+                    reason = reason,
+                    ts = now,
+                    status = 403u16
+                );
+                api_err
+            })?;
+
+            let id_bytes = decode_id_bytes(&payload.id).map_err(|_| {
+                tracing::info!(
+                    event = "license_rejected",
+                    reason = "invalid",
+                    ts = now,
+                    status = 403u16
+                );
+                ApiError::LicenseInvalid("invalid license id".to_string())
+            })?;
+            let lic_expires_unix = parse_rfc3339_unix(&payload.expires_at).map_err(|_| {
+                tracing::info!(
+                    event = "license_rejected",
+                    reason = "invalid",
+                    ts = now,
+                    status = 403u16
+                );
+                ApiError::LicenseInvalid("invalid license expires_at".to_string())
+            })?;
+
+            let max_ttl = payload.max_ttl_secs.min(state.config.licensed_max_ttl_secs);
+            let effective_ttl = req.ttl_secs.unwrap_or(max_ttl).min(max_ttl);
+            let burn = LicenseBurn {
+                id_hash_hex: id_hash_hex(&id_bytes),
+                expires_at: lic_expires_unix,
+            };
+            (
+                payload.max_drop_bytes,
+                effective_ttl,
+                true,
+                Some(payload.tier),
+                Some(burn),
+            )
+        } else if state.config.require_license {
+            tracing::info!(
+                event = "license_rejected",
+                reason = "required",
+                ts = now,
+                status = 401u16
+            );
+            return Err(ApiError::LicenseRequired);
+        } else {
+            let free_max = state.config.unclaimed_ttl_secs;
+            let effective_ttl = req.ttl_secs.unwrap_or(free_max).min(free_max);
+            (
+                state.config.max_drop_bytes,
+                effective_ttl,
+                false,
+                None,
+                None,
+            )
+        };
+
     let store = Arc::clone(&state.store);
     let created = tokio::task::spawn_blocking(move || {
-        store.create_drop(&req.pow.nonce, req.pow.counter, now)
+        store.create_drop_with_limits(
+            &req.pow.nonce,
+            req.pow.counter,
+            now,
+            effective_max_drop_bytes,
+            effective_unclaimed_ttl,
+            license_burn.as_ref(),
+        )
     })
     .await
-    .map_err(|_| ApiError::Internal)??;
+    .map_err(|_| ApiError::Internal)?
+    .map_err(|err| {
+        if matches!(err, ApiError::LicenseUsed) {
+            tracing::info!(
+                event = "license_rejected",
+                reason = "used",
+                ts = now,
+                status = 403u16
+            );
+        }
+        err
+    })?;
 
     tracing::info!(
         event = "drop_created",
         log_id = %created.log_id,
         bytes = 0u64,
         ts = now,
-        status = 200u16
+        status = 200u16,
+        licensed = licensed
     );
 
     let upload_url = format!("/v1/drops/{}", created.raw_drop_id);
-    let expires_at_secs = now.saturating_add(
-        i64::try_from(state.config.unclaimed_ttl_secs).map_err(|_| ApiError::Internal)?,
-    );
+    let expires_at_secs =
+        now.saturating_add(i64::try_from(effective_unclaimed_ttl).map_err(|_| ApiError::Internal)?);
     let expires_at = format_rfc3339(expires_at_secs).ok_or(ApiError::Internal)?;
     Ok(Envelope::ok(CreateDropResponse {
         drop_id: created.raw_drop_id,
         upload_url,
         expires_at,
         max_batch_chunks: state.config.max_batch_chunks,
+        licensed,
+        tier,
     })
     .into_response())
 }
@@ -356,9 +504,11 @@ async fn put_chunk(
     let byte_len = bytes.len();
     let log_id = drop_key.log_id.clone();
     let store = Arc::clone(&state.store);
-    tokio::task::spawn_blocking(move || store.put_chunk(&drop_key, index, &bytes, finalize, now))
-        .await
-        .map_err(|_| ApiError::Internal)??;
+    let expires_at_secs = tokio::task::spawn_blocking(move || {
+        store.put_chunk(&drop_key, index, &bytes, finalize, now)
+    })
+    .await
+    .map_err(|_| ApiError::Internal)??;
 
     tracing::debug!(
         event = "chunk_uploaded",
@@ -375,9 +525,6 @@ async fn put_chunk(
     })
     .into_response();
     if finalize {
-        let expires_at_secs = now.saturating_add(
-            i64::try_from(state.config.unclaimed_ttl_secs).map_err(|_| ApiError::Internal)?,
-        );
         if let Some(expires_rfc3339) = format_rfc3339(expires_at_secs) {
             if let Ok(val) = HeaderValue::from_str(&expires_rfc3339) {
                 resp.headers_mut().insert(
@@ -455,7 +602,7 @@ async fn put_chunk_batch(
 
     let log_id = drop_key.log_id.clone();
     let store = Arc::clone(&state.store);
-    let total_bytes = tokio::task::spawn_blocking(move || {
+    let (total_bytes, expires_at_secs) = tokio::task::spawn_blocking(move || {
         let slices: Vec<&[u8]> = ranges.iter().map(|&(s, e)| &raw[s..e]).collect();
         store.put_chunk_batch(&drop_key, start, &slices, finalize, now)
     })
@@ -478,9 +625,6 @@ async fn put_chunk_batch(
     })
     .into_response();
     if finalize {
-        let expires_at_secs = now.saturating_add(
-            i64::try_from(state.config.unclaimed_ttl_secs).map_err(|_| ApiError::Internal)?,
-        );
         if let Some(expires_rfc3339) = format_rfc3339(expires_at_secs) {
             if let Ok(val) = HeaderValue::from_str(&expires_rfc3339) {
                 resp.headers_mut().insert(
