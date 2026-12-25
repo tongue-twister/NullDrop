@@ -1,9 +1,11 @@
 //! JSON response envelope and normative error codes (docs/API.md §1.1, §1.3).
 
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{header, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Serialize;
+
+use crate::clock::format_rfc3339;
 
 #[derive(Debug, Serialize)]
 pub struct EmptyMeta {}
@@ -41,7 +43,7 @@ pub enum ApiError {
     DropNotFound,
     ChunkNotFound,
     DropNotReady(String),
-    DropFinalized,
+    DropFinalized { expires_at: Option<i64> },
     ChunkOutOfOrder { expected_index: u32 },
     DropGone,
     ChunkTooLarge,
@@ -59,7 +61,7 @@ impl ApiError {
                 StatusCode::BAD_REQUEST
             }
             Self::DropNotFound | Self::ChunkNotFound => StatusCode::NOT_FOUND,
-            Self::DropNotReady(_) | Self::DropFinalized | Self::ChunkOutOfOrder { .. } => {
+            Self::DropNotReady(_) | Self::DropFinalized { .. } | Self::ChunkOutOfOrder { .. } => {
                 StatusCode::CONFLICT
             }
             Self::DropGone => StatusCode::GONE,
@@ -80,7 +82,7 @@ impl ApiError {
             Self::DropNotFound => "DROP_NOT_FOUND",
             Self::ChunkNotFound => "CHUNK_NOT_FOUND",
             Self::DropNotReady(_) => "DROP_NOT_READY",
-            Self::DropFinalized => "DROP_FINALIZED",
+            Self::DropFinalized { .. } => "DROP_FINALIZED",
             Self::ChunkOutOfOrder { .. } => "CHUNK_OUT_OF_ORDER",
             Self::DropGone => "DROP_GONE",
             Self::ChunkTooLarge | Self::ChunkCountCapReached => "CHUNK_TOO_LARGE",
@@ -97,7 +99,7 @@ impl ApiError {
             Self::DropNotFound => "drop not found".to_string(),
             Self::ChunkNotFound => "chunk not found".to_string(),
             Self::DropNotReady(m) => m.clone(),
-            Self::DropFinalized => "drop is already finalized".to_string(),
+            Self::DropFinalized { .. } => "drop is already finalized".to_string(),
             Self::ChunkOutOfOrder { .. } => {
                 "chunk index does not match next expected index".to_string()
             }
@@ -133,10 +135,23 @@ impl IntoResponse for ApiError {
         };
 
         let mut resp = (status, Json(body)).into_response();
-        if let Self::RateLimited { retry_after_secs } = self {
-            if let Ok(val) = HeaderValue::from_str(&retry_after_secs.max(1).to_string()) {
-                resp.headers_mut().insert(header::RETRY_AFTER, val);
+        match self {
+            Self::RateLimited { retry_after_secs } => {
+                if let Ok(val) = HeaderValue::from_str(&retry_after_secs.max(1).to_string()) {
+                    resp.headers_mut().insert(header::RETRY_AFTER, val);
+                }
             }
+            Self::DropFinalized {
+                expires_at: Some(ts),
+            } => {
+                if let Some(rfc) = format_rfc3339(ts) {
+                    if let Ok(val) = HeaderValue::from_str(&rfc) {
+                        resp.headers_mut()
+                            .insert(HeaderName::from_static("x-drop-expires-at"), val);
+                    }
+                }
+            }
+            _ => {}
         }
         resp
     }

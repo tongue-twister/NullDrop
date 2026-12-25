@@ -96,6 +96,9 @@ enum Command {
         /// Lifetime of an unclaimed drop in seconds (overrides NULLDROP_UNCLAIMED_TTL_SECS; default 172800 = 48h)
         #[arg(long)]
         unclaimed_ttl_secs: Option<u64>,
+        /// Maximum chunks per batch PUT/GET request (overrides NULLDROP_MAX_BATCH_CHUNKS; default 64, range 1..=256)
+        #[arg(long)]
+        max_batch_chunks: Option<u32>,
     },
     /// Show status of a background relay
     Status {
@@ -130,6 +133,12 @@ enum Command {
         /// Omit original filename from the share URL fragment (legacy v1.0.1 format)
         #[arg(long)]
         no_name_in_url: bool,
+        /// Override chunks per batch request (capped at relay's max_batch_chunks)
+        #[arg(long)]
+        batch_size: Option<u32>,
+        /// Disable batching and use single-chunk PUT requests (shorthand for --batch-size 1)
+        #[arg(long)]
+        no_batch: bool,
     },
     /// Claim, download, and decrypt a NullDrop share URL
     Receive {
@@ -144,6 +153,12 @@ enum Command {
         /// Disable download resume state file on disk
         #[arg(long)]
         no_resume: bool,
+        /// Override chunks per batch request (capped at relay's max_batch_chunks)
+        #[arg(long)]
+        batch_size: Option<u32>,
+        /// Disable batching and use single-chunk GET requests (shorthand for --batch-size 1)
+        #[arg(long)]
+        no_batch: bool,
     },
     /// Delete a drop from the relay immediately
     Cancel {
@@ -171,6 +186,9 @@ enum RelayCommand {
         /// Lifetime of an unclaimed drop in seconds (overrides NULLDROP_UNCLAIMED_TTL_SECS; default 172800 = 48h)
         #[arg(long)]
         unclaimed_ttl_secs: Option<u64>,
+        /// Maximum chunks per batch PUT/GET request (overrides NULLDROP_MAX_BATCH_CHUNKS; default 64, range 1..=256)
+        #[arg(long)]
+        max_batch_chunks: Option<u32>,
         /// Internal flag: create a new session on Unix when spawned by `start --background`
         #[arg(long, hide = true)]
         detached: bool,
@@ -204,6 +222,7 @@ fn main() -> ExitCode {
             max_total_bytes,
             max_claim_secs,
             unclaimed_ttl_secs,
+            max_batch_chunks,
         }) => {
             return start::run_start(
                 start::RelayOverrides {
@@ -212,6 +231,7 @@ fn main() -> ExitCode {
                     max_total_bytes,
                     max_claim_secs,
                     unclaimed_ttl_secs,
+                    max_batch_chunks,
                 },
                 no_browser,
                 portable,
@@ -228,6 +248,7 @@ fn main() -> ExitCode {
                     max_total_bytes,
                     max_claim_secs,
                     unclaimed_ttl_secs,
+                    max_batch_chunks,
                     detached,
                 } => start::run_relay_serve(
                     start::RelayOverrides {
@@ -236,6 +257,7 @@ fn main() -> ExitCode {
                         max_total_bytes,
                         max_claim_secs,
                         unclaimed_ttl_secs,
+                        max_batch_chunks,
                     },
                     detached,
                 ),
@@ -264,6 +286,8 @@ fn main() -> ExitCode {
                 no_resume,
                 fresh,
                 no_name_in_url,
+                batch_size,
+                no_batch,
             } => run_send(
                 SendOptions {
                     file,
@@ -274,6 +298,8 @@ fn main() -> ExitCode {
                     no_resume,
                     fresh,
                     no_name_in_url,
+                    batch_size,
+                    no_batch,
                 },
                 &interrupted,
             ),
@@ -282,6 +308,8 @@ fn main() -> ExitCode {
                 output,
                 force,
                 no_resume,
+                batch_size,
+                no_batch,
             } => run_receive(
                 ReceiveOptions {
                     url,
@@ -291,6 +319,8 @@ fn main() -> ExitCode {
                     json: json_mode,
                     force,
                     no_resume,
+                    batch_size,
+                    no_batch,
                 },
                 &interrupted,
             ),

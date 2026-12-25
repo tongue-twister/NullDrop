@@ -84,6 +84,7 @@ fn fast_relay_config() -> RelayConfig {
         pow_difficulty: 8,
         pow_adaptive_threshold: 10_000,
         pow_max_difficulty: 8,
+        max_batch_chunks: 1,
         ..RelayConfig::default()
     }
 }

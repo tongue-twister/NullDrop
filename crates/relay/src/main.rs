@@ -22,7 +22,11 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Run the HTTP relay server (default)
-    Serve,
+    Serve {
+        /// Maximum chunks per batch PUT/GET request (overrides NULLDROP_MAX_BATCH_CHUNKS)
+        #[arg(long)]
+        max_batch_chunks: Option<u32>,
+    },
     /// Administrative maintenance commands
     Admin {
         #[command(subcommand)]
@@ -51,8 +55,18 @@ async fn main() -> ExitCode {
         }
     };
 
-    match cli.command.unwrap_or(Command::Serve) {
-        Command::Serve => {
+    match cli.command.unwrap_or(Command::Serve {
+        max_batch_chunks: None,
+    }) {
+        Command::Serve { max_batch_chunks } => {
+            let mut config = config;
+            if let Some(n) = max_batch_chunks {
+                config.max_batch_chunks = n;
+                if let Err(err) = config.validate() {
+                    eprintln!("configuration error: {err}");
+                    return ExitCode::FAILURE;
+                }
+            }
             let web_source = config
                 .web_dir
                 .clone()

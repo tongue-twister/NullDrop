@@ -5,6 +5,43 @@ All notable changes to NullDrop are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.5] - 2026-12-25
+
+### Added
+- Batched chunk transfer: `PUT` and `GET /v1/drops/:id/chunks` accept
+  `?start=N&count=M` for multi-chunk operations using `[u32_be(len)][bytes]`
+  per-chunk framing.
+- `max_batch_chunks` field in `POST /v1/drops` and `POST /v1/drops/:id/claim`
+  responses (relay capability advertisement).
+- `NULLDROP_MAX_BATCH_CHUNKS` env var (default `64`, range `1..=256`) and
+  `--max-batch-chunks` flag on `nulldrop start` / `nulldrop relay serve`
+  (and standalone `relay serve`).
+- CLI `--batch-size N` and `--no-batch` flags on `send` and `receive`.
+- `X-Drop-Expires-At` header on `409 DROP_FINALIZED` responses (helps
+  clients recover from a lost ack on the final batch `PUT`).
+- `harness/phase-08-batched-transfer.md`.
+
+### Changed
+- CLI and Web clients batch up to `max_batch_chunks` per request
+  (default `64`). Tor mode CLI caps batches at `8` chunks (~512 KiB per
+  request) to stay inside the 120s read/write timeout.
+- `409 CHUNK_OUT_OF_ORDER` with `expected_index == start + count` is
+  treated as success on retry (lost-ack recovery).
+- `409 DROP_FINALIZED` on a `final=true` batch is treated as success
+  (lost-ack recovery).
+- Backward compatible with v1.6.0 relays (missing `max_batch_chunks`
+  -> single-chunk path) and v1.6.0 clients (single-chunk endpoints
+  unchanged).
+
+### Security
+- Wire format unchanged (`docs/FORMAT.md` and `crates/crypto/` untouched).
+- Relay blindness preserved (chunks remain opaque — the 4-byte length
+  prefix is declared by the client and validated by the relay only for
+  `1..=65592` bounds).
+- Same adversaries, same threat model.
+- Batch endpoints excluded from rate limits (same as single-chunk).
+- No new crates. `Cargo.lock` diff is workspace version lines only.
+
 ## [1.6.0] - 2026-12-25
 
 ### Added

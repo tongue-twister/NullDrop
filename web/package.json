@@ -1,6 +1,6 @@
 {
   "name": "nulldrop-web",
-  "version": "1.6.0",
+  "version": "1.6.5",
   "private": true,
   "description": "NullDrop browser client. Vanilla TS + WebCrypto + WASM. No framework runtime.",
   "type": "module",

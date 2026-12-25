@@ -77,6 +77,12 @@ pub fn build_router_with_web(
             post(post_drops).fallback(method_not_allowed_fallback),
         )
         .route(
+            "/v1/drops/:id/chunks",
+            put(put_chunk_batch)
+                .get(get_chunk_batch)
+                .fallback(method_not_allowed_fallback),
+        )
+        .route(
             "/v1/drops/:id/chunks/:index",
             put(put_chunk)
                 .get(get_chunk)
@@ -160,12 +166,27 @@ struct CreateDropResponse {
     drop_id: String,
     upload_url: String,
     expires_at: String,
+    max_batch_chunks: u32,
 }
 
 #[derive(Debug, Deserialize)]
 struct PutChunkQuery {
     #[serde(rename = "final", default)]
     is_final: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PutChunkBatchQuery {
+    start: u32,
+    count: u32,
+    #[serde(rename = "final", default)]
+    is_final: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GetChunkBatchQuery {
+    start: u32,
+    count: u32,
 }
 
 #[derive(Debug, Serialize)]
@@ -176,11 +197,20 @@ struct PutChunkResponse {
 }
 
 #[derive(Debug, Serialize)]
+struct PutChunkBatchResponse {
+    start: u32,
+    count: u32,
+    bytes: usize,
+    finalized: bool,
+}
+
+#[derive(Debug, Serialize)]
 struct ClaimResponse {
     download_url: String,
     expires_at: String,
     chunk_count: u64,
     total_ciphertext_bytes: u64,
+    max_batch_chunks: u32,
 }
 
 #[derive(Debug, Serialize)]
@@ -292,6 +322,7 @@ async fn post_drops(
         drop_id: created.raw_drop_id,
         upload_url,
         expires_at,
+        max_batch_chunks: state.config.max_batch_chunks,
     })
     .into_response())
 }
@@ -359,6 +390,109 @@ async fn put_chunk(
     Ok(resp)
 }
 
+async fn put_chunk_batch(
+    State(state): State<AppState>,
+    path: Result<Path<String>, PathRejection>,
+    query: Result<Query<PutChunkBatchQuery>, axum::extract::rejection::QueryRejection>,
+    body: Body,
+) -> Result<Response, ApiError> {
+    let now = state.clock.now_secs();
+    let Path(raw_id) =
+        path.map_err(|_| ApiError::BadRequest("invalid path parameter".to_string()))?;
+    let drop_key = parse_drop_id(&raw_id)?;
+    let q = query
+        .map_err(|_| ApiError::BadRequest("invalid query parameters".to_string()))?
+        .0;
+    let start = q.start;
+    let count = q.count;
+    let finalize = q.is_final.unwrap_or(false);
+
+    if count == 0 || count > state.config.max_batch_chunks {
+        return Err(ApiError::BadRequest(format!(
+            "batch count must be between 1 and {}",
+            state.config.max_batch_chunks
+        )));
+    }
+
+    let max_body_bytes = (state.config.max_batch_chunks as usize)
+        .saturating_mul(4 + MAX_CHUNK_BYTES)
+        .saturating_add(64);
+    let raw = axum::body::to_bytes(body, max_body_bytes)
+        .await
+        .map_err(|_| ApiError::ChunkTooLarge)?;
+
+    let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(count as usize);
+    let mut cursor = 0usize;
+    for _ in 0..count {
+        if raw.len().saturating_sub(cursor) < 4 {
+            return Err(ApiError::BadRequest(
+                "truncated chunk length prefix in batch".to_string(),
+            ));
+        }
+        let len = u32::from_be_bytes([
+            raw[cursor],
+            raw[cursor + 1],
+            raw[cursor + 2],
+            raw[cursor + 3],
+        ]) as usize;
+        cursor += 4;
+        if len == 0 || len > MAX_CHUNK_BYTES {
+            return Err(ApiError::ChunkTooLarge);
+        }
+        if raw.len().saturating_sub(cursor) < len {
+            return Err(ApiError::BadRequest(
+                "truncated chunk payload in batch".to_string(),
+            ));
+        }
+        ranges.push((cursor, cursor + len));
+        cursor += len;
+    }
+    if cursor != raw.len() {
+        return Err(ApiError::BadRequest(
+            "batch body length does not match declared chunks".to_string(),
+        ));
+    }
+
+    let log_id = drop_key.log_id.clone();
+    let store = Arc::clone(&state.store);
+    let total_bytes = tokio::task::spawn_blocking(move || {
+        let slices: Vec<&[u8]> = ranges.iter().map(|&(s, e)| &raw[s..e]).collect();
+        store.put_chunk_batch(&drop_key, start, &slices, finalize, now)
+    })
+    .await
+    .map_err(|_| ApiError::Internal)??;
+
+    tracing::debug!(
+        event = "chunk_batch_uploaded",
+        log_id = %log_id,
+        bytes = total_bytes as u64,
+        ts = now,
+        status = 200u16
+    );
+
+    let mut resp = Envelope::ok(PutChunkBatchResponse {
+        start,
+        count,
+        bytes: total_bytes,
+        finalized: finalize,
+    })
+    .into_response();
+    if finalize {
+        let expires_at_secs = now.saturating_add(
+            i64::try_from(state.config.unclaimed_ttl_secs).map_err(|_| ApiError::Internal)?,
+        );
+        if let Some(expires_rfc3339) = format_rfc3339(expires_at_secs) {
+            if let Ok(val) = HeaderValue::from_str(&expires_rfc3339) {
+                resp.headers_mut().insert(
+                    axum::http::HeaderName::from_static("x-drop-expires-at"),
+                    val,
+                );
+            }
+        }
+    }
+    Ok(resp)
+}
+
 async fn post_claim(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -395,6 +529,7 @@ async fn post_claim(
         expires_at,
         chunk_count: outcome.chunk_count,
         total_ciphertext_bytes: outcome.total_ciphertext_bytes,
+        max_batch_chunks: state.config.max_batch_chunks,
     })
     .into_response())
 }
@@ -428,6 +563,59 @@ async fn get_chunk(
     );
 
     let mut resp = (StatusCode::OK, chunk.bytes).into_response();
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    if let Ok(val) = HeaderValue::from_str(&expires_rfc3339) {
+        resp.headers_mut().insert(
+            axum::http::HeaderName::from_static("x-drop-expires-at"),
+            val,
+        );
+    }
+    Ok(resp)
+}
+
+async fn get_chunk_batch(
+    State(state): State<AppState>,
+    path: Result<Path<String>, PathRejection>,
+    query: Result<Query<GetChunkBatchQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Response, ApiError> {
+    let now = state.clock.now_secs();
+    let Path(raw_id) =
+        path.map_err(|_| ApiError::BadRequest("invalid path parameter".to_string()))?;
+    let drop_key = parse_drop_id(&raw_id)?;
+    let q = query
+        .map_err(|_| ApiError::BadRequest("invalid query parameters".to_string()))?
+        .0;
+    let start = q.start;
+    let count = q.count;
+
+    if count == 0 || count > state.config.max_batch_chunks {
+        return Err(ApiError::BadRequest(format!(
+            "batch count must be between 1 and {}",
+            state.config.max_batch_chunks
+        )));
+    }
+
+    let log_id = drop_key.log_id.clone();
+    let store = Arc::clone(&state.store);
+    let batch =
+        tokio::task::spawn_blocking(move || store.get_chunk_batch(&drop_key, start, count, now))
+            .await
+            .map_err(|_| ApiError::Internal)??;
+
+    let byte_len = batch.bytes.len() as u64;
+    let expires_rfc3339 = format_rfc3339(batch.expires_at).ok_or(ApiError::Internal)?;
+    tracing::debug!(
+        event = "chunk_batch_downloaded",
+        log_id = %log_id,
+        bytes = byte_len,
+        ts = now,
+        status = 200u16
+    );
+
+    let mut resp = (StatusCode::OK, batch.bytes).into_response();
     resp.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/octet-stream"),

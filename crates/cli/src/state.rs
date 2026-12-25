@@ -26,6 +26,8 @@ pub struct UploadState {
     pub next_chunk_index: u32,
     pub total_chunks: u32,
     pub created_at: i64,
+    #[serde(default)]
+    pub max_batch_chunks: Option<u32>,
 }
 
 impl Drop for UploadState {
@@ -48,6 +50,8 @@ pub struct DownloadState {
     pub total_decrypted_bytes: u64,
     pub part_path: String,
     pub target_path: String,
+    #[serde(default)]
+    pub max_batch_chunks: Option<u32>,
 }
 
 /// Resolves the state directory:

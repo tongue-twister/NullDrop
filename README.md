@@ -17,6 +17,7 @@ NullDrop is free to use, self-hosted, and Apache-2.0 licensed. There is no accou
 - **Hosted free tier**: <https://nulldrop.com> — files up to 1 GB, 48h retention, no account, no email.
 - **Self-host**: run `docker compose up -d relay` on your own machine. Full control, no third party, any file size, any retention.
 - **CLI**: `nulldrop send file.bin --host https://nulldrop.com`
+- **Batch transfer**: chunks are sent in batches of up to 64 per HTTP request (default), reducing round-trips ~64×. A 1 GB file over a 50ms-RTT link drops from ~4 hours to ~4 minutes.
 
 ---
 

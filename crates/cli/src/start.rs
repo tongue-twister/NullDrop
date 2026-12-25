@@ -171,6 +171,7 @@ pub struct RelayOverrides {
     pub max_total_bytes: Option<u64>,
     pub max_claim_secs: Option<u64>,
     pub unclaimed_ttl_secs: Option<u64>,
+    pub max_batch_chunks: Option<u32>,
 }
 
 fn apply_overrides(config: &mut RelayConfig, overrides: &RelayOverrides) -> Result<(), String> {
@@ -186,6 +187,9 @@ fn apply_overrides(config: &mut RelayConfig, overrides: &RelayOverrides) -> Resu
     }
     if let Some(v) = overrides.unclaimed_ttl_secs {
         config.unclaimed_ttl_secs = v;
+    }
+    if let Some(v) = overrides.max_batch_chunks {
+        config.max_batch_chunks = v;
     }
     config.validate().map_err(|e| e.to_string())
 }
@@ -384,6 +388,9 @@ fn run_start_background(
     }
     if let Some(v) = overrides.unclaimed_ttl_secs {
         cmd.args(["--unclaimed-ttl-secs", &v.to_string()]);
+    }
+    if let Some(v) = overrides.max_batch_chunks {
+        cmd.args(["--max-batch-chunks", &v.to_string()]);
     }
     cmd.env("NULLDROP_DATA_DIR", &config.data_dir);
     cmd.stdin(Stdio::null())

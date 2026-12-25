@@ -62,6 +62,8 @@ pub struct CreateDropResponse {
     pub drop_id: String,
     #[serde(default)]
     pub expires_at: Option<String>,
+    #[serde(default)]
+    pub max_batch_chunks: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -77,6 +79,13 @@ pub enum PutChunkOutcome {
 }
 
 #[derive(Debug)]
+pub enum PutChunkBatchOutcome {
+    Ok(PutChunkResponse),
+    OutOfOrder { expected_index: Option<u32> },
+    DropFinalized { expires_at: Option<String> },
+}
+
+#[derive(Debug)]
 pub struct GetChunkResponse {
     pub bytes: Vec<u8>,
     pub expires_at: Option<i64>,
@@ -87,6 +96,8 @@ pub struct ClaimDropResponse {
     pub expires_at: String,
     pub chunk_count: u64,
     pub total_ciphertext_bytes: u64,
+    #[serde(default)]
+    pub max_batch_chunks: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -148,6 +159,10 @@ impl RelayHttpClient {
             base_host,
             tor_proxy,
         })
+    }
+
+    pub fn is_tor_active(&self) -> bool {
+        self.tor_proxy.is_some()
     }
 
     fn format_transport_error(&self, err: &ureq::Transport) -> CliError {
@@ -279,6 +294,105 @@ impl RelayHttpClient {
         }
     }
 
+    pub fn batch_put_chunks(
+        &self,
+        drop_id: &str,
+        start: u32,
+        count: u32,
+        bytes: &[u8],
+        is_final: bool,
+        interrupted: &AtomicBool,
+    ) -> Result<PutChunkBatchOutcome, CliError> {
+        let final_param = if is_final { "&final=true" } else { "" };
+        let path = format!("/v1/drops/{drop_id}/chunks?start={start}&count={count}{final_param}");
+        let url = build_api_url(&self.base_host, &path)?;
+
+        let mut attempt = 0usize;
+        loop {
+            if interrupted.load(Ordering::SeqCst) {
+                return Err(CliError::Interrupted);
+            }
+            match self
+                .agent
+                .put(&url)
+                .set("Content-Type", "application/octet-stream")
+                .send_bytes(bytes)
+            {
+                Ok(resp) => {
+                    if (300..=399).contains(&resp.status()) {
+                        return Err(CliError::Network(format!(
+                            "unexpected HTTP redirect ({})",
+                            resp.status()
+                        )));
+                    }
+                    let header_expires_at = resp
+                        .header("X-Drop-Expires-At")
+                        .map(|v| v.trim().to_string())
+                        .filter(|v| !v.is_empty());
+                    let body = resp
+                        .into_string()
+                        .map_err(|e| CliError::Network(format!("failed to read response: {e}")))?;
+                    let env: ApiEnvelope<PutChunkResponse> =
+                        serde_json::from_str(&body).map_err(|_| {
+                            CliError::General("relay returned malformed JSON response".to_string())
+                        })?;
+                    let mut data = env.data.ok_or_else(|| {
+                        CliError::General("relay returned empty data envelope".to_string())
+                    })?;
+                    data.expires_at = header_expires_at;
+                    return Ok(PutChunkBatchOutcome::Ok(data));
+                }
+                Err(ureq::Error::Status(status, resp)) => {
+                    let retry_after = parse_retry_after(&resp);
+                    let header_expires_at = resp
+                        .header("X-Drop-Expires-At")
+                        .map(|v| v.trim().to_string())
+                        .filter(|v| !v.is_empty());
+                    let (code, message, expected_index) = parse_error_envelope(status, resp);
+                    if status == 409 && code == "CHUNK_OUT_OF_ORDER" {
+                        return Ok(PutChunkBatchOutcome::OutOfOrder { expected_index });
+                    }
+                    if status == 409 && code == "DROP_FINALIZED" {
+                        return Ok(PutChunkBatchOutcome::DropFinalized {
+                            expires_at: header_expires_at,
+                        });
+                    }
+                    if status == 429 && attempt < MAX_RETRIES {
+                        let wait = retry_after.unwrap_or(1).min(MAX_RETRY_AFTER_SECS);
+                        sleep_interruptible(Duration::from_secs(wait), interrupted)?;
+                        attempt += 1;
+                        continue;
+                    }
+                    if (500..=599).contains(&status) && attempt < MAX_RETRIES {
+                        sleep_interruptible(
+                            Duration::from_millis(BACKOFF_MS[attempt]),
+                            interrupted,
+                        )?;
+                        attempt += 1;
+                        continue;
+                    }
+                    return Err(CliError::from_relay_status(status, code, message));
+                }
+                Err(ureq::Error::Transport(t)) => {
+                    let proxy_failed = matches!(t.kind(), ureq::ErrorKind::ProxyConnect);
+                    if !proxy_failed && attempt < MAX_RETRIES && !interrupted.load(Ordering::SeqCst)
+                    {
+                        sleep_interruptible(
+                            Duration::from_millis(BACKOFF_MS[attempt]),
+                            interrupted,
+                        )?;
+                        attempt += 1;
+                        continue;
+                    }
+                    if interrupted.load(Ordering::SeqCst) {
+                        return Err(CliError::Interrupted);
+                    }
+                    return Err(self.format_transport_error(&t));
+                }
+            }
+        }
+    }
+
     pub fn post_claim(
         &self,
         drop_id: &str,
@@ -317,6 +431,87 @@ impl RelayHttpClient {
                     reader
                         .read_to_end(&mut buf)
                         .map_err(|e| CliError::Network(format!("failed to read chunk: {e}")))?;
+                    return Ok(GetChunkResponse {
+                        bytes: buf,
+                        expires_at,
+                    });
+                }
+                Err(ureq::Error::Status(status, resp)) => {
+                    let retry_after = parse_retry_after(&resp);
+                    let (code, message, _) = parse_error_envelope(status, resp);
+                    if status == 429 && attempt < MAX_RETRIES {
+                        let wait = retry_after.unwrap_or(1).min(MAX_RETRY_AFTER_SECS);
+                        sleep_interruptible(Duration::from_secs(wait), interrupted)?;
+                        attempt += 1;
+                        continue;
+                    }
+                    if (500..=599).contains(&status) && attempt < MAX_RETRIES {
+                        sleep_interruptible(
+                            Duration::from_millis(BACKOFF_MS[attempt]),
+                            interrupted,
+                        )?;
+                        attempt += 1;
+                        continue;
+                    }
+                    return Err(CliError::from_relay_status(status, code, message));
+                }
+                Err(ureq::Error::Transport(t)) => {
+                    let proxy_failed = matches!(t.kind(), ureq::ErrorKind::ProxyConnect);
+                    if !proxy_failed && attempt < MAX_RETRIES && !interrupted.load(Ordering::SeqCst)
+                    {
+                        sleep_interruptible(
+                            Duration::from_millis(BACKOFF_MS[attempt]),
+                            interrupted,
+                        )?;
+                        attempt += 1;
+                        continue;
+                    }
+                    if interrupted.load(Ordering::SeqCst) {
+                        return Err(CliError::Interrupted);
+                    }
+                    return Err(self.format_transport_error(&t));
+                }
+            }
+        }
+    }
+
+    pub fn batch_get_chunks(
+        &self,
+        drop_id: &str,
+        start: u32,
+        count: u32,
+        interrupted: &AtomicBool,
+    ) -> Result<GetChunkResponse, CliError> {
+        let path = format!("/v1/drops/{drop_id}/chunks?start={start}&count={count}");
+        let url = build_api_url(&self.base_host, &path)?;
+        let max_body = (count as usize)
+            .saturating_mul(4 + 65_592)
+            .saturating_add(4);
+
+        let mut attempt = 0usize;
+        loop {
+            if interrupted.load(Ordering::SeqCst) {
+                return Err(CliError::Interrupted);
+            }
+            match self.agent.get(&url).call() {
+                Ok(resp) => {
+                    if (300..=399).contains(&resp.status()) {
+                        return Err(CliError::Network(format!(
+                            "unexpected HTTP redirect ({})",
+                            resp.status()
+                        )));
+                    }
+                    let expires_at = parse_drop_expires_at(&resp);
+                    let mut buf = Vec::new();
+                    let mut reader = resp.into_reader().take((max_body as u64) + 1);
+                    reader
+                        .read_to_end(&mut buf)
+                        .map_err(|e| CliError::Network(format!("failed to read batch: {e}")))?;
+                    if buf.len() > max_body {
+                        return Err(CliError::General(
+                            "relay returned oversized batch response".to_string(),
+                        ));
+                    }
                     return Ok(GetChunkResponse {
                         bytes: buf,
                         expires_at,

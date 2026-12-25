@@ -69,6 +69,13 @@ pub struct ChunkData {
     pub expires_at: i64,
 }
 
+#[derive(Debug)]
+pub struct ChunkBatchData {
+    pub bytes: Vec<u8>,
+    pub expires_at: i64,
+    pub actual_count: u32,
+}
+
 #[derive(Debug, Clone)]
 pub struct ChallengeRecord {
     pub nonce: String,
@@ -315,7 +322,9 @@ impl Store {
         }
 
         if row.state != "uploading" {
-            return Err(ApiError::DropFinalized);
+            return Err(ApiError::DropFinalized {
+                expires_at: Some(row.expires_at),
+            });
         }
 
         let max_chunks = self.config.max_drop_bytes / 65_536 + 4;
@@ -404,6 +413,152 @@ impl Store {
         }
 
         Ok(())
+    }
+
+    pub fn put_chunk_batch(
+        &self,
+        drop_key: &DropKey,
+        start: u32,
+        chunks: &[&[u8]],
+        finalize: bool,
+        now_secs: i64,
+    ) -> Result<usize, ApiError> {
+        let batch_count = chunks.len() as u64;
+        let mut total_batch_bytes: u64 = 0;
+        for c in chunks {
+            total_batch_bytes = total_batch_bytes
+                .checked_add(c.len() as u64)
+                .ok_or(ApiError::DropTooLarge)?;
+        }
+
+        let mut conn = self.conn.lock().map_err(|_| ApiError::Internal)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| ApiError::Internal)?;
+
+        let Some(row) = fetch_drop(&tx, &drop_key.db_key)? else {
+            return Err(ApiError::DropNotFound);
+        };
+
+        if now_secs >= row.expires_at {
+            delete_drop_in_tx(&tx, &self.drops_dir, &row.db_key)?;
+            tx.commit().map_err(|_| ApiError::Internal)?;
+            tracing::info!(
+                event = "drop_expired_deleted",
+                log_id = %drop_key.log_id,
+                bytes = row.total_bytes,
+                ts = now_secs,
+                status = 404u16
+            );
+            return Err(ApiError::DropNotFound);
+        }
+
+        if row.state != "uploading" {
+            return Err(ApiError::DropFinalized {
+                expires_at: Some(row.expires_at),
+            });
+        }
+
+        let max_chunks = self.config.max_drop_bytes / 65_536 + 4;
+        if row
+            .chunk_count
+            .checked_add(batch_count)
+            .map_or(true, |n| n > max_chunks)
+        {
+            return Err(ApiError::ChunkCountCapReached);
+        }
+
+        if u64::from(start) != row.chunk_count {
+            let expected_index = u32::try_from(row.chunk_count).unwrap_or(u32::MAX);
+            return Err(ApiError::ChunkOutOfOrder { expected_index });
+        }
+
+        let new_total = row
+            .total_bytes
+            .checked_add(total_batch_bytes)
+            .ok_or(ApiError::DropTooLarge)?;
+        if new_total > self.config.max_drop_bytes {
+            return Err(ApiError::DropTooLarge);
+        }
+
+        if self.config.max_total_bytes > 0 {
+            let relay_used_i64: i64 = tx
+                .query_row("SELECT COALESCE(SUM(total_bytes), 0) FROM drops", [], |r| {
+                    r.get(0)
+                })
+                .map_err(|_| ApiError::Internal)?;
+            let relay_used = u64::try_from(relay_used_i64).unwrap_or(0);
+            let projected = relay_used
+                .checked_add(total_batch_bytes)
+                .ok_or(ApiError::StorageFull)?;
+            if projected > self.config.max_total_bytes {
+                return Err(ApiError::StorageFull);
+            }
+        }
+
+        let path = self.blob_path(&row.db_key);
+        write_chunks_at_offset(&path, row.total_bytes, chunks)?;
+
+        let new_count = row.chunk_count + batch_count;
+        let new_state = if finalize { "ready" } else { "uploading" };
+        let new_expires_at = if finalize {
+            now_secs.saturating_add(
+                i64::try_from(self.config.unclaimed_ttl_secs).map_err(|_| ApiError::Internal)?,
+            )
+        } else {
+            let idle_exp = now_secs.saturating_add(
+                i64::try_from(self.config.upload_idle_secs).map_err(|_| ApiError::Internal)?,
+            );
+            let max_exp = row.created_at.saturating_add(
+                i64::try_from(self.config.max_claim_secs).map_err(|_| ApiError::Internal)?,
+            );
+            idle_exp.min(max_exp)
+        };
+
+        let db_result: Result<(), ApiError> = (|| {
+            {
+                let mut stmt = tx
+                    .prepare_cached(
+                        "INSERT INTO chunks (db_key, idx, offset, len) VALUES (?1, ?2, ?3, ?4)",
+                    )
+                    .map_err(|_| ApiError::Internal)?;
+                let mut offset = row.total_bytes;
+                for (i, chunk) in chunks.iter().enumerate() {
+                    let idx = u64::from(start) + (i as u64);
+                    let len = chunk.len() as u64;
+                    stmt.execute(params![
+                        &row.db_key,
+                        i64::try_from(idx).map_err(|_| ApiError::Internal)?,
+                        i64::try_from(offset).map_err(|_| ApiError::Internal)?,
+                        i64::try_from(len).map_err(|_| ApiError::Internal)?,
+                    ])
+                    .map_err(|_| ApiError::Internal)?;
+                    offset += len;
+                }
+            }
+
+            tx.execute(
+                "UPDATE drops SET chunk_count = ?1, total_bytes = ?2, state = ?3, expires_at = ?4 WHERE db_key = ?5",
+                params![
+                    i64::try_from(new_count).map_err(|_| ApiError::Internal)?,
+                    i64::try_from(new_total).map_err(|_| ApiError::Internal)?,
+                    new_state,
+                    new_expires_at,
+                    &row.db_key,
+                ],
+            )
+            .map_err(|_| ApiError::Internal)?;
+
+            tx.commit().map_err(|_| ApiError::Internal)?;
+            Ok(())
+        })();
+
+        if let Err(err) = db_result {
+            rollback_blob_write(&path, row.total_bytes);
+            return Err(err);
+        }
+
+        usize::try_from(total_batch_bytes).map_err(|_| ApiError::Internal)
     }
 
     pub fn claim_drop(&self, drop_key: &DropKey, now_secs: i64) -> Result<ClaimOutcome, ApiError> {
@@ -549,6 +704,159 @@ impl Store {
         Ok(ChunkData {
             bytes: buf,
             expires_at: renewed_expires,
+        })
+    }
+
+    pub fn get_chunk_batch(
+        &self,
+        drop_key: &DropKey,
+        start: u32,
+        count: u32,
+        now_secs: i64,
+    ) -> Result<ChunkBatchData, ApiError> {
+        let (path, metas, renewed_expires) = {
+            let mut conn = self.conn.lock().map_err(|_| ApiError::Internal)?;
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Deferred)
+                .map_err(|_| ApiError::Internal)?;
+
+            let Some(row) = fetch_drop(&tx, &drop_key.db_key)? else {
+                return Err(ApiError::DropNotFound);
+            };
+
+            if now_secs >= row.expires_at {
+                delete_drop_in_tx(&tx, &self.drops_dir, &row.db_key)?;
+                tx.commit().map_err(|_| ApiError::Internal)?;
+                tracing::info!(
+                    event = "drop_expired_deleted",
+                    log_id = %drop_key.log_id,
+                    bytes = row.total_bytes,
+                    ts = now_secs,
+                    status = 404u16
+                );
+                return Err(ApiError::DropNotFound);
+            }
+
+            if row.state != "claimed" {
+                return Err(ApiError::DropNotReady(
+                    "drop must be claimed before download".to_string(),
+                ));
+            }
+
+            let start_u64 = u64::from(start);
+            if start_u64 >= row.chunk_count {
+                return Err(ApiError::ChunkNotFound);
+            }
+
+            let actual_count = u64::from(count).min(row.chunk_count - start_u64);
+            let end_u64 = start_u64
+                .checked_add(actual_count)
+                .ok_or(ApiError::Internal)?;
+
+            let metas: Vec<(u64, u64, usize)> = {
+                let mut stmt = tx
+                    .prepare_cached(
+                        "SELECT idx, offset, len FROM chunks
+                          WHERE db_key = ?1 AND idx >= ?2 AND idx < ?3
+                          ORDER BY idx ASC",
+                    )
+                    .map_err(|_| ApiError::Internal)?;
+                let rows = stmt
+                    .query_map(
+                        params![
+                            &row.db_key,
+                            i64::try_from(start_u64).map_err(|_| ApiError::Internal)?,
+                            i64::try_from(end_u64).map_err(|_| ApiError::Internal)?,
+                        ],
+                        |r| {
+                            Ok((
+                                r.get::<_, i64>(0)?,
+                                r.get::<_, i64>(1)?,
+                                r.get::<_, i64>(2)?,
+                            ))
+                        },
+                    )
+                    .map_err(|_| ApiError::Internal)?;
+                let mut out = Vec::with_capacity(actual_count as usize);
+                for item in rows {
+                    let (idx_i64, off_i64, len_i64) = item.map_err(|_| ApiError::Internal)?;
+                    let idx = u64::try_from(idx_i64).map_err(|_| ApiError::Internal)?;
+                    let off = u64::try_from(off_i64).map_err(|_| ApiError::Internal)?;
+                    let len = usize::try_from(len_i64).map_err(|_| ApiError::Internal)?;
+                    out.push((idx, off, len));
+                }
+                out
+            };
+
+            if metas.len() as u64 != actual_count {
+                return Err(ApiError::Internal);
+            }
+            for (i, &(idx, _, _)) in metas.iter().enumerate() {
+                if idx != start_u64 + (i as u64) {
+                    return Err(ApiError::Internal);
+                }
+            }
+
+            // Sliding grace renewal capped by claimed_at + max_claim_secs.
+            let grace = i64::try_from(self.config.grace_secs.min(MAX_GRACE_SECS))
+                .map_err(|_| ApiError::Internal)?;
+            let max_claim =
+                i64::try_from(self.config.max_claim_secs).map_err(|_| ApiError::Internal)?;
+            let claimed_at = row.claimed_at.unwrap_or(row.created_at);
+            let new_expires = now_secs.saturating_add(grace);
+            let capped = claimed_at.saturating_add(max_claim);
+            let renewed_expires = row.expires_at.max(new_expires.min(capped));
+
+            if renewed_expires > row.expires_at {
+                tx.execute(
+                    "UPDATE drops SET expires_at = ?1 WHERE db_key = ?2",
+                    params![renewed_expires, &row.db_key],
+                )
+                .map_err(|_| ApiError::Internal)?;
+                tx.commit().map_err(|_| ApiError::Internal)?;
+            }
+
+            let path = self.blob_path(&row.db_key);
+            (path, metas, renewed_expires)
+        };
+
+        let mut total_framed: usize = 0;
+        for &(_, _, len) in &metas {
+            total_framed = total_framed
+                .checked_add(4)
+                .and_then(|v| v.checked_add(len))
+                .ok_or(ApiError::Internal)?;
+        }
+
+        let mut file = match File::open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(ApiError::DropNotFound);
+            }
+            Err(_) => return Err(ApiError::Internal),
+        };
+
+        let mut buf = Vec::with_capacity(total_framed);
+        let mut cur_pos: Option<u64> = None;
+        for &(_, offset, len) in &metas {
+            let len_u32 = u32::try_from(len).map_err(|_| ApiError::Internal)?;
+            buf.extend_from_slice(&len_u32.to_be_bytes());
+            if cur_pos != Some(offset) {
+                file.seek(SeekFrom::Start(offset))
+                    .map_err(|_| ApiError::Internal)?;
+            }
+            let start_pos = buf.len();
+            buf.resize(start_pos + len, 0);
+            file.read_exact(&mut buf[start_pos..start_pos + len])
+                .map_err(|_| ApiError::Internal)?;
+            cur_pos = Some(offset + (len as u64));
+        }
+
+        let actual_count = u32::try_from(metas.len()).map_err(|_| ApiError::Internal)?;
+        Ok(ChunkBatchData {
+            bytes: buf,
+            expires_at: renewed_expires,
+            actual_count,
         })
     }
 
@@ -741,6 +1049,10 @@ fn delete_drop_in_tx(
 }
 
 fn write_chunk_at_offset(path: &Path, offset: u64, bytes: &[u8]) -> Result<(), ApiError> {
+    write_chunks_at_offset(path, offset, &[bytes])
+}
+
+fn write_chunks_at_offset(path: &Path, offset: u64, chunks: &[&[u8]]) -> Result<(), ApiError> {
     let mut file = OpenOptions::new()
         .create(true)
         .write(true)
@@ -749,9 +1061,11 @@ fn write_chunk_at_offset(path: &Path, offset: u64, bytes: &[u8]) -> Result<(), A
         .map_err(|_| ApiError::Internal)?;
     file.seek(SeekFrom::Start(offset))
         .map_err(|_| ApiError::Internal)?;
-    if file.write_all(bytes).is_err() {
-        let _ = file.set_len(offset);
-        return Err(ApiError::Internal);
+    for chunk in chunks {
+        if file.write_all(chunk).is_err() {
+            let _ = file.set_len(offset);
+            return Err(ApiError::Internal);
+        }
     }
     Ok(())
 }

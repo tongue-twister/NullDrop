@@ -96,6 +96,7 @@ test.beforeAll(async () => {
       NULLDROP_GRACE_SECS: "2",
       NULLDROP_SWEEP_INTERVAL_SECS: "1",
       NULLDROP_POW_ADAPTIVE_THRESHOLD: "10000",
+      NULLDROP_MAX_DROP_BYTES: String(128 * 1024 * 1024),
     },
     stdio: "pipe",
   });
@@ -421,4 +422,80 @@ test("mobile viewports (375x667 and 320x568) render cleanly with no horizontal o
     expect(overflow).toBe(false);
     await ctx.close();
   }
+});
+
+test("100 MB batched round-trip uses ~25 batch PUT requests and matches SHA-256", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const HUNDRED_MB = 100 * 1024 * 1024;
+  const payload = Buffer.alloc(HUNDRED_MB);
+  for (let i = 0; i < HUNDRED_MB; i += 4096) {
+    payload[i] = (i >>> 12) & 0xff;
+    payload[i + 1] = 0x5a;
+  }
+  const expectedSha256 = createHash("sha256").update(payload).digest("hex");
+  const inputPath = join(workDir, "batch-100mb.bin");
+  writeFileSync(inputPath, payload);
+
+  const senderCtx = await browser.newContext();
+  const senderPage = await senderCtx.newPage();
+  let batchPutCount = 0;
+  let singlePutCount = 0;
+  senderPage.on("request", (req) => {
+    if (req.method() === "PUT") {
+      const url = req.url();
+      if (url.includes("/chunks?start=")) {
+        batchPutCount++;
+      } else if (/\/chunks\/\d+/.test(url)) {
+        singlePutCount++;
+      }
+    }
+  });
+
+  await senderPage.goto(`${baseUrl}/`);
+  await senderPage.setInputFiles("#file-input", inputPath);
+  await senderPage.click("#send-btn");
+  await expect(senderPage.locator("#upload-result")).toBeVisible({
+    timeout: 90_000,
+  });
+
+  const shareUrl = await senderPage.locator("#share-url").inputValue();
+  expect(singlePutCount).toBe(0);
+  expect(batchPutCount).toBeGreaterThanOrEqual(20);
+  expect(batchPutCount).toBeLessThanOrEqual(30);
+  await senderCtx.close();
+
+  const receiverCtx = await browser.newContext({ acceptDownloads: true });
+  await receiverCtx.addInitScript(() => {
+    delete (window as unknown as Record<string, unknown>).showSaveFilePicker;
+  });
+  const receiverPage = await receiverCtx.newPage();
+  let batchGetCount = 0;
+  receiverPage.on("request", (req) => {
+    if (req.method() === "GET" && req.url().includes("/chunks?start=")) {
+      batchGetCount++;
+    }
+  });
+
+  await receiverPage.goto(shareUrl);
+  const dlPromise = receiverPage.waitForEvent("download", { timeout: 90_000 });
+  await receiverPage.click("#claim-btn");
+  const dl = await dlPromise;
+  const savedPath = join(workDir, "batch-100mb-out.bin");
+  await dl.saveAs(savedPath);
+
+  await expect(receiverPage.locator("#result-success")).toBeVisible({
+    timeout: 30_000,
+  });
+  expect(await receiverPage.locator("#result-hash").textContent()).toBe(
+    expectedSha256
+  );
+  const downloadedSha = createHash("sha256")
+    .update(readFileSync(savedPath))
+    .digest("hex");
+  expect(downloadedSha).toBe(expectedSha256);
+  expect(batchGetCount).toBeGreaterThanOrEqual(20);
+  expect(batchGetCount).toBeLessThanOrEqual(30);
+  await receiverCtx.close();
 });

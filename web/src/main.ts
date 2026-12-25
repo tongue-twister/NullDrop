@@ -243,7 +243,7 @@ async function createDropWithPow(
   totalWireBytes: number,
   onStatus: (msg: string) => void,
   signal: AbortSignal
-): Promise<string> {
+): Promise<{ dropId: string; maxBatchChunks: number }> {
   for (let powAttempt = 0; powAttempt < 2; powAttempt++) {
     onStatus("Requesting proof-of-work challenge...");
     const challenge = await client.requestPowChallenge(onStatus, signal);
@@ -273,7 +273,14 @@ async function createDropWithPow(
         signal
       );
       currentDropExpiresAt = created.expires_at ?? null;
-      return created.drop_id;
+      return {
+        dropId: created.drop_id,
+        maxBatchChunks:
+          typeof created.max_batch_chunks === "number" &&
+          created.max_batch_chunks >= 1
+            ? created.max_batch_chunks
+            : 1,
+      };
     } catch (err) {
       const isPowErr =
         err instanceof RelayHttpError &&
@@ -319,7 +326,7 @@ export async function sendFile(
     sealer = new StreamSealer(keyBytes, file.size);
     const totalWireBytes = sealer.totalWireBytes();
 
-    const dropId = await createDropWithPow(
+    const { dropId, maxBatchChunks } = await createDropWithPow(
       client,
       totalWireBytes,
       (msg) => {
@@ -339,48 +346,134 @@ export async function sendFile(
     let chunkIndex = 0;
     let ackedWireBytes = 0;
 
-    while (!sealer.isDone()) {
-      const need = sealer.nextPlaintextNeeded();
-      const isFinal = sealer.nextIsFinal();
-      let sliceBytes: Uint8Array;
-      if (need > 0) {
-        const buf = await file.slice(fileOffset, fileOffset + need).arrayBuffer();
-        sliceBytes = new Uint8Array(buf);
-        fileOffset += need;
-      } else {
-        sliceBytes = new Uint8Array(0);
+    if (maxBatchChunks <= 1) {
+      while (!sealer.isDone()) {
+        const need = sealer.nextPlaintextNeeded();
+        const isFinal = sealer.nextIsFinal();
+        let sliceBytes: Uint8Array;
+        if (need > 0) {
+          const buf = await file.slice(fileOffset, fileOffset + need).arrayBuffer();
+          sliceBytes = new Uint8Array(buf);
+          fileOffset += need;
+        } else {
+          sliceBytes = new Uint8Array(0);
+        }
+
+        const wireChunk = sealer.sealNextChunk(sliceBytes);
+        zeroize(sliceBytes);
+
+        const putResp = await client.putChunk(
+          dropId,
+          chunkIndex,
+          wireChunk,
+          isFinal,
+          (msg) => {
+            progressLabel.textContent = msg;
+          },
+          signal
+        );
+        if (putResp.expires_at) {
+          currentDropExpiresAt = putResp.expires_at;
+        }
+
+        ackedWireBytes += wireChunk.length;
+        const pct =
+          totalWireBytes > 0
+            ? Math.min(100, Math.round((ackedWireBytes / totalWireBytes) * 100))
+            : 100;
+        setProgress(
+          progressFill,
+          progressLabel,
+          pct,
+          tracker.format(ackedWireBytes, totalWireBytes, isFinal),
+          isFinal
+        );
+        chunkIndex++;
       }
+    } else {
+      while (!sealer.isDone()) {
+        const startIdx = chunkIndex;
+        const batchChunks: Uint8Array[] = [];
+        let batchWireBytes = 0;
+        let isFinal = false;
 
-      const wireChunk = sealer.sealNextChunk(sliceBytes);
-      zeroize(sliceBytes);
+        while (!sealer.isDone() && batchChunks.length < maxBatchChunks) {
+          const need = sealer.nextPlaintextNeeded();
+          isFinal = sealer.nextIsFinal();
+          let sliceBytes: Uint8Array;
+          if (need > 0) {
+            const buf = await file
+              .slice(fileOffset, fileOffset + need)
+              .arrayBuffer();
+            sliceBytes = new Uint8Array(buf);
+            fileOffset += need;
+          } else {
+            sliceBytes = new Uint8Array(0);
+          }
+          const wireChunk = sealer.sealNextChunk(sliceBytes);
+          zeroize(sliceBytes);
+          batchChunks.push(wireChunk);
+          batchWireBytes += wireChunk.length;
+        }
 
-      const putResp = await client.putChunk(
-        dropId,
-        chunkIndex,
-        wireChunk,
-        isFinal,
-        (msg) => {
-          progressLabel.textContent = msg;
-        },
-        signal
-      );
-      if (putResp.expires_at) {
-        currentDropExpiresAt = putResp.expires_at;
+        const count = batchChunks.length;
+        const batchBody = new Uint8Array(batchWireBytes + count * 4);
+        const view = new DataView(batchBody.buffer);
+        let offset = 0;
+        for (const chunk of batchChunks) {
+          view.setUint32(offset, chunk.length, false);
+          offset += 4;
+          batchBody.set(chunk, offset);
+          offset += chunk.length;
+        }
+
+        try {
+          const putResp = await client.batchPutChunks(
+            dropId,
+            startIdx,
+            count,
+            batchBody,
+            isFinal,
+            (msg) => {
+              progressLabel.textContent = msg;
+            },
+            signal
+          );
+          if (putResp.expires_at) {
+            currentDropExpiresAt = putResp.expires_at;
+          }
+        } catch (err) {
+          const isLostAckNonFinal =
+            err instanceof RelayHttpError &&
+            err.status === 409 &&
+            err.code === "CHUNK_OUT_OF_ORDER" &&
+            err.expectedIndex === startIdx + count;
+          const isLostAckFinal =
+            err instanceof RelayHttpError &&
+            err.status === 409 &&
+            err.code === "DROP_FINALIZED" &&
+            isFinal;
+          if (isLostAckFinal && err.expiresAt) {
+            currentDropExpiresAt = err.expiresAt;
+          } else if (!isLostAckNonFinal && !isLostAckFinal) {
+            throw err;
+          }
+        }
+
+        ackedWireBytes += batchWireBytes;
+        const pct =
+          totalWireBytes > 0
+            ? Math.min(100, Math.round((ackedWireBytes / totalWireBytes) * 100))
+            : 100;
+        setProgress(
+          progressFill,
+          progressLabel,
+          pct,
+          tracker.format(ackedWireBytes, totalWireBytes, isFinal),
+          isFinal
+        );
+        chunkIndex += count;
       }
-
-      ackedWireBytes += wireChunk.length;
-      const pct =
-        totalWireBytes > 0
-          ? Math.min(100, Math.round((ackedWireBytes / totalWireBytes) * 100))
-          : 100;
-      setProgress(
-        progressFill,
-        progressLabel,
-        pct,
-        tracker.format(ackedWireBytes, totalWireBytes, isFinal),
-        isFinal
-      );
-      chunkIndex++;
     }
 
     onActiveDropId(null);
@@ -475,19 +568,21 @@ export async function receiveFile(
     const plaintextParts: BlobPart[] = [];
     let receivedCipherBytes = 0;
     sha = new Sha256Stream();
+    const maxBatchChunks =
+      typeof claimed.max_batch_chunks === "number" &&
+      claimed.max_batch_chunks > 1
+        ? claimed.max_batch_chunks
+        : 1;
 
-    for (let i = 0; i < chunkCount; i++) {
-      const chunkResp = await client.getChunk(dropId, i, deadlineMs, (msg) => {
-        progressLabel.textContent = msg;
-      });
-      if (chunkResp.expiresAtMs !== null) {
-        deadlineMs = chunkResp.expiresAtMs;
-      }
-      const rawChunk = chunkResp.bytes;
+    const processReceivedChunk = async (
+      idx: number,
+      rawChunk: Uint8Array,
+      currentOpener: StreamOpener | null
+    ): Promise<StreamOpener> => {
       receivedCipherBytes += rawChunk.length;
-
       let frame: Uint8Array;
-      if (i === 0) {
+      let nextOpener = currentOpener;
+      if (idx === 0) {
         if (rawChunk.length < HEADER_LEN) {
           throw new Error("Decryption failed: invalid key or corrupted file.");
         }
@@ -499,7 +594,7 @@ export async function receiveFile(
           throw new Error("Decryption failed: invalid key or corrupted file.");
         }
         try {
-          opener = new StreamOpener(activeKey, preamble);
+          nextOpener = new StreamOpener(activeKey, preamble);
         } finally {
           // Zeroize JS key buffer immediately after WASM StreamOpener init.
           zeroize(activeKey);
@@ -508,14 +603,14 @@ export async function receiveFile(
         frame = rawChunk;
       }
 
-      if (!opener) {
+      if (!nextOpener) {
         throw new Error("Decryption failed: invalid key or corrupted file.");
       }
 
-      const isFinal = i + 1 === chunkCount;
-      const pt = opener.openChunk(i, frame, isFinal);
+      const isFinal = idx + 1 === chunkCount;
+      const pt = nextOpener.openChunk(idx, frame, isFinal);
       if (pt.length > 0) {
-        sha.update(pt);
+        sha!.update(pt);
         if (writable) {
           await writable.write(new Uint8Array(pt));
           zeroize(pt);
@@ -524,18 +619,91 @@ export async function receiveFile(
           zeroize(pt);
         }
       }
+      return nextOpener;
+    };
 
-      const pct =
-        totalCipherBytes > 0
-          ? Math.min(100, Math.round((receivedCipherBytes / totalCipherBytes) * 100))
-          : 100;
-      setProgress(
-        progressFill,
-        progressLabel,
-        pct,
-        tracker.format(receivedCipherBytes, totalCipherBytes, isFinal),
-        isFinal
-      );
+    if (maxBatchChunks <= 1) {
+      for (let i = 0; i < chunkCount; i++) {
+        const chunkResp = await client.getChunk(dropId, i, deadlineMs, (msg) => {
+          progressLabel.textContent = msg;
+        });
+        if (chunkResp.expiresAtMs !== null) {
+          deadlineMs = chunkResp.expiresAtMs;
+        }
+        opener = await processReceivedChunk(i, chunkResp.bytes, opener);
+
+        const isFinal = i + 1 === chunkCount;
+        const pct =
+          totalCipherBytes > 0
+            ? Math.min(
+                100,
+                Math.round((receivedCipherBytes / totalCipherBytes) * 100)
+              )
+            : 100;
+        setProgress(
+          progressFill,
+          progressLabel,
+          pct,
+          tracker.format(receivedCipherBytes, totalCipherBytes, isFinal),
+          isFinal
+        );
+      }
+    } else {
+      for (let start = 0; start < chunkCount; ) {
+        const count = Math.min(maxBatchChunks, chunkCount - start);
+        const batchResp = await client.batchGetChunks(
+          dropId,
+          start,
+          count,
+          deadlineMs,
+          (msg) => {
+            progressLabel.textContent = msg;
+          }
+        );
+        if (batchResp.expiresAtMs !== null) {
+          deadlineMs = batchResp.expiresAtMs;
+        }
+        const rawBody = batchResp.bytes;
+        const view = new DataView(
+          rawBody.buffer,
+          rawBody.byteOffset,
+          rawBody.byteLength
+        );
+        let cursor = 0;
+        for (let k = 0; k < count; k++) {
+          if (rawBody.byteLength - cursor < 4) {
+            throw new Error("Decryption failed: invalid key or corrupted file.");
+          }
+          const chunkLen = view.getUint32(cursor, false);
+          cursor += 4;
+          if (chunkLen === 0 || rawBody.byteLength - cursor < chunkLen) {
+            throw new Error("Decryption failed: invalid key or corrupted file.");
+          }
+          const rawChunk = rawBody.subarray(cursor, cursor + chunkLen);
+          cursor += chunkLen;
+          opener = await processReceivedChunk(start + k, rawChunk, opener);
+        }
+        if (cursor !== rawBody.byteLength) {
+          throw new Error("Decryption failed: invalid key or corrupted file.");
+        }
+
+        start += count;
+        const isFinal = start >= chunkCount;
+        const pct =
+          totalCipherBytes > 0
+            ? Math.min(
+                100,
+                Math.round((receivedCipherBytes / totalCipherBytes) * 100)
+              )
+            : 100;
+        setProgress(
+          progressFill,
+          progressLabel,
+          pct,
+          tracker.format(receivedCipherBytes, totalCipherBytes, isFinal),
+          isFinal
+        );
+      }
     }
 
     if (!opener || !opener.isDone()) {

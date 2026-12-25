@@ -11,6 +11,8 @@ pub const DEFAULT_MAX_CLAIM_SECS: u64 = 86_400; // 24 hours
 pub const DEFAULT_UPLOAD_IDLE_SECS: u64 = 14_400; // 4 hours
 pub const DEFAULT_UNCLAIMED_TTL_SECS: u64 = 172_800; // 48 hours
 pub const DEFAULT_MAX_TOTAL_BYTES: u64 = 10_737_418_240; // 10 GiB
+pub const DEFAULT_MAX_BATCH_CHUNKS: u32 = 64;
+pub const MAX_BATCH_CHUNKS_HARD_CAP: u32 = 256;
 pub const MAX_CHUNK_BYTES: usize = 65_592;
 pub const DEFAULT_POW_TTL_SECS: u64 = 120;
 
@@ -34,6 +36,7 @@ pub struct RelayConfig {
     pub unclaimed_ttl_secs: u64,
     pub max_drop_bytes: u64,
     pub max_total_bytes: u64,
+    pub max_batch_chunks: u32,
     pub pow_difficulty: u8,
     pub pow_adaptive_threshold: u64,
     pub pow_max_difficulty: u8,
@@ -56,6 +59,7 @@ impl Default for RelayConfig {
             unclaimed_ttl_secs: DEFAULT_UNCLAIMED_TTL_SECS,
             max_drop_bytes: 104_857_600,
             max_total_bytes: DEFAULT_MAX_TOTAL_BYTES,
+            max_batch_chunks: DEFAULT_MAX_BATCH_CHUNKS,
             pow_difficulty: 16,
             pow_adaptive_threshold: 30,
             pow_max_difficulty: 24,
@@ -100,6 +104,9 @@ impl RelayConfig {
         }
         if let Some(v) = parse_env_u64("NULLDROP_MAX_TOTAL_BYTES")? {
             cfg.max_total_bytes = v;
+        }
+        if let Some(v) = parse_env_u32("NULLDROP_MAX_BATCH_CHUNKS")? {
+            cfg.max_batch_chunks = v;
         }
         if let Some(v) = parse_env_u8("NULLDROP_POW_DIFFICULTY")? {
             cfg.pow_difficulty = v;
@@ -168,6 +175,11 @@ impl RelayConfig {
                 "NULLDROP_MAX_DROP_BYTES must be >= 1".to_string(),
             ));
         }
+        if self.max_batch_chunks == 0 || self.max_batch_chunks > MAX_BATCH_CHUNKS_HARD_CAP {
+            return Err(ConfigError::Invalid(format!(
+                "NULLDROP_MAX_BATCH_CHUNKS must be between 1 and {MAX_BATCH_CHUNKS_HARD_CAP}"
+            )));
+        }
         if self.pow_adaptive_threshold == 0 {
             return Err(ConfigError::Invalid(
                 "NULLDROP_POW_ADAPTIVE_THRESHOLD must be >= 1".to_string(),
@@ -211,6 +223,24 @@ fn parse_env_u64(var: &'static str) -> Result<Option<u64>, ConfigError> {
     match env::var(var) {
         Ok(val) if !val.is_empty() => {
             val.parse::<u64>()
+                .map(Some)
+                .map_err(|e| ConfigError::InvalidEnv {
+                    var,
+                    reason: e.to_string(),
+                })
+        }
+        Ok(_) | Err(env::VarError::NotPresent) => Ok(None),
+        Err(env::VarError::NotUnicode(_)) => Err(ConfigError::InvalidEnv {
+            var,
+            reason: "value is not valid UTF-8".to_string(),
+        }),
+    }
+}
+
+fn parse_env_u32(var: &'static str) -> Result<Option<u32>, ConfigError> {
+    match env::var(var) {
+        Ok(val) if !val.is_empty() => {
+            val.parse::<u32>()
                 .map(Some)
                 .map_err(|e| ConfigError::InvalidEnv {
                     var,

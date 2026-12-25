@@ -6,6 +6,7 @@ import { buildApiUrl } from "./url";
 export interface ApiErrorBody {
   code: string;
   message: string;
+  expected_index?: number;
 }
 
 export interface ApiEnvelope<T> {
@@ -18,17 +19,23 @@ export class RelayHttpError extends Error {
   public readonly status: number;
   public readonly code: string;
   public readonly retryAfterSecs: number | null;
+  public readonly expectedIndex: number | null;
+  public readonly expiresAt: string | null;
 
   constructor(
     status: number,
     code: string,
     message: string,
-    retryAfterSecs: number | null = null
+    retryAfterSecs: number | null = null,
+    expectedIndex: number | null = null,
+    expiresAt: string | null = null
   ) {
     super(message);
     this.status = status;
     this.code = code;
     this.retryAfterSecs = retryAfterSecs;
+    this.expectedIndex = expectedIndex;
+    this.expiresAt = expiresAt;
   }
 }
 
@@ -54,10 +61,19 @@ export interface CreateDropData {
   drop_id: string;
   upload_url: string;
   expires_at?: string;
+  max_batch_chunks?: number;
 }
 
 export interface PutChunkData {
   index: number;
+  bytes: number;
+  finalized: boolean;
+  expires_at?: string;
+}
+
+export interface BatchPutData {
+  start: number;
+  count: number;
   bytes: number;
   finalized: boolean;
   expires_at?: string;
@@ -68,6 +84,7 @@ export interface ClaimDropData {
   expires_at: string;
   chunk_count: number;
   total_ciphertext_bytes: number;
+  max_batch_chunks?: number;
 }
 
 export interface DeleteDropData {
@@ -104,6 +121,7 @@ function parseRetryAfter(resp: Response): number | null {
 
 async function parseErrorResponse(resp: Response): Promise<RelayHttpError> {
   const retryAfter = parseRetryAfter(resp);
+  const expiresAt = resp.headers.get("X-Drop-Expires-At");
   try {
     const json = (await resp.json()) as ApiEnvelope<unknown>;
     if (json && json.error) {
@@ -111,7 +129,11 @@ async function parseErrorResponse(resp: Response): Promise<RelayHttpError> {
         resp.status,
         json.error.code,
         json.error.message,
-        retryAfter
+        retryAfter,
+        typeof json.error.expected_index === "number"
+          ? json.error.expected_index
+          : null,
+        expiresAt
       );
     }
   } catch {
@@ -121,7 +143,9 @@ async function parseErrorResponse(resp: Response): Promise<RelayHttpError> {
     resp.status,
     resp.status >= 500 ? "INTERNAL_ERROR" : "BAD_REQUEST",
     `HTTP ${resp.status}`,
-    retryAfter
+    retryAfter,
+    null,
+    expiresAt
   );
 }
 
@@ -277,6 +301,45 @@ export class RelayClient {
     return env.data;
   }
 
+  public async batchPutChunks(
+    dropId: string,
+    start: number,
+    count: number,
+    batchBytes: Uint8Array,
+    isFinal: boolean,
+    onStatus?: RetryStatusCallback,
+    signal?: AbortSignal
+  ): Promise<BatchPutData> {
+    const finalParam = isFinal ? "&final=true" : "";
+    const url = buildApiUrl(
+      this.origin,
+      `/v1/drops/${encodeURIComponent(dropId)}/chunks?start=${start}&count=${count}${finalParam}`
+    );
+    const body = new Uint8Array(batchBytes);
+    const resp = await fetchWithRetry(
+      url,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/octet-stream" },
+        body,
+      },
+      { onStatus, signal }
+    );
+    const headerExpiresAt = resp.headers.get("X-Drop-Expires-At");
+    const env = (await resp.json()) as ApiEnvelope<BatchPutData>;
+    if (!env.data) {
+      throw new RelayHttpError(
+        resp.status,
+        "INTERNAL_ERROR",
+        "Missing batch chunk response"
+      );
+    }
+    if (headerExpiresAt) {
+      env.data.expires_at = headerExpiresAt;
+    }
+    return env.data;
+  }
+
   public async claimDrop(
     dropId: string,
     onStatus?: RetryStatusCallback
@@ -302,6 +365,29 @@ export class RelayClient {
     const url = buildApiUrl(
       this.origin,
       `/v1/drops/${encodeURIComponent(dropId)}/chunks/${index}`
+    );
+    const resp = await fetchWithRetry(
+      url,
+      { method: "GET" },
+      { maxRetries: 3, deadlineMs, onStatus }
+    );
+    const expiresAtMs = parseDropExpiresAtHeader(
+      resp.headers.get("X-Drop-Expires-At")
+    );
+    const buf = await resp.arrayBuffer();
+    return { bytes: new Uint8Array(buf), expiresAtMs };
+  }
+
+  public async batchGetChunks(
+    dropId: string,
+    start: number,
+    count: number,
+    deadlineMs: number,
+    onStatus?: RetryStatusCallback
+  ): Promise<GetChunkResult> {
+    const url = buildApiUrl(
+      this.origin,
+      `/v1/drops/${encodeURIComponent(dropId)}/chunks?start=${start}&count=${count}`
     );
     const resp = await fetchWithRetry(
       url,
