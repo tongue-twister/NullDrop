@@ -623,3 +623,180 @@ test("admin_panel_full_flow_keygen_issue_config_and_drops", async ({
 
   await ctx.close();
 });
+
+test("admin_error_visible_on_initial_401", async ({ browser }) => {
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+
+  await page.route("**/v1/capabilities", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          require_license: false,
+          free_max_ttl_secs: 172800,
+          licensed_max_ttl_secs: 172800,
+          max_drop_bytes: 104857600,
+          max_total_bytes: 10737418240,
+          max_batch_chunks: 64,
+          admin_enabled: true,
+          admin_auth_required: true,
+        },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  await page.route("**/admin/status", async (route) => {
+    await route.fulfill({
+      status: 401,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: null,
+        error: {
+          code: "ADMIN_AUTH_REQUIRED",
+          message: "admin authentication required",
+        },
+        meta: {},
+      }),
+    });
+  });
+
+  await page.route("**/admin/drops*", async (route) => {
+    await route.fulfill({
+      status: 401,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: null,
+        error: {
+          code: "ADMIN_AUTH_REQUIRED",
+          message: "admin authentication required",
+        },
+        meta: {},
+      }),
+    });
+  });
+
+  page.once("dialog", async (dialog) => {
+    await dialog.accept("wrong-token-value");
+  });
+
+  await page.goto(`${baseUrl}/`);
+  await expect(page.locator("#tab-admin")).toBeVisible();
+  await page.click("#tab-admin");
+
+  await expect(page.locator("#admin-view")).toBeVisible();
+  await expect(page.locator("#admin-error")).toBeVisible();
+  await expect(page.locator("#admin-error-title")).toContainText(
+    "ADMIN_AUTH_REQUIRED"
+  );
+  await expect(page.locator("#admin-reenter-token-btn")).toBeVisible();
+
+  await ctx.close();
+});
+
+test("admin_token_cleared_on_401", async ({ browser }) => {
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+
+  await page.route("**/v1/capabilities", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          require_license: false,
+          free_max_ttl_secs: 172800,
+          licensed_max_ttl_secs: 172800,
+          max_drop_bytes: 104857600,
+          max_total_bytes: 10737418240,
+          max_batch_chunks: 64,
+          admin_enabled: true,
+          admin_auth_required: true,
+        },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  await page.route("**/admin/status", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          uptime_secs: 10,
+          port: 8080,
+          license_config: {
+            configured: false,
+            require_license: false,
+            licensed_max_ttl_secs: 7776000,
+            pubkey: null,
+          },
+          drops: { total: 0, ready: 0, claimed: 0, uploading: 0 },
+          storage: { used_bytes: 0, max_bytes: 10737418240 },
+          build: { version: "1.8.0" },
+        },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  await page.route("**/admin/drops*", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: { drops: [] },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  await page.route("**/admin/config", async (route) => {
+    await route.fulfill({
+      status: 401,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: null,
+        error: {
+          code: "ADMIN_AUTH_REQUIRED",
+          message: "admin authentication required",
+        },
+        meta: {},
+      }),
+    });
+  });
+
+  let promptCount = 0;
+  page.on("dialog", async (dialog) => {
+    promptCount += 1;
+    await dialog.accept(`token-attempt-${promptCount}`);
+  });
+
+  await page.goto(`${baseUrl}/`);
+  await expect(page.locator("#tab-admin")).toBeVisible();
+
+  // First click prompts for token and logs in
+  await page.click("#tab-admin");
+  await expect(page.locator("#admin-view")).toBeVisible();
+  expect(promptCount).toBe(1);
+
+  // Trigger mutation that returns 401 -> clears adminToken and shows error
+  await page.click("#admin-config-save-btn");
+  await expect(page.locator("#admin-error")).toBeVisible();
+  await expect(page.locator("#admin-error-title")).toContainText(
+    "ADMIN_AUTH_REQUIRED"
+  );
+
+  // Subsequent click on Admin tab prompts for token again (proving token was cleared)
+  await page.click("#tab-admin");
+  expect(promptCount).toBe(2);
+
+  await ctx.close();
+});

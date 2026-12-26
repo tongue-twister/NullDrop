@@ -1022,20 +1022,44 @@ function initSendView(client: RelayClient): void {
     }
   });
 
-  const showAdminError = (title: string, detail: string) => {
+  const showAdminError = (title: string, detail: string, showReenter = false) => {
     const errBox = document.getElementById("admin-error");
     const errTitle = document.getElementById("admin-error-title");
     const errDetail = document.getElementById("admin-error-detail");
+    const reenterBtn = document.getElementById("admin-reenter-token-btn");
     if (errBox && errTitle && errDetail) {
       errTitle.textContent = title;
       errDetail.textContent = detail;
       show(errBox);
     }
+    if (reenterBtn) {
+      if (showReenter && currentCapabilities.admin_auth_required) {
+        show(reenterBtn);
+      } else {
+        hide(reenterBtn);
+      }
+    }
   };
 
   const hideAdminError = () => {
     const errBox = document.getElementById("admin-error");
+    const reenterBtn = document.getElementById("admin-reenter-token-btn");
     if (errBox) hide(errBox);
+    if (reenterBtn) hide(reenterBtn);
+  };
+
+  const handleAdminMutationError = (err: unknown) => {
+    if (err instanceof RelayHttpError) {
+      if (err.status === 401 || err.status === 403) {
+        adminToken = null;
+        showAdminError(err.code, err.message, true);
+      } else {
+        showAdminError(err.code, err.message, false);
+      }
+    } else {
+      const msg = err instanceof Error ? err.message : String(err);
+      showAdminError("Network error", `Network error: ${msg}`, false);
+    }
   };
 
   const populateAdminStatus = (status: AdminStatusData) => {
@@ -1137,11 +1161,7 @@ function initSendView(client: RelayClient): void {
           await client.adminDeleteDrop(d.db_key, adminToken);
           await refreshAdminPanel();
         } catch (err) {
-          if (err instanceof RelayHttpError) {
-            showAdminError(err.code, err.message);
-          } else {
-            showAdminError("ERROR", "Failed to delete drop.");
-          }
+          handleAdminMutationError(err);
         }
       });
       tdAct.appendChild(delBtn);
@@ -1169,12 +1189,12 @@ function initSendView(client: RelayClient): void {
       return true;
     } catch (err) {
       if (err instanceof RelayHttpError && (err.status === 401 || err.status === 403)) {
-        adminToken = null;
-        showAdminError(err.code, err.message);
+        showAdminError(err.code, err.message, true);
       } else if (err instanceof RelayHttpError) {
-        showAdminError(err.code, err.message);
+        showAdminError(err.code, err.message, false);
       } else {
-        showAdminError("ERROR", "Failed to load admin status.");
+        const msg = err instanceof Error ? err.message : String(err);
+        showAdminError("Network error", `Could not reach relay: ${msg}`, false);
       }
       return false;
     }
@@ -1189,14 +1209,26 @@ function initSendView(client: RelayClient): void {
         }
         adminToken = entered.trim();
       }
-      const ok = await refreshAdminPanel();
-      if (ok) {
-        setActiveTab("admin");
-        hide(sendView);
-        hide(receiveInfoView);
-        show(adminView);
-      }
+      setActiveTab("admin");
+      hide(sendView);
+      hide(receiveInfoView);
+      show(adminView);
+      await refreshAdminPanel();
     });
+
+    const reenterTokenBtn = document.getElementById(
+      "admin-reenter-token-btn"
+    ) as HTMLButtonElement | null;
+    if (reenterTokenBtn) {
+      reenterTokenBtn.addEventListener("click", async () => {
+        const entered = window.prompt("Enter admin token:");
+        if (entered === null || entered.trim() === "") {
+          return;
+        }
+        adminToken = entered.trim();
+        await refreshAdminPanel();
+      });
+    }
 
     const keygenBtn = document.getElementById("admin-keygen-btn") as HTMLButtonElement | null;
     const regenBtn = document.getElementById("admin-regenerate-btn") as HTMLButtonElement | null;
@@ -1216,7 +1248,7 @@ function initSendView(client: RelayClient): void {
           await client.adminKeygen(adminToken);
           await refreshAdminPanel();
         } catch (err) {
-          if (err instanceof RelayHttpError) showAdminError(err.code, err.message);
+          handleAdminMutationError(err);
         }
       });
     }
@@ -1235,7 +1267,7 @@ function initSendView(client: RelayClient): void {
           await client.adminKeygen(adminToken);
           await refreshAdminPanel();
         } catch (err) {
-          if (err instanceof RelayHttpError) showAdminError(err.code, err.message);
+          handleAdminMutationError(err);
         }
       });
     }
@@ -1287,7 +1319,7 @@ function initSendView(client: RelayClient): void {
           blobInput.value = res.blob;
           show(issueResult);
         } catch (err) {
-          if (err instanceof RelayHttpError) showAdminError(err.code, err.message);
+          handleAdminMutationError(err);
         }
       });
     }
@@ -1316,7 +1348,7 @@ function initSendView(client: RelayClient): void {
           if (configSavedMsg) show(configSavedMsg);
           await refreshAdminPanel();
         } catch (err) {
-          if (err instanceof RelayHttpError) showAdminError(err.code, err.message);
+          handleAdminMutationError(err);
         }
       });
     }

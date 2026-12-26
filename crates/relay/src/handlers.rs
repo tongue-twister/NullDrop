@@ -286,7 +286,7 @@ async fn get_capabilities(
         let cfg = state
             .license_config
             .read()
-            .expect("license_config lock poisoned");
+            .unwrap_or_else(|e| e.into_inner());
         let max_ttl = if cfg.license_pubkey.is_some() {
             cfg.licensed_max_ttl_secs
         } else {

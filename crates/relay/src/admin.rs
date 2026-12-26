@@ -300,7 +300,20 @@ async fn admin_keygen(State(state): State<AppState>, body: Body) -> Result<Respo
             fs::create_dir_all(&data_dir).map_err(|_| ApiError::Internal)?;
             let priv_path = data_dir.join("privkey.pem");
             if priv_path.exists() {
-                let bak_path = data_dir.join(format!("privkey.pem.bak-{now}"));
+                let base_bak = data_dir.join(format!("privkey.pem.bak-{now}"));
+                let bak_path = if !base_bak.exists() {
+                    base_bak
+                } else {
+                    let mut found = None;
+                    for i in 1..=100u32 {
+                        let candidate = data_dir.join(format!("privkey.pem.bak-{now}.{i}"));
+                        if !candidate.exists() {
+                            found = Some(candidate);
+                            break;
+                        }
+                    }
+                    found.ok_or(ApiError::Internal)?
+                };
                 fs::rename(&priv_path, &bak_path).map_err(|_| ApiError::Internal)?;
             }
 

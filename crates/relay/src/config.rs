@@ -4,6 +4,7 @@ use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -260,6 +261,22 @@ impl RelayConfig {
                 "NULLDROP_LICENSED_MAX_TTL_SECS must be between 1 and {MAX_LICENSED_MAX_TTL_SECS}"
             )));
         }
+        if let Ok(token) = env::var("NULLDROP_ADMIN_TOKEN") {
+            if !token.is_empty() {
+                if token.len() < 32 {
+                    return Err(ConfigError::Invalid(
+                        "NULLDROP_ADMIN_TOKEN must be at least 32 characters (use `openssl rand -hex 32` to generate)"
+                            .to_string(),
+                    ));
+                }
+                if token.len() < 64 {
+                    eprintln!(
+                        "warning: NULLDROP_ADMIN_TOKEN is 32-63 chars. Recommended: 64 hex chars (32 bytes)."
+                    );
+                    tracing::warn!(event = "admin_token_short_warning");
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -336,7 +353,9 @@ pub fn save_relay_file(data_dir: &Path, cfg: &RelayFileConfig) -> Result<(), Con
     })?;
     let bytes = serde_json::to_vec_pretty(cfg)
         .map_err(|e| ConfigError::Invalid(format!("failed to serialize relay.json: {e}")))?;
-    let tmp_path = data_dir.join(format!("relay.json.tmp.{}", std::process::id()));
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = data_dir.join(format!("relay.json.tmp.{}.{seq}", std::process::id()));
     let final_path = relay_config_file_path(data_dir);
 
     let mut opts = OpenOptions::new();

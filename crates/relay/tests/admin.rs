@@ -615,6 +615,7 @@ fn relay_json_precedence_and_privkey_mismatch_warning() {
 
     // 1. File layer applies when env & flags unset
     {
+        let _g0 = EnvGuard::remove("NULLDROP_ADMIN_TOKEN");
         let _g1 = EnvGuard::remove("NULLDROP_LICENSE_PUBKEY");
         let _g2 = EnvGuard::remove("NULLDROP_REQUIRE_LICENSE");
         let _g3 = EnvGuard::remove("NULLDROP_LICENSED_MAX_TTL_SECS");
@@ -650,4 +651,162 @@ fn relay_json_precedence_and_privkey_mismatch_warning() {
     std::fs::write(dir.path().join("privkey.pem"), pem1).unwrap();
     assert!(!warn_if_privkey_mismatch(dir.path(), Some(pk1)));
     assert!(warn_if_privkey_mismatch(dir.path(), Some(pk2)));
+}
+
+#[test]
+fn startup_rejects_short_admin_token() {
+    let _lock = env_lock().lock().unwrap();
+    let _g = EnvGuard::set("NULLDROP_ADMIN_TOKEN", "admin");
+    let err = RelayConfig::default()
+        .validate()
+        .expect_err("short admin token must be rejected");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("at least 32 characters"),
+        "unexpected error message: {msg}"
+    );
+
+    // 32-char token accepted (with warning)
+    let _g32 = EnvGuard::set("NULLDROP_ADMIN_TOKEN", &"a".repeat(32));
+    RelayConfig::default()
+        .validate()
+        .expect("32-char admin token should be accepted");
+
+    // 64-char token accepted (no warning)
+    let _g64 = EnvGuard::set("NULLDROP_ADMIN_TOKEN", &"b".repeat(64));
+    RelayConfig::default()
+        .validate()
+        .expect("64-char admin token should be accepted");
+}
+
+#[test]
+fn concurrent_save_relay_file_no_temp_collision() {
+    let dir = TempDir::new().unwrap();
+    let data_dir = Arc::new(dir.path().to_path_buf());
+    let mut handles = Vec::new();
+    for i in 0..8u64 {
+        let d = Arc::clone(&data_dir);
+        handles.push(std::thread::spawn(move || {
+            for j in 0..5u64 {
+                save_relay_file(
+                    &d,
+                    &RelayFileConfig {
+                        license_pubkey: None,
+                        require_license: Some(false),
+                        licensed_max_ttl_secs: Some(86_400 + i * 100 + j),
+                    },
+                )
+                .expect("save_relay_file must not collide on temp file");
+            }
+        }));
+    }
+    for h in handles {
+        h.join().expect("thread panicked");
+    }
+    assert!(data_dir.join("relay.json").exists());
+}
+
+#[tokio::test]
+async fn admin_keygen_handles_same_second_backup_collision() {
+    let _lock = env_lock().lock().unwrap();
+    let _g = EnvGuard::remove("NULLDROP_ADMIN_TOKEN");
+    let h = AdminHarness::new(RelayConfig::default());
+
+    // First keygen creates privkey.pem
+    let (s, _, _) = h
+        .send(h.req(Method::POST, "/admin/keygen", loopback(), Body::from("{}")))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let priv1 = std::fs::read(h.data_dir.join("privkey.pem")).unwrap();
+
+    // Second keygen in same second -> privkey.pem.bak-{now}
+    let (s, _, _) = h
+        .send(h.req(Method::POST, "/admin/keygen", loopback(), Body::from("{}")))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let priv2 = std::fs::read(h.data_dir.join("privkey.pem")).unwrap();
+
+    // Third keygen in same second -> privkey.pem.bak-{now}.1
+    let (s, _, _) = h
+        .send(h.req(Method::POST, "/admin/keygen", loopback(), Body::from("{}")))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+
+    let now = h.clock.now_secs();
+    let bak0 = h.data_dir.join(format!("privkey.pem.bak-{now}"));
+    let bak1 = h.data_dir.join(format!("privkey.pem.bak-{now}.1"));
+    assert!(bak0.exists(), "expected {}", bak0.display());
+    assert!(bak1.exists(), "expected {}", bak1.display());
+    assert_eq!(std::fs::read(&bak0).unwrap(), priv1);
+    assert_eq!(std::fs::read(&bak1).unwrap(), priv2);
+}
+
+#[tokio::test]
+async fn admin_absent_connect_info_returns_403() {
+    let _lock = env_lock().lock().unwrap();
+    let _g = EnvGuard::remove("NULLDROP_ADMIN_TOKEN");
+    let h = AdminHarness::new(RelayConfig::default());
+
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri("/admin/status")
+        .header("host", "localhost:8080")
+        .body(Body::empty())
+        .unwrap();
+    let (s, _, _) = h.send(req).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn admin_forwarded_header_requires_token() {
+    let _lock = env_lock().lock().unwrap();
+    let h = AdminHarness::new(RelayConfig::default());
+
+    {
+        let _g = EnvGuard::remove("NULLDROP_ADMIN_TOKEN");
+        let mut req = h.req(Method::GET, "/admin/status", loopback(), Body::empty());
+        req.headers_mut()
+            .insert("forwarded", "for=1.2.3.4".parse().unwrap());
+        let (s, _, _) = h.send(req).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+    }
+
+    {
+        let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let _g = EnvGuard::set("NULLDROP_ADMIN_TOKEN", token);
+        let mut req = h.req(Method::GET, "/admin/status", loopback(), Body::empty());
+        req.headers_mut()
+            .insert("forwarded", "for=1.2.3.4".parse().unwrap());
+        req.headers_mut()
+            .insert("authorization", format!("Bearer {token}").parse().unwrap());
+        let (s, _, _) = h.send(req).await;
+        assert_eq!(s, StatusCode::OK);
+    }
+}
+
+#[tokio::test]
+async fn admin_x_real_ip_header_requires_token() {
+    let _lock = env_lock().lock().unwrap();
+    let _g = EnvGuard::remove("NULLDROP_ADMIN_TOKEN");
+    let h = AdminHarness::new(RelayConfig::default());
+
+    let mut req = h.req(Method::GET, "/admin/status", loopback(), Body::empty());
+    req.headers_mut()
+        .insert("x-real-ip", "1.2.3.4".parse().unwrap());
+    let (s, _, _) = h.send(req).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn admin_origin_null_rejected() {
+    let _lock = env_lock().lock().unwrap();
+    let _g = EnvGuard::remove("NULLDROP_ADMIN_TOKEN");
+    let h = AdminHarness::new(RelayConfig::default());
+
+    let mut req = h.req(Method::GET, "/admin/status", loopback(), Body::empty());
+    req.headers_mut().insert("origin", "null".parse().unwrap());
+    let (s, _, bytes) = h.send(req).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"]["code"], "ADMIN_ORIGIN_MISMATCH");
 }
