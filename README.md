@@ -163,6 +163,18 @@ Tor mode is **fail-closed**: only `socks5h://` (remote DNS) is accepted, unreach
 
 ---
 
+## Hosting & admin panel
+
+For hosted relay operators: the relay includes a web admin panel
+(**Admin** tab in the web UI) for keypair management, license issuance,
+and configuration — no PowerShell needed. See
+[`docs/OPERATIONS.md`](docs/OPERATIONS.md) for the day-to-day ops
+guide and [`docs/HOSTED.md`](docs/HOSTED.md) for deployment.
+
+For CLI automation: `nulldrop license keygen|issue|check`.
+
+---
+
 ## Documentation
 
 - [`docs/INSTALL.md`](docs/INSTALL.md) — per-platform install, verification, CLI reference, and environment variables

@@ -67,6 +67,8 @@ export interface Capabilities {
   max_drop_bytes: number;
   max_total_bytes: number;
   max_batch_chunks: number;
+  admin_enabled?: boolean;
+  admin_auth_required?: boolean;
 }
 
 export const DEFAULT_CAPABILITIES: Capabilities = {
@@ -76,7 +78,75 @@ export const DEFAULT_CAPABILITIES: Capabilities = {
   max_drop_bytes: 0,
   max_total_bytes: 0,
   max_batch_chunks: 0,
+  admin_enabled: false,
+  admin_auth_required: false,
 };
+
+export interface AdminLicenseConfig {
+  configured: boolean;
+  require_license: boolean;
+  licensed_max_ttl_secs: number;
+  pubkey: string | null;
+}
+
+export interface AdminStatusData {
+  uptime_secs: number;
+  port: number;
+  license_config: AdminLicenseConfig;
+  drops: {
+    total: number;
+    ready: number;
+    claimed: number;
+    uploading: number;
+  };
+  storage: {
+    used_bytes: number;
+    max_bytes: number;
+  };
+  build: {
+    version: string;
+  };
+}
+
+export interface AdminKeygenData {
+  pubkey: string;
+}
+
+export interface AdminIssueRequest {
+  tier: string;
+  max_ttl_secs: number;
+  max_drop_bytes: number;
+  valid_days: number;
+  max_uses: number;
+}
+
+export interface AdminIssueData {
+  blob: string;
+  payload: Record<string, unknown>;
+}
+
+export interface AdminConfigRequest {
+  require_license?: boolean;
+  licensed_max_ttl_secs?: number;
+}
+
+export interface AdminConfigData {
+  require_license: boolean;
+  licensed_max_ttl_secs: number;
+}
+
+export interface AdminDropItem {
+  db_key: string;
+  state: string;
+  chunk_count: number;
+  total_bytes: number;
+  expires_at: string;
+  claimed_at: string | null;
+}
+
+export interface AdminDropsData {
+  drops: AdminDropItem[];
+}
 
 export interface CreateDropData {
   drop_id: string;
@@ -472,6 +542,116 @@ export class RelayClient {
       cache: "no-store",
     });
     return resp.status;
+  }
+
+  private adminHeaders(adminToken: string | null, hasJsonBody = false): Record<string, string> {
+    const headers: Record<string, string> = {};
+    if (hasJsonBody) {
+      headers["Content-Type"] = "application/json";
+    }
+    if (adminToken) {
+      headers["Authorization"] = `Bearer ${adminToken}`;
+    }
+    return headers;
+  }
+
+  public async getAdminStatus(adminToken: string | null = null): Promise<AdminStatusData> {
+    const url = buildApiUrl(this.origin, "/admin/status");
+    const resp = await fetch(url, {
+      method: "GET",
+      headers: this.adminHeaders(adminToken),
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      cache: "no-store",
+    });
+    if (!resp.ok) throw await parseErrorResponse(resp);
+    const env = (await resp.json()) as ApiEnvelope<AdminStatusData>;
+    if (!env.data) throw new RelayHttpError(resp.status, "INTERNAL_ERROR", "Missing admin status");
+    return env.data;
+  }
+
+  public async adminKeygen(adminToken: string | null = null): Promise<AdminKeygenData> {
+    const url = buildApiUrl(this.origin, "/admin/keygen");
+    const resp = await fetch(url, {
+      method: "POST",
+      headers: this.adminHeaders(adminToken, true),
+      body: "{}",
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      cache: "no-store",
+    });
+    if (!resp.ok) throw await parseErrorResponse(resp);
+    const env = (await resp.json()) as ApiEnvelope<AdminKeygenData>;
+    if (!env.data) throw new RelayHttpError(resp.status, "INTERNAL_ERROR", "Missing keygen data");
+    return env.data;
+  }
+
+  public async adminIssue(
+    req: AdminIssueRequest,
+    adminToken: string | null = null
+  ): Promise<AdminIssueData> {
+    const url = buildApiUrl(this.origin, "/admin/issue");
+    const resp = await fetch(url, {
+      method: "POST",
+      headers: this.adminHeaders(adminToken, true),
+      body: JSON.stringify(req),
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      cache: "no-store",
+    });
+    if (!resp.ok) throw await parseErrorResponse(resp);
+    const env = (await resp.json()) as ApiEnvelope<AdminIssueData>;
+    if (!env.data) throw new RelayHttpError(resp.status, "INTERNAL_ERROR", "Missing issue data");
+    return env.data;
+  }
+
+  public async adminConfig(
+    req: AdminConfigRequest,
+    adminToken: string | null = null
+  ): Promise<AdminConfigData> {
+    const url = buildApiUrl(this.origin, "/admin/config");
+    const resp = await fetch(url, {
+      method: "POST",
+      headers: this.adminHeaders(adminToken, true),
+      body: JSON.stringify(req),
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      cache: "no-store",
+    });
+    if (!resp.ok) throw await parseErrorResponse(resp);
+    const env = (await resp.json()) as ApiEnvelope<AdminConfigData>;
+    if (!env.data) throw new RelayHttpError(resp.status, "INTERNAL_ERROR", "Missing config data");
+    return env.data;
+  }
+
+  public async adminDrops(adminToken: string | null = null): Promise<AdminDropsData> {
+    const url = buildApiUrl(this.origin, "/admin/drops");
+    const resp = await fetch(url, {
+      method: "GET",
+      headers: this.adminHeaders(adminToken),
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      cache: "no-store",
+    });
+    if (!resp.ok) throw await parseErrorResponse(resp);
+    const env = (await resp.json()) as ApiEnvelope<AdminDropsData>;
+    if (!env.data) throw new RelayHttpError(resp.status, "INTERNAL_ERROR", "Missing drops data");
+    return env.data;
+  }
+
+  public async adminDeleteDrop(
+    dbKey: string,
+    adminToken: string | null = null
+  ): Promise<void> {
+    const url = buildApiUrl(this.origin, `/admin/drops/${encodeURIComponent(dbKey)}`);
+    const resp = await fetch(url, {
+      method: "DELETE",
+      headers: this.adminHeaders(adminToken),
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      cache: "no-store",
+    });
+    if (!resp.ok) throw await parseErrorResponse(resp);
   }
 }
 

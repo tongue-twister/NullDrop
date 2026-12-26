@@ -533,3 +533,93 @@ test("capabilities_404_falls_back_to_free_ui (v1.6.5 relay compat)", async ({
   expect(shareUrl).toContain("#");
   await ctx.close();
 });
+
+test("admin_tab_hidden_when_admin_disabled", async ({ browser }) => {
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+
+  // Simulate a v1.7.1 relay without admin_enabled
+  await page.route("**/v1/capabilities", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          require_license: false,
+          free_max_ttl_secs: 172800,
+          licensed_max_ttl_secs: 172800,
+          max_drop_bytes: 104857600,
+          max_total_bytes: 10737418240,
+          max_batch_chunks: 64,
+        },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  await page.goto(`${baseUrl}/`);
+  await expect(page.locator("#tab-admin")).toBeHidden();
+  await ctx.close();
+});
+
+test("admin_panel_full_flow_keygen_issue_config_and_drops", async ({
+  browser,
+}) => {
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+
+  // Upload a small file first so Drops table has an entry
+  const samplePath = join(workDir, "admin-drop-sample.bin");
+  writeFileSync(samplePath, Buffer.from("admin panel e2e sample bytes"));
+  await page.goto(`${baseUrl}/`);
+
+  // Admin tab visible on localhost v1.8.0 relay
+  await expect(page.locator("#tab-admin")).toBeVisible();
+
+  await page.setInputFiles("#file-input", samplePath);
+  await page.click("#send-btn");
+  await expect(page.locator("#upload-result")).toBeVisible({ timeout: 30_000 });
+
+  // Open Admin panel
+  await page.click("#tab-admin");
+  await expect(page.locator("#admin-view")).toBeVisible();
+  await expect(page.locator("#admin-status-grid")).toContainText("1.8.0");
+
+  // Drops list shows the uploaded entry (16-char hex prefix)
+  await expect(page.locator("#admin-drops-tbody tr").first()).toContainText(
+    "ready"
+  );
+
+  // Keygen flow
+  await expect(page.locator("#admin-keypair-unconfigured")).toBeVisible();
+  await page.click("#admin-keygen-btn");
+  await expect(page.locator("#admin-keypair-configured")).toBeVisible();
+  const pubkeyVal = await page.locator("#admin-pubkey-input").inputValue();
+  expect(pubkeyVal).toMatch(/^[A-Za-z0-9_-]{43}$/);
+
+  // Private key material must NEVER appear in the DOM
+  const bodyText = await page.evaluate(() => document.body.innerText);
+  expect(bodyText).not.toContain("BEGIN PRIVATE KEY");
+
+  // Issue license flow
+  await page.click("#admin-issue-submit-btn");
+  await expect(page.locator("#admin-issue-result")).toBeVisible();
+  const blobVal = await page.locator("#admin-issue-blob").inputValue();
+  expect(blobVal).toMatch(/^ndl1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
+
+  // Config flow: toggle require_license -> Save -> "Applied live."
+  await page.check("#admin-config-require-license");
+  await page.click("#admin-config-save-btn");
+  await expect(page.locator("#admin-config-saved")).toBeVisible();
+  await expect(page.locator("#admin-config-saved")).toContainText(
+    "Applied live"
+  );
+
+  // Reset require_license back to false so subsequent tests are unaffected
+  await page.uncheck("#admin-config-require-license");
+  await page.click("#admin-config-save-btn");
+  await expect(page.locator("#admin-config-saved")).toBeVisible();
+
+  await ctx.close();
+});

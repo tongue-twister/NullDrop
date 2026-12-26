@@ -42,6 +42,16 @@
           >
             Receive
           </button>
+          <button
+            id="tab-admin"
+            type="button"
+            class="tab hidden"
+            role="tab"
+            aria-pressed="false"
+            aria-selected="false"
+          >
+            Admin
+          </button>
         </nav>
       </div>
     </header>
@@ -448,6 +458,140 @@
           <p id="result-error-detail" class="result-error__detail"></p>
         </div>
       </section>
+
+      <section class="admin-view hidden" id="admin-view" aria-label="Relay administration">
+        <div id="admin-error" class="result-error hidden" role="alert">
+          <p id="admin-error-title" class="result-error__title"></p>
+          <p id="admin-error-detail" class="result-error__detail"></p>
+        </div>
+
+        <div class="admin-card" id="admin-status-card">
+          <h2>Relay status</h2>
+          <dl class="admin-status-grid" id="admin-status-grid"></dl>
+        </div>
+
+        <div class="admin-card" id="admin-keypair-card">
+          <h2>License signing keypair</h2>
+          <div id="admin-keypair-unconfigured" class="hidden">
+            <p class="admin-card__desc">
+              No license public key configured. Generate one to enable paid tiers.
+            </p>
+            <button class="btn btn--primary" id="admin-keygen-btn" type="button">
+              Generate keypair
+            </button>
+          </div>
+          <div id="admin-keypair-configured" class="hidden">
+            <p class="admin-card__desc">Public key:</p>
+            <div class="share-url-row">
+              <input
+                class="input input--mono"
+                id="admin-pubkey-input"
+                type="text"
+                readonly
+                aria-label="License public key"
+              />
+              <button class="btn btn--ghost btn--tiny" id="admin-copy-pubkey-btn" type="button">
+                Copy
+              </button>
+            </div>
+            <p class="admin-warning">
+              Private key is at <code>{data_dir}/privkey.pem</code>. Back it up
+              separately. It is not shown here.
+            </p>
+            <button class="btn btn--danger" id="admin-regenerate-btn" type="button">
+              Regenerate keypair (invalidates existing licenses)
+            </button>
+          </div>
+        </div>
+
+        <div class="admin-card" id="admin-issue-card">
+          <h2>Issue license</h2>
+          <form id="admin-issue-form" class="admin-form">
+            <label class="form-row__label">
+              Tier
+              <input class="input" id="admin-issue-tier" type="text" value="pro" />
+            </label>
+            <label class="form-row__label">
+              Max TTL (seconds)
+              <select class="input" id="admin-issue-ttl">
+                <option value="604800">7 days</option>
+                <option value="2592000">30 days</option>
+                <option value="7776000" selected>90 days</option>
+              </select>
+            </label>
+            <label class="form-row__label">
+              Max drop size (bytes)
+              <input
+                class="input"
+                id="admin-issue-maxbytes"
+                type="number"
+                value="26843545600"
+              />
+            </label>
+            <label class="form-row__label">
+              Valid for (days)
+              <input class="input" id="admin-issue-valid" type="number" value="30" />
+            </label>
+            <button class="btn btn--primary" id="admin-issue-submit-btn" type="submit">
+              Issue license
+            </button>
+          </form>
+          <div id="admin-issue-result" class="hidden">
+            <p class="admin-card__desc">License blob (copy and send to buyer):</p>
+            <div class="share-url-row">
+              <input
+                class="input input--mono"
+                id="admin-issue-blob"
+                type="text"
+                readonly
+                aria-label="Issued license blob"
+              />
+              <button class="btn btn--ghost btn--tiny" id="admin-copy-blob-btn" type="button">
+                Copy
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="admin-card" id="admin-config-card">
+          <h2>Configuration</h2>
+          <div class="admin-form">
+            <label class="admin-checkbox-label">
+              <input type="checkbox" id="admin-config-require-license" />
+              Require license
+            </label>
+            <label class="form-row__label">
+              Licensed max TTL (seconds)
+              <input
+                class="input"
+                id="admin-config-licensed-ttl"
+                type="number"
+                value="7776000"
+              />
+            </label>
+            <button class="btn btn--primary" id="admin-config-save-btn" type="button">
+              Save
+            </button>
+            <p class="admin-success hidden" id="admin-config-saved">Applied live.</p>
+          </div>
+        </div>
+
+        <div class="admin-card" id="admin-drops-card">
+          <h2>Drops</h2>
+          <table class="admin-drops-table" id="admin-drops-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>State</th>
+                <th>Size</th>
+                <th>Expires</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="admin-drops-tbody"></tbody>
+          </table>
+        </div>
+      </section>
     </main>
 
     <footer class="app-footer">
@@ -458,7 +602,7 @@
           raises the cost of traffic correlation, but does not solve it.
         </p>
         <p class="app-footer__meta">
-          <span>NullDrop v1.3.0</span>
+          <span>NullDrop v1.8.0</span>
           <span>&middot;</span>
           <span>Apache-2.0</span>
           <span>&middot;</span>

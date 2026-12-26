@@ -10,6 +10,9 @@ import initWasm, {
 } from "../../crates/crypto/pkg/nulldrop_crypto.js";
 import { QrCode } from "../vendor/qrcodegen/qrcodegen";
 import {
+  type AdminDropItem,
+  type AdminLicenseConfig,
+  type AdminStatusData,
   type Capabilities,
   DEFAULT_CAPABILITIES,
   mapErrorToUxMessage,
@@ -53,6 +56,24 @@ interface WindowWithFsa extends Window {
 
 let wasmReadyPromise: Promise<void> | null = null;
 let currentDropExpiresAt: string | null = null;
+// Admin bearer token held in JS memory only (cleared on reload; never persisted).
+let adminToken: string | null = null;
+
+export function formatAdminDropId(dbKey: string): string {
+  return dbKey.slice(0, 16);
+}
+
+export function formatUptime(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  const days = Math.floor(s / 86_400);
+  const hours = Math.floor((s % 86_400) / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  if (days > 0) {
+    return `${days}d ${hours}h ${mins}m`;
+  }
+  return `${hours}h ${mins}m ${secs}s`;
+}
 
 function ensureWasm(): Promise<void> {
   if (!wasmReadyPromise) {
@@ -373,15 +394,23 @@ async function createDropWithPow(
   throw new RelayHttpError(400, "POW_EXPIRED", "Proof-of-work failed");
 }
 
-function setActiveTab(mode: "send" | "receive"): void {
+function setActiveTab(mode: "send" | "receive" | "admin"): void {
   const tabSend = byId<HTMLButtonElement>("tab-send");
   const tabReceive = byId<HTMLButtonElement>("tab-receive");
+  const tabAdmin = document.getElementById("tab-admin") as HTMLButtonElement | null;
   const isSend = mode === "send";
+  const isReceive = mode === "receive";
+  const isAdmin = mode === "admin";
 
   tabSend.classList.toggle("tab--active", isSend);
   tabSend.setAttribute("aria-pressed", String(isSend));
-  tabReceive.classList.toggle("tab--active", !isSend);
-  tabReceive.setAttribute("aria-pressed", String(!isSend));
+  tabReceive.classList.toggle("tab--active", isReceive);
+  tabReceive.setAttribute("aria-pressed", String(isReceive));
+  if (tabAdmin) {
+    tabAdmin.classList.toggle("tab--active", isAdmin);
+    tabAdmin.setAttribute("aria-pressed", String(isAdmin));
+    tabAdmin.setAttribute("aria-selected", String(isAdmin));
+  }
 }
 
 export async function sendFile(
@@ -899,8 +928,10 @@ export async function receiveFile(
 function initSendView(client: RelayClient): void {
   const sendView = byId<HTMLElement>("send-view");
   const receiveInfoView = byId<HTMLElement>("receive-info-view");
+  const adminView = document.getElementById("admin-view");
   const tabSend = byId<HTMLButtonElement>("tab-send");
   const tabReceive = byId<HTMLButtonElement>("tab-receive");
+  const tabAdmin = document.getElementById("tab-admin") as HTMLButtonElement | null;
   const backToSendBtn = byId<HTMLButtonElement>("back-to-send-btn");
 
   const dropZone = byId<HTMLElement>("drop-zone");
@@ -982,7 +1013,314 @@ function initSendView(client: RelayClient): void {
         : "Optional — paste a license blob for larger files or longer retention";
       populateTtlOptions(caps.licensed_max_ttl_secs);
     }
+    if (tabAdmin) {
+      if (caps.admin_enabled) {
+        show(tabAdmin);
+      } else {
+        hide(tabAdmin);
+      }
+    }
   });
+
+  const showAdminError = (title: string, detail: string) => {
+    const errBox = document.getElementById("admin-error");
+    const errTitle = document.getElementById("admin-error-title");
+    const errDetail = document.getElementById("admin-error-detail");
+    if (errBox && errTitle && errDetail) {
+      errTitle.textContent = title;
+      errDetail.textContent = detail;
+      show(errBox);
+    }
+  };
+
+  const hideAdminError = () => {
+    const errBox = document.getElementById("admin-error");
+    if (errBox) hide(errBox);
+  };
+
+  const populateAdminStatus = (status: AdminStatusData) => {
+    const grid = document.getElementById("admin-status-grid");
+    if (!grid) return;
+    grid.textContent = "";
+    const items: Array<[string, string]> = [
+      ["Version", status.build.version],
+      ["Port", String(status.port)],
+      ["Uptime", formatUptime(status.uptime_secs)],
+      [
+        "Drops",
+        `${status.drops.total} (${status.drops.ready} ready / ${status.drops.claimed} claimed / ${status.drops.uploading} uploading)`,
+      ],
+      [
+        "Storage",
+        `${formatBytes(status.storage.used_bytes)} / ${
+          status.storage.max_bytes > 0 ? formatBytes(status.storage.max_bytes) : "unlimited"
+        }`,
+      ],
+    ];
+    for (const [label, value] of items) {
+      const wrap = document.createElement("div");
+      const dt = document.createElement("dt");
+      dt.textContent = label;
+      const dd = document.createElement("dd");
+      dd.textContent = value;
+      wrap.appendChild(dt);
+      wrap.appendChild(dd);
+      grid.appendChild(wrap);
+    }
+  };
+
+  const populateAdminKeypair = (licCfg: AdminLicenseConfig) => {
+    const unconf = document.getElementById("admin-keypair-unconfigured");
+    const conf = document.getElementById("admin-keypair-configured");
+    const pubInput = document.getElementById("admin-pubkey-input") as HTMLInputElement | null;
+    if (!unconf || !conf || !pubInput) return;
+    if (licCfg.configured && licCfg.pubkey) {
+      hide(unconf);
+      pubInput.value = licCfg.pubkey;
+      show(conf);
+    } else {
+      hide(conf);
+      pubInput.value = "";
+      show(unconf);
+    }
+  };
+
+  const populateAdminIssueForm = (licCfg: AdminLicenseConfig) => {
+    const submitBtn = document.getElementById("admin-issue-submit-btn") as HTMLButtonElement | null;
+    if (submitBtn) {
+      submitBtn.disabled = !licCfg.configured;
+    }
+  };
+
+  const populateAdminConfig = (licCfg: AdminLicenseConfig) => {
+    const reqCb = document.getElementById("admin-config-require-license") as HTMLInputElement | null;
+    const ttlInput = document.getElementById("admin-config-licensed-ttl") as HTMLInputElement | null;
+    if (reqCb) reqCb.checked = licCfg.require_license;
+    if (ttlInput) ttlInput.value = String(licCfg.licensed_max_ttl_secs);
+  };
+
+  const populateAdminDrops = (drops: AdminDropItem[]) => {
+    const tbody = document.getElementById("admin-drops-tbody");
+    if (!tbody) return;
+    tbody.textContent = "";
+    if (drops.length === 0) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 5;
+      td.textContent = "No active drops.";
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+    for (const d of drops) {
+      const tr = document.createElement("tr");
+      const tdId = document.createElement("td");
+      tdId.textContent = formatAdminDropId(d.db_key);
+      tdId.title = d.db_key;
+      const tdState = document.createElement("td");
+      tdState.textContent = d.state;
+      const tdSize = document.createElement("td");
+      tdSize.textContent = formatBytes(d.total_bytes);
+      const tdExp = document.createElement("td");
+      tdExp.textContent = d.expires_at;
+      const tdAct = document.createElement("td");
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn btn--danger btn--tiny";
+      delBtn.textContent = "Delete";
+      delBtn.addEventListener("click", async () => {
+        if (!window.confirm(`Delete drop ${formatAdminDropId(d.db_key)}?`)) {
+          return;
+        }
+        hideAdminError();
+        try {
+          await client.adminDeleteDrop(d.db_key, adminToken);
+          await refreshAdminPanel();
+        } catch (err) {
+          if (err instanceof RelayHttpError) {
+            showAdminError(err.code, err.message);
+          } else {
+            showAdminError("ERROR", "Failed to delete drop.");
+          }
+        }
+      });
+      tdAct.appendChild(delBtn);
+      tr.appendChild(tdId);
+      tr.appendChild(tdState);
+      tr.appendChild(tdSize);
+      tr.appendChild(tdExp);
+      tr.appendChild(tdAct);
+      tbody.appendChild(tr);
+    }
+  };
+
+  const refreshAdminPanel = async (): Promise<boolean> => {
+    hideAdminError();
+    try {
+      const [status, dropsResp] = await Promise.all([
+        client.getAdminStatus(adminToken),
+        client.adminDrops(adminToken),
+      ]);
+      populateAdminStatus(status);
+      populateAdminKeypair(status.license_config);
+      populateAdminIssueForm(status.license_config);
+      populateAdminConfig(status.license_config);
+      populateAdminDrops(dropsResp.drops);
+      return true;
+    } catch (err) {
+      if (err instanceof RelayHttpError && (err.status === 401 || err.status === 403)) {
+        adminToken = null;
+        showAdminError(err.code, err.message);
+      } else if (err instanceof RelayHttpError) {
+        showAdminError(err.code, err.message);
+      } else {
+        showAdminError("ERROR", "Failed to load admin status.");
+      }
+      return false;
+    }
+  };
+
+  if (tabAdmin && adminView) {
+    tabAdmin.addEventListener("click", async () => {
+      if (currentCapabilities.admin_auth_required && adminToken === null) {
+        const entered = window.prompt("Enter admin token:");
+        if (entered === null || entered.trim() === "") {
+          return;
+        }
+        adminToken = entered.trim();
+      }
+      const ok = await refreshAdminPanel();
+      if (ok) {
+        setActiveTab("admin");
+        hide(sendView);
+        hide(receiveInfoView);
+        show(adminView);
+      }
+    });
+
+    const keygenBtn = document.getElementById("admin-keygen-btn") as HTMLButtonElement | null;
+    const regenBtn = document.getElementById("admin-regenerate-btn") as HTMLButtonElement | null;
+    const copyPubBtn = document.getElementById("admin-copy-pubkey-btn") as HTMLButtonElement | null;
+    const pubInput = document.getElementById("admin-pubkey-input") as HTMLInputElement | null;
+    const copyBlobBtn = document.getElementById("admin-copy-blob-btn") as HTMLButtonElement | null;
+    const blobInput = document.getElementById("admin-issue-blob") as HTMLInputElement | null;
+    const issueForm = document.getElementById("admin-issue-form") as HTMLFormElement | null;
+    const issueResult = document.getElementById("admin-issue-result");
+    const configSaveBtn = document.getElementById("admin-config-save-btn") as HTMLButtonElement | null;
+    const configSavedMsg = document.getElementById("admin-config-saved");
+
+    if (keygenBtn) {
+      keygenBtn.addEventListener("click", async () => {
+        hideAdminError();
+        try {
+          await client.adminKeygen(adminToken);
+          await refreshAdminPanel();
+        } catch (err) {
+          if (err instanceof RelayHttpError) showAdminError(err.code, err.message);
+        }
+      });
+    }
+
+    if (regenBtn) {
+      regenBtn.addEventListener("click", async () => {
+        if (
+          !window.confirm(
+            "Regenerate keypair? All previously issued licenses will become invalid."
+          )
+        ) {
+          return;
+        }
+        hideAdminError();
+        try {
+          await client.adminKeygen(adminToken);
+          await refreshAdminPanel();
+        } catch (err) {
+          if (err instanceof RelayHttpError) showAdminError(err.code, err.message);
+        }
+      });
+    }
+
+    if (copyPubBtn && pubInput) {
+      copyPubBtn.addEventListener("click", () => {
+        void copyWithFeedback(pubInput.value, copyPubBtn, pubInput);
+      });
+    }
+
+    if (copyBlobBtn && blobInput) {
+      copyBlobBtn.addEventListener("click", () => {
+        void copyWithFeedback(blobInput.value, copyBlobBtn, blobInput);
+      });
+    }
+
+    if (issueForm && blobInput && issueResult) {
+      issueForm.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        hideAdminError();
+        const tier =
+          (document.getElementById("admin-issue-tier") as HTMLInputElement | null)?.value.trim() ||
+          "pro";
+        const maxTtlSecs = Number.parseInt(
+          (document.getElementById("admin-issue-ttl") as HTMLSelectElement | null)?.value ||
+            "7776000",
+          10
+        );
+        const maxDropBytes = Number.parseInt(
+          (document.getElementById("admin-issue-maxbytes") as HTMLInputElement | null)?.value ||
+            "26843545600",
+          10
+        );
+        const validDays = Number.parseInt(
+          (document.getElementById("admin-issue-valid") as HTMLInputElement | null)?.value || "30",
+          10
+        );
+        try {
+          const res = await client.adminIssue(
+            {
+              tier,
+              max_ttl_secs: maxTtlSecs,
+              max_drop_bytes: maxDropBytes,
+              valid_days: validDays,
+              max_uses: 1,
+            },
+            adminToken
+          );
+          blobInput.value = res.blob;
+          show(issueResult);
+        } catch (err) {
+          if (err instanceof RelayHttpError) showAdminError(err.code, err.message);
+        }
+      });
+    }
+
+    if (configSaveBtn) {
+      configSaveBtn.addEventListener("click", async () => {
+        hideAdminError();
+        if (configSavedMsg) hide(configSavedMsg);
+        const reqLic = Boolean(
+          (document.getElementById("admin-config-require-license") as HTMLInputElement | null)
+            ?.checked
+        );
+        const licTtl = Number.parseInt(
+          (document.getElementById("admin-config-licensed-ttl") as HTMLInputElement | null)
+            ?.value || "7776000",
+          10
+        );
+        try {
+          await client.adminConfig(
+            {
+              require_license: reqLic,
+              licensed_max_ttl_secs: licTtl,
+            },
+            adminToken
+          );
+          if (configSavedMsg) show(configSavedMsg);
+          await refreshAdminPanel();
+        } catch (err) {
+          if (err instanceof RelayHttpError) showAdminError(err.code, err.message);
+        }
+      });
+    }
+  }
 
   setActiveTab("send");
   show(sendView);
@@ -990,18 +1328,21 @@ function initSendView(client: RelayClient): void {
   tabSend.addEventListener("click", () => {
     setActiveTab("send");
     hide(receiveInfoView);
+    if (adminView) hide(adminView);
     show(sendView);
   });
 
   tabReceive.addEventListener("click", () => {
     setActiveTab("receive");
     hide(sendView);
+    if (adminView) hide(adminView);
     show(receiveInfoView);
   });
 
   backToSendBtn.addEventListener("click", () => {
     setActiveTab("send");
     hide(receiveInfoView);
+    if (adminView) hide(adminView);
     show(sendView);
   });
 

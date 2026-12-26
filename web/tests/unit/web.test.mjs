@@ -549,6 +549,20 @@ describe("Send warning background options visibility (v1.6.0)", () => {
   });
 });
 
+describe("Admin panel helpers (v1.8.0)", () => {
+  it("formatAdminDropId returns first 16 hex chars", () => {
+    const full = "0123456789abcdef".repeat(4);
+    assert.equal(mainMod.formatAdminDropId(full), "0123456789abcdef");
+    assert.equal(mainMod.formatAdminDropId("abcd"), "abcd");
+  });
+
+  it("formatUptime formats hours/minutes/seconds and days", () => {
+    assert.equal(mainMod.formatUptime(0), "0h 0m 0s");
+    assert.equal(mainMod.formatUptime(5025), "1h 23m 45s");
+    assert.equal(mainMod.formatUptime(2 * 86400 + 5 * 3600 + 10 * 60), "2d 5h 10m");
+  });
+});
+
 describe("Batch lost-ack retry gate (v1.6.5)", () => {
   it("sets retried=false on first-attempt 409 and retried=true after a transport retry", async () => {
     const origFetch = globalThis.fetch;

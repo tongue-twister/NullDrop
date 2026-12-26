@@ -5,6 +5,61 @@ All notable changes to NullDrop are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.0] - 2026-12-26
+
+### Added
+- Single-binary distribution: `nulldrop` now includes the license tool
+  (`nulldrop license keygen/issue/check`). The separate `nulldrop-license`
+  binary is removed.
+- Web admin panel (third **Admin** tab in web UI): relay status, keypair
+  generation, license issuance, live config toggles (`require_license`,
+  `licensed_max_ttl_secs`), and drops list + force delete.
+- Admin endpoints: `GET /admin/status`, `POST /admin/keygen`,
+  `POST /admin/issue`, `POST /admin/config`, `GET /admin/drops`,
+  `DELETE /admin/drops/:db_key`.
+- Config file `{data_dir}/relay.json` persists `license_pubkey`,
+  `require_license`, `licensed_max_ttl_secs`. Precedence: flag > env >
+  file > default.
+- Hot-reload of license config via admin panel — no restart needed.
+- `GET /v1/capabilities` adds `admin_enabled` and `admin_auth_required`.
+- `NULLDROP_ADMIN_TOKEN` env var for remote admin access.
+- `docs/OPERATIONS.md`: day-to-day ops guide (token handling, keypair
+  backup/rotation, license selling workflow, support policy, monitoring,
+  incident response).
+- `docs/HOSTED.md`: web admin panel workflow section.
+- Admin auth: Bearer token OR localhost auto-allow (only when token unset
+  AND `trust_proxy=false` AND socket peer is loopback AND no proxy headers).
+  Origin header checked against Host on all `/admin/*` routes. Fail-closed
+  behind any proxy.
+- `AGENTS.md` rule 11: admin endpoint auth requirements.
+
+### Changed
+- Binary count: 4 release assets -> 2 (`nulldrop` per platform).
+- `nulldrop license keygen/issue` subcommands added (previously in the
+  standalone `nulldrop-license` binary which is now removed).
+- `nulldrop license check` uses global `--json` (local `--json` removed).
+- Web footer version updated to `1.8.0`.
+- `Cache-Control: no-store` extended to `/admin/*` (was `/v1/` only).
+- `GET /v1/capabilities` response adds `admin_enabled` and
+  `admin_auth_required`.
+
+### Security
+- Wire format unchanged. Crypto unchanged.
+- Admin auth: fail-closed behind reverse proxies. Localhost auto-allow ONLY
+  when (no token set) AND (`trust_proxy=false`) AND (socket peer is loopback)
+  AND (no `X-Forwarded-For`/`Forwarded`/`X-Real-IP` headers). Any other case
+  requires Bearer token.
+- CSRF: `Origin` must match `Host` on `/admin/*` (ignoring scheme). No CORS
+  allow headers on `/admin/*`.
+- Admin token: JS memory only (never `localStorage`/`sessionStorage`/cookies).
+  Cleared on reload. `docs/OPERATIONS.md` documents >= 32-byte entropy
+  requirement.
+- Private key at `{data_dir}/privkey.pem` — `0600` on Unix, never displayed
+  in browser. Backup moved to `.bak-<ts>` before overwrite on regenerate.
+- `docs/THREAT_MODEL.md` §1.5 updated: on-relay signing key is an optional
+  hosted-tier convenience; self-hosters recommended offline.
+- Admin endpoint responses never leak key material or license blobs in logs.
+
 ## [1.7.1] - 2026-12-25
 
 ### Fixed
