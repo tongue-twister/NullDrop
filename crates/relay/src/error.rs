@@ -40,6 +40,11 @@ pub enum ApiError {
     BadRequest(String),
     PowInvalid(String),
     PowExpired(String),
+    AdminNoPrivkey,
+    AdminInvalidConfig(String),
+    AdminAuthRequired,
+    AdminForbidden(String),
+    AdminOriginMismatch,
     LicenseRequired,
     LicenseInvalid(String),
     LicenseExpired,
@@ -62,14 +67,18 @@ pub enum ApiError {
 impl ApiError {
     pub fn status(&self) -> StatusCode {
         match self {
-            Self::BadRequest(_) | Self::PowInvalid(_) | Self::PowExpired(_) => {
-                StatusCode::BAD_REQUEST
-            }
-            Self::LicenseRequired => StatusCode::UNAUTHORIZED,
+            Self::BadRequest(_)
+            | Self::PowInvalid(_)
+            | Self::PowExpired(_)
+            | Self::AdminNoPrivkey
+            | Self::AdminInvalidConfig(_) => StatusCode::BAD_REQUEST,
+            Self::LicenseRequired | Self::AdminAuthRequired => StatusCode::UNAUTHORIZED,
             Self::LicenseInvalid(_)
             | Self::LicenseExpired
             | Self::LicenseNotYetValid
-            | Self::LicenseUsed => StatusCode::FORBIDDEN,
+            | Self::LicenseUsed
+            | Self::AdminForbidden(_)
+            | Self::AdminOriginMismatch => StatusCode::FORBIDDEN,
             Self::DropNotFound | Self::ChunkNotFound => StatusCode::NOT_FOUND,
             Self::DropNotReady(_) | Self::DropFinalized { .. } | Self::ChunkOutOfOrder { .. } => {
                 StatusCode::CONFLICT
@@ -89,6 +98,10 @@ impl ApiError {
             Self::BadRequest(_) => "BAD_REQUEST",
             Self::PowInvalid(_) => "POW_INVALID",
             Self::PowExpired(_) => "POW_EXPIRED",
+            Self::AdminNoPrivkey => "ADMIN_NO_PRIVKEY",
+            Self::AdminInvalidConfig(_) => "ADMIN_INVALID_CONFIG",
+            Self::AdminAuthRequired | Self::AdminForbidden(_) => "ADMIN_AUTH_REQUIRED",
+            Self::AdminOriginMismatch => "ADMIN_ORIGIN_MISMATCH",
             Self::LicenseRequired => "LICENSE_REQUIRED",
             Self::LicenseInvalid(_) => "LICENSE_INVALID",
             Self::LicenseExpired => "LICENSE_EXPIRED",
@@ -113,7 +126,14 @@ impl ApiError {
             Self::BadRequest(m)
             | Self::PowInvalid(m)
             | Self::PowExpired(m)
-            | Self::LicenseInvalid(m) => m.clone(),
+            | Self::LicenseInvalid(m)
+            | Self::AdminInvalidConfig(m)
+            | Self::AdminForbidden(m) => m.clone(),
+            Self::AdminNoPrivkey => {
+                "no license private key found at {data_dir}/privkey.pem".to_string()
+            }
+            Self::AdminAuthRequired => "admin authentication required".to_string(),
+            Self::AdminOriginMismatch => "Origin header does not match Host".to_string(),
             Self::LicenseRequired => {
                 "This relay requires a license. Use nulldrop v1.7.0+ with --license flag."
                     .to_string()

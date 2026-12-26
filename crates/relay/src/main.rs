@@ -2,12 +2,13 @@
 
 #![forbid(unsafe_code)]
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 
-use nulldrop_relay::config::{parse_license_pubkey_arg, RelayConfig};
+use nulldrop_relay::config::{load_config_with_file, RelayFlagOverrides};
 use nulldrop_relay::{
     admin_gc, admin_stats, init_tracing, serve, shutdown_signal, FsSource, WebSource,
 };
@@ -56,13 +57,11 @@ async fn main() -> ExitCode {
     init_tracing();
 
     let cli = Cli::parse();
-    let config = match RelayConfig::from_env() {
-        Ok(cfg) => cfg,
-        Err(err) => {
-            eprintln!("configuration error: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let data_dir = std::env::var("NULLDROP_DATA_DIR")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("./data"));
 
     match cli.command.unwrap_or(Command::Serve {
         max_batch_chunks: None,
@@ -76,29 +75,20 @@ async fn main() -> ExitCode {
             require_license,
             licensed_max_ttl_secs,
         } => {
-            let mut config = config;
-            if let Some(n) = max_batch_chunks {
-                config.max_batch_chunks = n;
-            }
-            if let Some(ref pk_arg) = license_pubkey {
-                match parse_license_pubkey_arg(pk_arg) {
-                    Ok(pk) => config.license_pubkey = Some(pk),
-                    Err(err) => {
-                        eprintln!("configuration error: {err}");
-                        return ExitCode::FAILURE;
-                    }
+            let overrides = RelayFlagOverrides {
+                max_batch_chunks,
+                license_pubkey,
+                require_license,
+                licensed_max_ttl_secs,
+                ..RelayFlagOverrides::default()
+            };
+            let config = match load_config_with_file(&data_dir, &overrides) {
+                Ok(cfg) => cfg,
+                Err(err) => {
+                    eprintln!("configuration error: {err}");
+                    return ExitCode::FAILURE;
                 }
-            }
-            if require_license {
-                config.require_license = true;
-            }
-            if let Some(ttl) = licensed_max_ttl_secs {
-                config.licensed_max_ttl_secs = ttl;
-            }
-            if let Err(err) = config.validate() {
-                eprintln!("configuration error: {err}");
-                return ExitCode::FAILURE;
-            }
+            };
             let web_source = config
                 .web_dir
                 .clone()
@@ -112,6 +102,13 @@ async fn main() -> ExitCode {
             }
         }
         Command::Admin { action } => {
+            let config = match load_config_with_file(&data_dir, &RelayFlagOverrides::default()) {
+                Ok(cfg) => cfg,
+                Err(err) => {
+                    eprintln!("configuration error: {err}");
+                    return ExitCode::FAILURE;
+                }
+            };
             let res = match action {
                 AdminAction::Stats => admin_stats(config),
                 AdminAction::Gc => admin_gc(config),

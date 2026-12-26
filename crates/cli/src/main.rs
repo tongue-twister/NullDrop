@@ -7,6 +7,7 @@
 mod commands;
 mod error;
 mod http;
+mod license_cmd;
 mod pow;
 mod start;
 mod state;
@@ -22,8 +23,7 @@ use std::sync::Arc;
 use clap::{Parser, Subcommand};
 
 use crate::commands::{
-    run_cancel, run_license_check, run_receive, run_send, CancelOptions, ReceiveOptions,
-    SendOptions,
+    run_cancel, run_receive, run_send, CancelOptions, ReceiveOptions, SendOptions,
 };
 use crate::error::{format_json_error, EXIT_OK};
 use crate::url::resolve_tor_mode;
@@ -181,7 +181,7 @@ enum Command {
         /// Bare 22-character drop_id or full NullDrop share URL
         drop_id_or_url: String,
     },
-    /// Inspect and verify paid-tier license blobs offline
+    /// Generate, issue, and verify paid-tier license blobs offline
     License {
         #[command(subcommand)]
         command: LicenseCommand,
@@ -190,6 +190,42 @@ enum Command {
 
 #[derive(Debug, Subcommand)]
 enum LicenseCommand {
+    /// Generate a new Ed25519 keypair (PKCS#8 PEM private key + base64url public key)
+    Keygen {
+        /// Output path for PKCS#8 PEM private key
+        #[arg(long, default_value = "./license-privkey.pem")]
+        out_priv: PathBuf,
+        /// Output path for unpadded base64url public key
+        #[arg(long, default_value = "./license-pubkey.txt")]
+        out_pub: PathBuf,
+    },
+    /// Issue and sign a new single-use license blob
+    Issue {
+        /// Path to PKCS#8 PEM or DER private key
+        #[arg(long)]
+        privkey: PathBuf,
+        /// License tier name (e.g. "pro")
+        #[arg(long, default_value = "pro")]
+        tier: String,
+        /// Maximum unclaimed drop retention (e.g. 30d, 90d, 2160h, 7776000s)
+        #[arg(long)]
+        max_ttl: String,
+        /// Maximum ciphertext bytes per drop
+        #[arg(long)]
+        max_drop_bytes: u64,
+        /// License validity window in days from now
+        #[arg(long, default_value_t = 30)]
+        valid_days: u64,
+        /// Maximum uses (must be 1 in v1)
+        #[arg(long, default_value_t = 1)]
+        max_uses: u32,
+        /// Optional explicit 22-char base64url 16-byte license id (use --id=<val> if leading '-')
+        #[arg(long)]
+        id: Option<String>,
+        /// Optional output path (default: stdout)
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Verify a license blob against an Ed25519 public key offline
     Check {
         /// License blob string or @/path/to/license.txt
@@ -323,8 +359,30 @@ fn main() -> ExitCode {
         }
         Some(Command::License { command }) => {
             return match command {
+                LicenseCommand::Keygen { out_priv, out_pub } => {
+                    license_cmd::run_keygen(&out_priv, &out_pub)
+                }
+                LicenseCommand::Issue {
+                    privkey,
+                    tier,
+                    max_ttl,
+                    max_drop_bytes,
+                    valid_days,
+                    max_uses,
+                    id,
+                    out,
+                } => license_cmd::run_issue(license_cmd::IssueArgs {
+                    privkey_path: &privkey,
+                    tier,
+                    max_ttl: &max_ttl,
+                    max_drop_bytes,
+                    valid_days,
+                    max_uses,
+                    id,
+                    out: out.as_deref(),
+                }),
                 LicenseCommand::Check { blob, pubkey } => {
-                    run_license_check(&blob, &pubkey, cli.json)
+                    license_cmd::run_check(&blob, &pubkey, cli.json)
                 }
             };
         }

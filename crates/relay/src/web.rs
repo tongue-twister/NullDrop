@@ -195,19 +195,23 @@ pub async fn cors_and_cache_middleware(
     next: Next,
 ) -> Response {
     let is_api = req.uri().path().starts_with("/v1/");
-    let cors_active = !state.config.cors_origins.is_empty();
-    let matched_origin = req
-        .headers()
-        .get(axum::http::header::ORIGIN)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|origin| {
-            state
-                .config
-                .cors_origins
-                .iter()
-                .find(|allowed| allowed.as_str() == origin)
-                .cloned()
-        });
+    let is_admin = req.uri().path().starts_with("/admin");
+    let cors_active = !is_admin && !state.config.cors_origins.is_empty();
+    let matched_origin = if is_admin {
+        None
+    } else {
+        req.headers()
+            .get(axum::http::header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|origin| {
+                state
+                    .config
+                    .cors_origins
+                    .iter()
+                    .find(|allowed| allowed.as_str() == origin)
+                    .cloned()
+            })
+    };
 
     if req.method() == Method::OPTIONS {
         let mut resp = StatusCode::NO_CONTENT.into_response();
@@ -224,7 +228,7 @@ pub async fn cors_and_cache_middleware(
     }
 
     let mut resp = next.run(req).await;
-    if is_api {
+    if is_api || is_admin {
         resp.headers_mut()
             .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }

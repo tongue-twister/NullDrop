@@ -1,6 +1,6 @@
 [package]
 name = "nulldrop-license"
-description = "NullDrop Ed25519 license verification library and operator issuance CLI."
+description = "NullDrop Ed25519 license signing and verification library."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,10 +11,6 @@ publish = false
 name = "nulldrop_license"
 path = "src/lib.rs"
 
-[[bin]]
-name = "nulldrop-license"
-path = "src/main.rs"
-
 [dependencies]
 ring       = { workspace = true }
 serde      = { workspace = true }
@@ -24,4 +20,3 @@ time       = { workspace = true }
 getrandom  = { workspace = true }
 zeroize    = { workspace = true }
 thiserror  = { workspace = true }
-clap       = { workspace = true }

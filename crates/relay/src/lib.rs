@@ -12,6 +12,7 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
+pub mod admin;
 pub mod clock;
 pub mod config;
 pub mod error;
@@ -23,7 +24,7 @@ pub mod store;
 pub mod web;
 
 pub use clock::{Clock, FakeClock, SystemClock};
-pub use config::RelayConfig;
+pub use config::{LicenseRuntimeConfig, RelayConfig, RelayFileConfig, RelayFlagOverrides};
 pub use handlers::{build_router, build_router_with_web, AppState};
 pub use store::{RelayStats, Store, SweepReport};
 pub use web::{EmbeddedSource, FsSource, WebSource};

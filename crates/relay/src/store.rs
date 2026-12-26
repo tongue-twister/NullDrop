@@ -1068,6 +1068,68 @@ impl Store {
             active_pow_challenges: u64::try_from(active_challenges_i64).unwrap_or(0),
         })
     }
+
+    pub fn list_drops(&self, limit: usize) -> Result<Vec<AdminDropRow>, ApiError> {
+        let conn = self.conn.lock().map_err(|_| ApiError::Internal)?;
+        let limit_i64 = i64::try_from(limit).unwrap_or(100);
+        let mut stmt = conn
+            .prepare(
+                "SELECT db_key, state, chunk_count, total_bytes, expires_at, claimed_at
+                   FROM drops
+                  ORDER BY expires_at DESC
+                  LIMIT ?1",
+            )
+            .map_err(|_| ApiError::Internal)?;
+        let rows = stmt
+            .query_map(params![limit_i64], |r| {
+                Ok(AdminDropRow {
+                    db_key: r.get(0)?,
+                    state: r.get(1)?,
+                    chunk_count: u32::try_from(r.get::<_, i64>(2)?).unwrap_or(0),
+                    total_bytes: u64::try_from(r.get::<_, i64>(3)?).unwrap_or(0),
+                    expires_at: r.get(4)?,
+                    claimed_at: r.get(5)?,
+                })
+            })
+            .map_err(|_| ApiError::Internal)?;
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item.map_err(|_| ApiError::Internal)?);
+        }
+        Ok(out)
+    }
+
+    pub fn delete_drop_by_db_key(&self, db_key: &str) -> Result<(), ApiError> {
+        if db_key.len() != 64
+            || !db_key
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return Err(ApiError::BadRequest(
+                "db_key must be 64 lowercase hex characters".to_string(),
+            ));
+        }
+        let mut conn = self.conn.lock().map_err(|_| ApiError::Internal)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| ApiError::Internal)?;
+        let Some(row) = fetch_drop(&tx, db_key)? else {
+            return Err(ApiError::DropNotFound);
+        };
+        delete_drop_in_tx(&tx, &self.drops_dir, &row.db_key)?;
+        tx.commit().map_err(|_| ApiError::Internal)?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct AdminDropRow {
+    pub db_key: String,
+    pub state: String,
+    pub chunk_count: u32,
+    pub total_bytes: u64,
+    pub expires_at: i64,
+    pub claimed_at: Option<i64>,
 }
 
 fn migrate_drops_per_drop_limits(conn: &Connection, config: &RelayConfig) -> Result<(), ApiError> {

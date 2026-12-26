@@ -3,7 +3,6 @@
 use std::fs::{self, File};
 use std::io::{self, IsTerminal, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -11,16 +10,14 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use nulldrop_crypto::format::{HEADER_LEN, NONCE_PREFIX_LEN, SALT_LEN};
 use nulldrop_crypto::{generate_file_key, StreamOpener, StreamSealer};
-use nulldrop_license::{
-    decode_pubkey, parse_blob_unverified, parse_duration_secs, verify_blob, LicensePayload,
-};
+use nulldrop_license::{parse_blob_unverified, parse_duration_secs, LicensePayload};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 use zeroize::Zeroizing;
 
-use crate::error::{CliError, EXIT_GENERAL, EXIT_OK, EXIT_USAGE};
+use crate::error::CliError;
 use crate::http::{PutChunkBatchOutcome, PutChunkOutcome, RelayHttpClient};
 
 const STATE_WRITE_CHUNK_INTERVAL: u32 = 64;
@@ -827,81 +824,6 @@ fn read_value_or_file(arg: &str) -> Result<String, CliError> {
             .map_err(|e| CliError::Usage(format!("failed to read '{path}': {e}")))
     } else {
         Ok(arg.trim().to_string())
-    }
-}
-
-#[derive(Debug, Serialize)]
-struct LicenseCheckJsonOut {
-    valid: bool,
-    payload: Option<LicensePayload>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
-}
-
-pub fn run_license_check(blob_arg: &str, pubkey_arg: &str, json_mode: bool) -> ExitCode {
-    let blob = match read_value_or_file(blob_arg) {
-        Ok(b) => b,
-        Err(err) => {
-            eprintln!("error: {}", err.user_message());
-            return ExitCode::from(EXIT_USAGE);
-        }
-    };
-    let pubkey_str = match read_value_or_file(pubkey_arg) {
-        Ok(p) => p,
-        Err(err) => {
-            eprintln!("error: {}", err.user_message());
-            return ExitCode::from(EXIT_USAGE);
-        }
-    };
-    let pubkey = match decode_pubkey(&pubkey_str) {
-        Ok(pk) => pk,
-        Err(err) => {
-            eprintln!("error: invalid public key: {err}");
-            return ExitCode::from(EXIT_USAGE);
-        }
-    };
-
-    let now_unix = u64::try_from(OffsetDateTime::now_utc().unix_timestamp()).unwrap_or(0);
-    match verify_blob(&blob, &pubkey, now_unix) {
-        Ok(payload) => {
-            if json_mode {
-                let out = LicenseCheckJsonOut {
-                    valid: true,
-                    payload: Some(payload),
-                    error: None,
-                };
-                if let Ok(line) = serde_json::to_string(&out) {
-                    println!("{line}");
-                }
-            } else {
-                println!("v:              {}", payload.v);
-                println!("id:             {}", payload.id);
-                println!("tier:           {}", payload.tier);
-                println!("max_ttl_secs:   {}", payload.max_ttl_secs);
-                println!("max_drop_bytes: {}", payload.max_drop_bytes);
-                println!("max_uses:       {}", payload.max_uses);
-                println!("not_before:     {}", payload.not_before);
-                println!("expires_at:     {}", payload.expires_at);
-                println!("VALID");
-            }
-            ExitCode::from(EXIT_OK)
-        }
-        Err(err) => {
-            if json_mode {
-                let out = LicenseCheckJsonOut {
-                    valid: false,
-                    payload: None,
-                    error: Some(err.to_string()),
-                };
-                if let Ok(line) = serde_json::to_string(&out) {
-                    println!("{line}");
-                }
-            } else {
-                eprintln!("error: {err}");
-                println!("INVALID");
-            }
-            ExitCode::from(EXIT_GENERAL)
-        }
     }
 }
 

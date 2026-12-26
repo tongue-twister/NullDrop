@@ -1,15 +1,13 @@
-//! Operator CLI for NullDrop Ed25519 license keygen, issuance, and verification.
-
-#![forbid(unsafe_code)]
+//! Operator subcommands `nulldrop license keygen|issue|check`
+//! (merged from standalone `nulldrop-license` binary in v1.8.0).
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use clap::{Parser, Subcommand};
 use nulldrop_license::{
     decode_id_bytes, decode_pubkey, der_to_pem, generate_keypair, generate_license_id,
     load_keypair_from_pkcs8_der, parse_duration_secs, pem_to_der, sign_blob, verify_blob,
@@ -23,68 +21,6 @@ use zeroize::Zeroizing;
 const EXIT_OK: u8 = 0;
 const EXIT_VERIFY_FAILED: u8 = 1;
 const EXIT_USAGE: u8 = 2;
-
-#[derive(Debug, Parser)]
-#[command(
-    name = "nulldrop-license",
-    version,
-    about = "NullDrop Ed25519 license keygen, issuance, and verification tool"
-)]
-struct Cli {
-    #[command(subcommand)]
-    command: Command,
-}
-
-#[derive(Debug, Subcommand)]
-enum Command {
-    /// Generate a new Ed25519 keypair (PKCS#8 PEM private key + base64url public key)
-    Keygen {
-        /// Output path for PKCS#8 PEM private key
-        #[arg(long, default_value = "./license-privkey.pem")]
-        out_priv: PathBuf,
-        /// Output path for unpadded base64url public key
-        #[arg(long, default_value = "./license-pubkey.txt")]
-        out_pub: PathBuf,
-    },
-    /// Issue and sign a new single-use license blob
-    Issue {
-        /// Path to PKCS#8 PEM or DER private key
-        #[arg(long)]
-        privkey: PathBuf,
-        /// License tier name (e.g. "pro")
-        #[arg(long, default_value = "pro")]
-        tier: String,
-        /// Maximum unclaimed drop retention (e.g. 30d, 90d, 2160h, 7776000s)
-        #[arg(long)]
-        max_ttl: String,
-        /// Maximum ciphertext bytes per drop
-        #[arg(long)]
-        max_drop_bytes: u64,
-        /// License validity window in days from now
-        #[arg(long, default_value_t = 30)]
-        valid_days: u64,
-        /// Maximum uses (must be 1 in v1)
-        #[arg(long, default_value_t = 1)]
-        max_uses: u32,
-        /// Optional explicit 22-char base64url 16-byte license id (use --id=<val> if leading '-')
-        #[arg(long)]
-        id: Option<String>,
-        /// Optional output path (default: stdout)
-        #[arg(long)]
-        out: Option<PathBuf>,
-    },
-    /// Verify a license blob against an Ed25519 public key
-    Check {
-        /// License blob string or @path/to/license.txt
-        blob: String,
-        /// Public key (base64url string or @path/to/pubkey; use --pubkey=<val> if leading '-')
-        #[arg(long)]
-        pubkey: String,
-        /// Emit machine-readable JSON output
-        #[arg(long)]
-        json: bool,
-    },
-}
 
 #[derive(Debug, Serialize)]
 struct CheckJsonOut {
@@ -107,7 +43,7 @@ fn read_value_or_file(arg: &str) -> Result<String, String> {
     }
 }
 
-fn write_owner_only(path: &Path, data: &[u8]) -> Result<(), String> {
+pub fn write_owner_only(path: &Path, data: &[u8]) -> Result<(), String> {
     let mut opts = OpenOptions::new();
     opts.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -118,9 +54,6 @@ fn write_owner_only(path: &Path, data: &[u8]) -> Result<(), String> {
     let mut file = opts
         .open(path)
         .map_err(|e| format!("failed to open '{}' for writing: {e}", path.display()))?;
-    // On Unix, tighten permissions before writing in case the destination file
-    // already existed with permissive mode. On Windows, permissions inherit from
-    // the user profile ACLs.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -159,7 +92,7 @@ fn warn_if_privkey_permissive(path: &Path) {
     }
 }
 
-fn run_keygen(out_priv: &Path, out_pub: &Path) -> ExitCode {
+pub fn run_keygen(out_priv: &Path, out_pub: &Path) -> ExitCode {
     let (pkcs8_der, pubkey) = match generate_keypair() {
         Ok(pair) => pair,
         Err(err) => {
@@ -184,22 +117,23 @@ fn run_keygen(out_priv: &Path, out_pub: &Path) -> ExitCode {
     ExitCode::from(EXIT_OK)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_issue(
-    privkey_path: &Path,
-    tier: String,
-    max_ttl: &str,
-    max_drop_bytes: u64,
-    valid_days: u64,
-    max_uses: u32,
-    id: Option<String>,
-    out: Option<&Path>,
-) -> ExitCode {
-    if valid_days == 0 {
+pub struct IssueArgs<'a> {
+    pub privkey_path: &'a Path,
+    pub tier: String,
+    pub max_ttl: &'a str,
+    pub max_drop_bytes: u64,
+    pub valid_days: u64,
+    pub max_uses: u32,
+    pub id: Option<String>,
+    pub out: Option<&'a Path>,
+}
+
+pub fn run_issue(args: IssueArgs<'_>) -> ExitCode {
+    if args.valid_days == 0 {
         eprintln!("error: --valid-days must be >= 1");
         return ExitCode::from(EXIT_USAGE);
     }
-    let max_ttl_secs = match parse_duration_secs(max_ttl) {
+    let max_ttl_secs = match parse_duration_secs(args.max_ttl) {
         Ok(s) => s,
         Err(err) => {
             eprintln!("error: {err}");
@@ -207,13 +141,13 @@ fn run_issue(
         }
     };
 
-    warn_if_privkey_permissive(privkey_path);
-    let raw_key = match fs::read(privkey_path) {
+    warn_if_privkey_permissive(args.privkey_path);
+    let raw_key = match fs::read(args.privkey_path) {
         Ok(b) => Zeroizing::new(b),
         Err(err) => {
             eprintln!(
                 "error: failed to read private key '{}': {err}",
-                privkey_path.display()
+                args.privkey_path.display()
             );
             return ExitCode::from(EXIT_USAGE);
         }
@@ -246,7 +180,7 @@ fn run_issue(
         }
     };
 
-    let license_id = match id {
+    let license_id = match args.id {
         Some(explicit) => {
             if let Err(err) = decode_id_bytes(&explicit) {
                 eprintln!("error: invalid --id: {err}");
@@ -265,7 +199,7 @@ fn run_issue(
 
     let now = OffsetDateTime::now_utc();
     let now_trunc = OffsetDateTime::from_unix_timestamp(now.unix_timestamp()).unwrap_or(now);
-    let Some(valid_secs) = i64::try_from(valid_days)
+    let Some(valid_secs) = i64::try_from(args.valid_days)
         .ok()
         .and_then(|d| d.checked_mul(86_400))
     else {
@@ -300,10 +234,10 @@ fn run_issue(
     let payload = LicensePayload {
         v: 1,
         id: license_id,
-        tier,
+        tier: args.tier,
         max_ttl_secs,
-        max_drop_bytes,
-        max_uses,
+        max_drop_bytes: args.max_drop_bytes,
+        max_uses: args.max_uses,
         not_before,
         expires_at,
     };
@@ -316,7 +250,7 @@ fn run_issue(
         }
     };
 
-    if let Some(out_path) = out {
+    if let Some(out_path) = args.out {
         if let Err(err) = fs::write(out_path, format!("{blob}\n")) {
             eprintln!("error: failed to write '{}': {err}", out_path.display());
             return ExitCode::from(EXIT_USAGE);
@@ -327,7 +261,7 @@ fn run_issue(
     ExitCode::from(EXIT_OK)
 }
 
-fn run_check(blob_arg: &str, pubkey_arg: &str, json: bool) -> ExitCode {
+pub fn run_check(blob_arg: &str, pubkey_arg: &str, json: bool) -> ExitCode {
     let blob = match read_value_or_file(blob_arg) {
         Ok(b) => b,
         Err(err) => {
@@ -394,33 +328,6 @@ fn run_check(blob_arg: &str, pubkey_arg: &str, json: bool) -> ExitCode {
     }
 }
 
-fn main() -> ExitCode {
-    let cli = Cli::parse();
-    match cli.command {
-        Command::Keygen { out_priv, out_pub } => run_keygen(&out_priv, &out_pub),
-        Command::Issue {
-            privkey,
-            tier,
-            max_ttl,
-            max_drop_bytes,
-            valid_days,
-            max_uses,
-            id,
-            out,
-        } => run_issue(
-            &privkey,
-            tier,
-            &max_ttl,
-            max_drop_bytes,
-            valid_days,
-            max_uses,
-            id,
-            out.as_deref(),
-        ),
-        Command::Check { blob, pubkey, json } => run_check(&blob, &pubkey, json),
-    }
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -433,7 +340,6 @@ mod tests {
         fs::create_dir_all(&dir).expect("create temp dir");
         let path = dir.join("privkey.pem");
 
-        // Pre-create the file with permissive 0644 mode
         fs::write(&path, b"old").expect("seed file");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("chmod 0644");
 

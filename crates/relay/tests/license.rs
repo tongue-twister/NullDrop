@@ -20,7 +20,6 @@ use rusqlite::Connection;
 use serde_json::{json, Value};
 use tempfile::TempDir;
 use tower::ServiceExt;
-use tracing::instrument::WithSubscriber;
 
 const START_EPOCH: i64 = 1_780_000_000; // 2026-05-29T...Z
 
@@ -600,12 +599,12 @@ async fn drop_created_log_includes_licensed_field() {
     let h = LicenseHarness::new(RelayConfig::default(), true);
     let blob = h.sign_license(86_400, 10_000, START_EPOCH - 60, START_EPOCH + 3600);
     let (nonce, counter) = h.solve_pow().await;
+    tracing::subscriber::set_global_default(subscriber).expect("set global tracing subscriber");
     let (status, _) = h
         .post_drops_json(json!({
             "pow": { "nonce": nonce, "counter": counter },
             "license": blob
         }))
-        .with_subscriber(subscriber)
         .await;
     assert_eq!(status, StatusCode::OK);
 

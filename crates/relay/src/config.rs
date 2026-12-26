@@ -1,9 +1,13 @@
 //! Relay configuration loaded from environment variables (docs/API.md §4.1).
 
 use std::env;
-use std::path::PathBuf;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use zeroize::Zeroizing;
 
 pub const MAX_GRACE_SECS: u64 = 300;
 pub const MAX_CLAIM_SECS_HARD_CAP: u64 = 604_800; // 7 days
@@ -258,6 +262,317 @@ impl RelayConfig {
         }
         Ok(())
     }
+}
+
+/// Persistent operator license settings stored in `{data_dir}/relay.json`.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct RelayFileConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub license_pubkey: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub require_license: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub licensed_max_ttl_secs: Option<u64>,
+}
+
+/// Hot-reloadable runtime license configuration held in `AppState`.
+#[derive(Debug, Clone)]
+pub struct LicenseRuntimeConfig {
+    pub license_pubkey: Option<[u8; 32]>,
+    pub require_license: bool,
+    pub licensed_max_ttl_secs: u64,
+}
+
+impl LicenseRuntimeConfig {
+    pub fn from_relay_config(cfg: &RelayConfig) -> Self {
+        Self {
+            license_pubkey: cfg.license_pubkey,
+            require_license: cfg.require_license,
+            licensed_max_ttl_secs: cfg.licensed_max_ttl_secs,
+        }
+    }
+}
+
+/// CLI flag overrides applied on top of env vars and `{data_dir}/relay.json`.
+#[derive(Debug, Default, Clone)]
+pub struct RelayFlagOverrides {
+    pub bind: Option<String>,
+    pub max_drop_bytes: Option<u64>,
+    pub max_total_bytes: Option<u64>,
+    pub max_claim_secs: Option<u64>,
+    pub unclaimed_ttl_secs: Option<u64>,
+    pub max_batch_chunks: Option<u32>,
+    pub license_pubkey: Option<String>,
+    pub require_license: bool,
+    pub licensed_max_ttl_secs: Option<u64>,
+}
+
+pub fn relay_config_file_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("relay.json")
+}
+
+pub fn load_relay_file(data_dir: &Path) -> Result<RelayFileConfig, ConfigError> {
+    let path = relay_config_file_path(data_dir);
+    let raw = match fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(RelayFileConfig::default()),
+        Err(e) => {
+            return Err(ConfigError::Invalid(format!(
+                "failed to read {}: {e}",
+                path.display()
+            )));
+        }
+    };
+    serde_json::from_str::<RelayFileConfig>(&raw)
+        .map_err(|e| ConfigError::Invalid(format!("invalid {}: {e}", path.display())))
+}
+
+pub fn save_relay_file(data_dir: &Path, cfg: &RelayFileConfig) -> Result<(), ConfigError> {
+    fs::create_dir_all(data_dir).map_err(|e| {
+        ConfigError::Invalid(format!(
+            "failed to create data dir {}: {e}",
+            data_dir.display()
+        ))
+    })?;
+    let bytes = serde_json::to_vec_pretty(cfg)
+        .map_err(|e| ConfigError::Invalid(format!("failed to serialize relay.json: {e}")))?;
+    let tmp_path = data_dir.join(format!("relay.json.tmp.{}", std::process::id()));
+    let final_path = relay_config_file_path(data_dir);
+
+    let mut opts = OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts
+        .open(&tmp_path)
+        .map_err(|e| ConfigError::Invalid(format!("failed to open {}: {e}", tmp_path.display())))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = file.set_permissions(fs::Permissions::from_mode(0o600)) {
+            drop(file);
+            let _ = fs::remove_file(&tmp_path);
+            return Err(ConfigError::Invalid(format!(
+                "failed to set 0600 on {}: {e}",
+                tmp_path.display()
+            )));
+        }
+    }
+    if let Err(e) = file.write_all(&bytes) {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(ConfigError::Invalid(format!(
+            "failed to write {}: {e}",
+            tmp_path.display()
+        )));
+    }
+    if let Err(e) = file.sync_all() {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(ConfigError::Invalid(format!(
+            "failed to sync {}: {e}",
+            tmp_path.display()
+        )));
+    }
+    drop(file);
+
+    #[cfg(windows)]
+    {
+        if final_path.exists() {
+            let _ = fs::remove_file(&final_path);
+        }
+    }
+    if let Err(e) = fs::rename(&tmp_path, &final_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(ConfigError::Invalid(format!(
+            "failed to commit {}: {e}",
+            final_path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Loads relay configuration with precedence: flag > env > `{data_dir}/relay.json` > default.
+pub fn load_config_with_file(
+    data_dir: &Path,
+    overrides: &RelayFlagOverrides,
+) -> Result<RelayConfig, ConfigError> {
+    let mut cfg = RelayConfig {
+        data_dir: data_dir.to_path_buf(),
+        ..RelayConfig::default()
+    };
+
+    // 1. File layer ({data_dir}/relay.json)
+    let file_cfg = load_relay_file(data_dir)?;
+    if let Some(ref pk_str) = file_cfg.license_pubkey {
+        if !pk_str.trim().is_empty() {
+            cfg.license_pubkey = Some(parse_license_pubkey_arg(pk_str)?);
+        }
+    }
+    if let Some(req) = file_cfg.require_license {
+        cfg.require_license = req;
+    }
+    if let Some(ttl) = file_cfg.licensed_max_ttl_secs {
+        cfg.licensed_max_ttl_secs = ttl;
+    }
+
+    // 2. Environment layer (overrides file layer; warn on stderr when overriding relay.json)
+    if let Ok(v) = env::var("NULLDROP_BIND") {
+        if !v.is_empty() {
+            cfg.bind = v;
+        }
+    }
+    if let Some(v) = parse_env_u64("NULLDROP_GRACE_SECS")? {
+        cfg.grace_secs = v;
+    }
+    if let Some(v) = parse_env_u64("NULLDROP_MAX_CLAIM_SECS")? {
+        cfg.max_claim_secs = v;
+    }
+    if let Some(v) = parse_env_u64("NULLDROP_UPLOAD_IDLE_SECS")? {
+        cfg.upload_idle_secs = v;
+    }
+    if let Some(v) = parse_env_u64("NULLDROP_UNCLAIMED_TTL_SECS")? {
+        cfg.unclaimed_ttl_secs = v;
+    }
+    if let Some(v) = parse_env_u64("NULLDROP_MAX_DROP_BYTES")? {
+        cfg.max_drop_bytes = v;
+    }
+    if let Some(v) = parse_env_u64("NULLDROP_MAX_TOTAL_BYTES")? {
+        cfg.max_total_bytes = v;
+    }
+    if let Some(v) = parse_env_u32("NULLDROP_MAX_BATCH_CHUNKS")? {
+        cfg.max_batch_chunks = v;
+    }
+    if let Some(v) = parse_env_u8("NULLDROP_POW_DIFFICULTY")? {
+        cfg.pow_difficulty = v;
+    }
+    if let Some(v) = parse_env_u64("NULLDROP_POW_ADAPTIVE_THRESHOLD")? {
+        cfg.pow_adaptive_threshold = v;
+    }
+    if let Some(v) = parse_env_u8("NULLDROP_POW_MAX_DIFFICULTY")? {
+        cfg.pow_max_difficulty = v;
+    }
+    if let Some(v) = parse_env_u64("NULLDROP_POW_TTL_SECS")? {
+        cfg.pow_ttl_secs = v;
+    }
+    if let Some(v) = parse_env_u64("NULLDROP_SWEEP_INTERVAL_SECS")? {
+        cfg.sweep_interval_secs = v;
+    }
+    if let Some(v) = parse_env_bool("NULLDROP_TRUST_PROXY")? {
+        cfg.trust_proxy = v;
+    }
+    if let Some(v) = parse_env_bool("NULLDROP_DISABLE_IP_RATE_LIMIT")? {
+        cfg.disable_ip_rate_limit = v;
+    }
+    if let Ok(v) = env::var("NULLDROP_WEB_DIR") {
+        if !v.is_empty() {
+            cfg.web_dir = Some(PathBuf::from(v));
+        }
+    }
+    if let Ok(v) = env::var("NULLDROP_CORS_ORIGIN") {
+        cfg.cors_origins = v
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+    }
+    if let Ok(v) = env::var("NULLDROP_LICENSE_PUBKEY") {
+        if !v.trim().is_empty() {
+            if file_cfg.license_pubkey.is_some() {
+                eprintln!("warning: NULLDROP_LICENSE_PUBKEY env overrides relay.json");
+            }
+            cfg.license_pubkey =
+                Some(
+                    parse_license_pubkey_arg(&v).map_err(|e| ConfigError::InvalidEnv {
+                        var: "NULLDROP_LICENSE_PUBKEY",
+                        reason: e.to_string(),
+                    })?,
+                );
+        }
+    }
+    if let Some(v) = parse_env_bool("NULLDROP_REQUIRE_LICENSE")? {
+        if file_cfg.require_license.is_some() {
+            eprintln!("warning: NULLDROP_REQUIRE_LICENSE env overrides relay.json");
+        }
+        cfg.require_license = v;
+    }
+    if let Some(v) = parse_env_u64("NULLDROP_LICENSED_MAX_TTL_SECS")? {
+        if file_cfg.licensed_max_ttl_secs.is_some() {
+            eprintln!("warning: NULLDROP_LICENSED_MAX_TTL_SECS env overrides relay.json");
+        }
+        cfg.licensed_max_ttl_secs = v;
+    }
+
+    // 3. CLI flag overrides (highest precedence)
+    if let Some(ref b) = overrides.bind {
+        cfg.bind = b.clone();
+    }
+    if let Some(v) = overrides.max_drop_bytes {
+        cfg.max_drop_bytes = v;
+    }
+    if let Some(v) = overrides.max_total_bytes {
+        cfg.max_total_bytes = v;
+    }
+    if let Some(v) = overrides.max_claim_secs {
+        cfg.max_claim_secs = v;
+    }
+    if let Some(v) = overrides.unclaimed_ttl_secs {
+        cfg.unclaimed_ttl_secs = v;
+    }
+    if let Some(v) = overrides.max_batch_chunks {
+        cfg.max_batch_chunks = v;
+    }
+    if let Some(ref pk_arg) = overrides.license_pubkey {
+        cfg.license_pubkey = Some(parse_license_pubkey_arg(pk_arg)?);
+    }
+    if overrides.require_license {
+        cfg.require_license = true;
+    }
+    if let Some(v) = overrides.licensed_max_ttl_secs {
+        cfg.licensed_max_ttl_secs = v;
+    }
+
+    cfg.validate()?;
+    warn_if_privkey_mismatch(data_dir, cfg.license_pubkey);
+    Ok(cfg)
+}
+
+/// Checks if `{data_dir}/privkey.pem` exists and warns if its public key does not
+/// match the configured `license_pubkey`. Returns `true` if a mismatch was detected.
+pub fn warn_if_privkey_mismatch(data_dir: &Path, configured_pubkey: Option<[u8; 32]>) -> bool {
+    let priv_path = data_dir.join("privkey.pem");
+    let raw = match fs::read(&priv_path) {
+        Ok(b) => Zeroizing::new(b),
+        Err(_) => return false,
+    };
+    let der = if raw.starts_with(b"-----BEGIN") {
+        let Ok(s) = std::str::from_utf8(&raw) else {
+            return false;
+        };
+        match nulldrop_license::pem_to_der(s) {
+            Ok(d) => Zeroizing::new(d),
+            Err(_) => return false,
+        }
+    } else {
+        raw
+    };
+    let Ok(kp) = nulldrop_license::load_keypair_from_pkcs8_der(&der) else {
+        return false;
+    };
+    let actual_pk = ring::signature::KeyPair::public_key(&kp).as_ref();
+    let matches = configured_pubkey.is_some_and(|pk| pk.as_slice() == actual_pk);
+    if !matches {
+        eprintln!(
+            "warning: {} does not match configured license_pubkey",
+            priv_path.display()
+        );
+        tracing::warn!(event = "keypair_mismatch_warning");
+        return true;
+    }
+    false
 }
 
 /// Parse a license public key from either an unpadded base64url string,

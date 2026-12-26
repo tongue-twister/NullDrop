@@ -10,7 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use include_dir::{include_dir, Dir};
-use nulldrop_relay::config::parse_license_pubkey_arg;
+use nulldrop_relay::config::{load_config_with_file, RelayFlagOverrides};
 use nulldrop_relay::{
     admin_gc, admin_stats, init_tracing, serve, shutdown_signal, EmbeddedSource, FsSource,
     RelayConfig, WebSource,
@@ -178,33 +178,31 @@ pub struct RelayOverrides {
     pub licensed_max_ttl_secs: Option<u64>,
 }
 
-fn apply_overrides(config: &mut RelayConfig, overrides: &RelayOverrides) -> Result<(), String> {
-    config.bind = apply_port_override(&config.bind, overrides.port)?;
-    if let Some(v) = overrides.max_drop_bytes {
-        config.max_drop_bytes = v;
-    }
-    if let Some(v) = overrides.max_total_bytes {
-        config.max_total_bytes = v;
-    }
-    if let Some(v) = overrides.max_claim_secs {
-        config.max_claim_secs = v;
-    }
-    if let Some(v) = overrides.unclaimed_ttl_secs {
-        config.unclaimed_ttl_secs = v;
-    }
-    if let Some(v) = overrides.max_batch_chunks {
-        config.max_batch_chunks = v;
-    }
-    if let Some(ref pk_arg) = overrides.license_pubkey {
-        config.license_pubkey = Some(parse_license_pubkey_arg(pk_arg).map_err(|e| e.to_string())?);
-    }
-    if overrides.require_license {
-        config.require_license = true;
-    }
-    if let Some(v) = overrides.licensed_max_ttl_secs {
-        config.licensed_max_ttl_secs = v;
-    }
-    config.validate().map_err(|e| e.to_string())
+fn load_relay_config(
+    data_dir: &std::path::Path,
+    overrides: &RelayOverrides,
+) -> Result<RelayConfig, String> {
+    let base_bind = env::var("NULLDROP_BIND")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "127.0.0.1:8080".to_string());
+    let bind = if overrides.port.is_some() {
+        Some(apply_port_override(&base_bind, overrides.port)?)
+    } else {
+        None
+    };
+    let flag_overrides = RelayFlagOverrides {
+        bind,
+        max_drop_bytes: overrides.max_drop_bytes,
+        max_total_bytes: overrides.max_total_bytes,
+        max_claim_secs: overrides.max_claim_secs,
+        unclaimed_ttl_secs: overrides.unclaimed_ttl_secs,
+        max_batch_chunks: overrides.max_batch_chunks,
+        license_pubkey: overrides.license_pubkey.clone(),
+        require_license: overrides.require_license,
+        licensed_max_ttl_secs: overrides.licensed_max_ttl_secs,
+    };
+    load_config_with_file(data_dir, &flag_overrides).map_err(|e| e.to_string())
 }
 
 pub fn run_start(
@@ -213,18 +211,14 @@ pub fn run_start(
     portable: bool,
     background: bool,
 ) -> ExitCode {
-    let mut config = match RelayConfig::from_env() {
+    let data_dir = resolve_start_data_dir(portable);
+    let config = match load_relay_config(&data_dir, &overrides) {
         Ok(cfg) => cfg,
         Err(err) => {
             eprintln!("configuration error: {err}");
             return ExitCode::FAILURE;
         }
     };
-    if let Err(err) = apply_overrides(&mut config, &overrides) {
-        eprintln!("error: {err}");
-        return ExitCode::FAILURE;
-    }
-    config.data_dir = resolve_start_data_dir(portable);
 
     let (probe_addr, browser_url) = match probe_addr_and_browser_url(&config.bind) {
         Ok(v) => v,
@@ -489,17 +483,18 @@ pub fn run_relay_serve(overrides: RelayOverrides, detached: bool) -> ExitCode {
 
     init_tracing();
 
-    let mut config = match RelayConfig::from_env() {
+    let data_dir = env::var("NULLDROP_DATA_DIR")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("./data"));
+    let config = match load_relay_config(&data_dir, &overrides) {
         Ok(cfg) => cfg,
         Err(err) => {
             eprintln!("configuration error: {err}");
             return ExitCode::FAILURE;
         }
     };
-    if let Err(err) = apply_overrides(&mut config, &overrides) {
-        eprintln!("error: {err}");
-        return ExitCode::FAILURE;
-    }
 
     let web_source = resolve_web_source(&config);
     let rt = match tokio::runtime::Runtime::new() {

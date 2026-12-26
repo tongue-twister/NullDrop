@@ -4,7 +4,7 @@
 //! Never log raw drop_id, db_key, peer IP, or chunk bytes.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use axum::body::Body;
 use axum::extract::rejection::PathRejection;
@@ -20,7 +20,7 @@ use nulldrop_license::{
 use serde::{Deserialize, Serialize};
 
 use crate::clock::{format_rfc3339, Clock};
-use crate::config::{RelayConfig, MAX_CHUNK_BYTES};
+use crate::config::{LicenseRuntimeConfig, RelayConfig, MAX_CHUNK_BYTES};
 use crate::error::{ApiError, EmptyMeta, Envelope, ErrorBody};
 use crate::ids::parse_drop_id;
 use crate::ratelimit::{BucketKind, RateLimiter};
@@ -34,6 +34,8 @@ pub struct AppState {
     pub clock: Arc<dyn Clock>,
     pub rate_limiter: Arc<RateLimiter>,
     pub config: Arc<RelayConfig>,
+    pub license_config: Arc<RwLock<LicenseRuntimeConfig>>,
+    pub started_at: i64,
 }
 
 impl AppState {
@@ -42,11 +44,17 @@ impl AppState {
         let rate_limiter = Arc::new(RateLimiter::new_with_disabled(
             config.disable_ip_rate_limit,
         )?);
+        let license_config = Arc::new(RwLock::new(LicenseRuntimeConfig::from_relay_config(
+            &config,
+        )));
+        let started_at = clock.now_secs();
         Ok(Self {
             store,
             clock,
             rate_limiter,
             config: Arc::new(config),
+            license_config,
+            started_at,
         })
     }
 
@@ -102,7 +110,8 @@ pub fn build_router_with_web(
         .route(
             "/v1/drops/:id",
             axum::routing::delete(delete_drop).fallback(method_not_allowed_fallback),
-        );
+        )
+        .nest("/admin", crate::admin::admin_router(state.clone()));
 
     if let Some(source) = web_source {
         let src_root = Arc::clone(&source);
@@ -157,6 +166,8 @@ struct CapabilitiesResponse {
     max_drop_bytes: u64,
     max_total_bytes: u64,
     max_batch_chunks: u32,
+    admin_enabled: bool,
+    admin_auth_required: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -266,19 +277,34 @@ fn extract_peer_ip(
         .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
 }
 
-async fn get_capabilities(State(state): State<AppState>) -> Response {
-    let licensed_max_ttl_secs = if state.config.license_pubkey.is_some() {
-        state.config.licensed_max_ttl_secs
-    } else {
-        state.config.unclaimed_ttl_secs
+async fn get_capabilities(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
+) -> Response {
+    let (require_license, licensed_max_ttl_secs) = {
+        let cfg = state
+            .license_config
+            .read()
+            .expect("license_config lock poisoned");
+        let max_ttl = if cfg.license_pubkey.is_some() {
+            cfg.licensed_max_ttl_secs
+        } else {
+            state.config.unclaimed_ttl_secs
+        };
+        (cfg.require_license, max_ttl)
     };
+    let (admin_enabled, admin_auth_required) =
+        crate::admin::is_admin_enabled_for_request(&state, &headers, connect_info);
     Envelope::ok(CapabilitiesResponse {
-        require_license: state.config.require_license,
+        require_license,
         free_max_ttl_secs: state.config.unclaimed_ttl_secs,
         licensed_max_ttl_secs,
         max_drop_bytes: state.config.max_drop_bytes,
         max_total_bytes: state.config.max_total_bytes,
         max_batch_chunks: state.config.max_batch_chunks,
+        admin_enabled,
+        admin_auth_required,
     })
     .into_response()
 }
@@ -343,9 +369,21 @@ async fn post_drops(
         return Err(ApiError::BadRequest("ttl_secs must be >= 1".to_string()));
     }
 
+    let (cfg_pubkey, cfg_require_license, cfg_licensed_max_ttl) = {
+        let lic_cfg = state
+            .license_config
+            .read()
+            .map_err(|_| ApiError::Internal)?;
+        (
+            lic_cfg.license_pubkey,
+            lic_cfg.require_license,
+            lic_cfg.licensed_max_ttl_secs,
+        )
+    };
+
     let (effective_max_drop_bytes, effective_unclaimed_ttl, licensed, tier, license_burn) =
         if let Some(ref license_blob) = req.license {
-            let Some(pubkey) = state.config.license_pubkey else {
+            let Some(pubkey) = cfg_pubkey else {
                 tracing::info!(
                     event = "license_rejected",
                     reason = "invalid",
@@ -398,7 +436,7 @@ async fn post_drops(
                 ApiError::LicenseInvalid("invalid license expires_at".to_string())
             })?;
 
-            let max_ttl = payload.max_ttl_secs.min(state.config.licensed_max_ttl_secs);
+            let max_ttl = payload.max_ttl_secs.min(cfg_licensed_max_ttl);
             let effective_ttl = req.ttl_secs.unwrap_or(max_ttl).min(max_ttl);
             let burn = LicenseBurn {
                 id_hash_hex: id_hash_hex(&id_bytes),
@@ -411,7 +449,7 @@ async fn post_drops(
                 Some(payload.tier),
                 Some(burn),
             )
-        } else if state.config.require_license {
+        } else if cfg_require_license {
             tracing::info!(
                 event = "license_rejected",
                 reason = "required",
