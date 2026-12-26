@@ -317,11 +317,12 @@ Notes:
   CLI HTTP client paths (`send`, `receive`, `cancel`, and single-instance
   probes) continue to use `ureq` only.
 
-### 9.6 License crate (`crates/license`, v1.7.0)
+### 9.6 License crate (`crates/license`, v1.7.0 / library-only v1.8.0)
 
 The license crate (`crates/license`) provides shared Ed25519 license
-verification/parsing (`nulldrop_license` library) and the offline operator
-issuance CLI (`nulldrop-license` binary). It may depend on:
+signing/verification/parsing (`nulldrop_license` library); the operator CLI
+commands (`nulldrop license keygen|issue|check`) live in `crates/cli`. It may
+depend on:
 
     ring       0.17.x (already present in Cargo.lock via rustls)
     serde      (workspace, features: derive)
@@ -331,7 +332,6 @@ issuance CLI (`nulldrop-license` binary). It may depend on:
     getrandom  (workspace)
     zeroize    (workspace)
     thiserror  (workspace)
-    clap       (workspace)
 
 Any addition to §9.1, §9.2, §9.3, §9.4, §9.5, or §9.6 requires a human-approved
 change to this section, a `Cargo.lock` or `web/package-lock.json` diff

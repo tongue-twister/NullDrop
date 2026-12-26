@@ -64,7 +64,11 @@ On error:
 | `400` | `BAD_REQUEST` | Malformed request, invalid `drop_id`, or invalid JSON/query |
 | `400` | `POW_INVALID` | PoW solution malformed or does not meet challenge difficulty |
 | `400` | `POW_EXPIRED` | PoW challenge unknown, expired, or already used |
+| `400` | `ADMIN_NO_PRIVKEY` | Admin license issuance requested but `{data_dir}/privkey.pem` is missing |
+| `400` | `ADMIN_INVALID_CONFIG` | Invalid admin configuration update (e.g. `require_license=true` without pubkey, or TTL out of range) |
 | `401` | `LICENSE_REQUIRED` | Relay requires a license (`NULLDROP_REQUIRE_LICENSE=true`) and none was provided |
+| `401` | `ADMIN_AUTH_REQUIRED` | Missing or invalid `Authorization: Bearer` token for `/admin/*` |
+| `403` | `ADMIN_ORIGIN_MISMATCH` | `Origin` header host[:port] does not match `Host` header on `/admin/*` |
 | `403` | `LICENSE_INVALID` | License signature invalid, blob malformed, or relay has no license pubkey configured |
 | `403` | `LICENSE_EXPIRED` | License `expires_at` is in the past |
 | `403` | `LICENSE_NOT_YET_VALID` | License `not_before` is in the future |
@@ -202,12 +206,18 @@ no rate limiting.
       "licensed_max_ttl_secs": 7776000,
       "max_drop_bytes": 104857600,
       "max_total_bytes": 10737418240,
-      "max_batch_chunks": 64
+      "max_batch_chunks": 64,
+      "admin_enabled": true,
+      "admin_auth_required": false
     },
     "error": null,
     "meta": {}
   }
   ```
+  `admin_enabled` is computed per-request (`true` when `NULLDROP_ADMIN_TOKEN` is
+  set, or when the request arrives from loopback with `NULLDROP_TRUST_PROXY=false`
+  and no proxy headers; `false` behind a proxy without a token).
+  `admin_auth_required` is `true` when `NULLDROP_ADMIN_TOKEN` is set.
 
 ### 3.2 `POST /v1/drops`
 Creates a new drop in state `uploading`.
@@ -626,3 +636,107 @@ ndl1.<payload_b64>.<sig_b64>
   duplicate `license_id_hash` rolls back and returns `403 LICENSE_USED`.
 - `used_licenses` rows survive drop deletion (no `ON DELETE CASCADE`) and are
   pruned by `sweep_expired` only after `expires_at + 3600`.
+
+---
+
+## 8. Admin API (operator, v1.8.0+)
+
+All `/admin/*` routes enforce:
+- **Authentication:** `Authorization: Bearer <token>` matching
+  `NULLDROP_ADMIN_TOKEN` (constant-time via `subtle::ConstantTimeEq`), **OR**
+  localhost auto-allow ONLY when (`NULLDROP_ADMIN_TOKEN` is unset AND
+  `NULLDROP_TRUST_PROXY=false` AND TCP peer IP is loopback AND none of
+  `X-Forwarded-For`, `Forwarded`, or `X-Real-IP` headers are present). If
+  `ConnectInfo` is absent, requests fail closed (`403`).
+- **CSRF / Origin check:** If an `Origin` header is present, its `host[:port]`
+  (ignoring scheme) MUST match the `Host` header; mismatch returns
+  `403 ADMIN_ORIGIN_MISMATCH`.
+- **Headers:** No CORS `Access-Control-Allow-*` headers are ever emitted on
+  `/admin/*`. `Cache-Control: no-store` is set on all `/admin/*` responses.
+- **Body limit:** 4 KiB (`MAX_JSON_BODY_BYTES`).
+- **Logging:** Never log admin tokens, private keys, or issued license blobs.
+
+### 8.1 `GET /admin/status`
+Returns relay status, license configuration, drop counts, storage usage, and
+build version:
+```json
+{
+  "data": {
+    "uptime_secs": 120,
+    "port": 8080,
+    "license_config": {
+      "configured": true,
+      "require_license": false,
+      "licensed_max_ttl_secs": 7776000,
+      "pubkey": "<43-char base64url or null>"
+    },
+    "drops": { "total": 1, "ready": 1, "claimed": 0, "uploading": 0 },
+    "storage": { "used_bytes": 65592, "max_bytes": 10737418240 },
+    "build": { "version": "1.8.0" }
+  },
+  "error": null,
+  "meta": {}
+}
+```
+
+### 8.2 `POST /admin/keygen`
+Generates a new Ed25519 license signing keypair.
+- If `{data_dir}/privkey.pem` exists, renames it to
+  `{data_dir}/privkey.pem.bak-<unix_ts>` first.
+- Writes new PKCS#8 PEM to `{data_dir}/privkey.pem` (`0600` on Unix).
+- Persists `license_pubkey` to `{data_dir}/relay.json` (`0600` on Unix, atomic)
+  and hot-reloads the in-memory `LicenseRuntimeConfig`.
+- Response `200 OK`: `{"data":{"pubkey":"<43-char base64url>"},"error":null,"meta":{}}`.
+- Log: `event="admin_keygen"`, `ts`, `status` (no key material).
+
+### 8.3 `POST /admin/issue`
+Issues a single-use Ed25519-signed license using `{data_dir}/privkey.pem`.
+- Request body (all fields required):
+  `{"tier":"pro","max_ttl_secs":7776000,"max_drop_bytes":26843545600,"valid_days":30,"max_uses":1}`
+- Validation: missing `privkey.pem` -> `400 ADMIN_NO_PRIVKEY`; `max_uses != 1`
+  -> `400 BAD_REQUEST`; `valid_days` outside `1..=3650` -> `400 BAD_REQUEST`;
+  `max_ttl_secs > licensed_max_ttl_secs` -> `400 BAD_REQUEST`
+  (`"max_ttl exceeds relay's licensed max"`).
+- Response `200 OK`: `{"data":{"blob":"ndl1.<...>.<...>","payload":{...}},"error":null,"meta":{}}`.
+- Log: `event="admin_issue_license"`, `ts`, `tier`, `ttl_secs`, `max_bytes`,
+  `valid_days`, `status` (never blob or license ID).
+
+### 8.4 `POST /admin/config`
+Updates `{data_dir}/relay.json` and hot-reloads `LicenseRuntimeConfig`.
+- Request body: `{"require_license": bool?, "licensed_max_ttl_secs": u64?}`
+- Validation: `require_license=true` requires a configured `license_pubkey`
+  (else `400 ADMIN_INVALID_CONFIG`); `licensed_max_ttl_secs` must be in
+  `1..=31536000` (else `400 ADMIN_INVALID_CONFIG`).
+- Response `200 OK`:
+  `{"data":{"require_license":bool,"licensed_max_ttl_secs":u64},"error":null,"meta":{}}`.
+- Log: `event="admin_config_update"`, `ts`, `fields_changed`, `status`.
+
+### 8.5 `GET /admin/drops`
+Lists stored drop metadata ordered by `expires_at DESC` (default `limit=100`,
+max `1000` via `?limit=N`).
+- Response `200 OK`:
+  ```json
+  {
+    "data": {
+      "drops": [
+        {
+          "db_key": "<64-char hex>",
+          "state": "uploading|ready|claimed",
+          "chunk_count": 2,
+          "total_bytes": 66048,
+          "expires_at": "2026-12-28T00:00:00Z",
+          "claimed_at": null
+        }
+      ]
+    },
+    "error": null,
+    "meta": {}
+  }
+  ```
+
+### 8.6 `DELETE /admin/drops/:db_key`
+Deletes a drop and its blob immediately by full 64-char hex `db_key`.
+- Response `200 OK`: `{"data":{"deleted":true},"error":null,"meta":{}}`.
+- Missing drop -> `404 DROP_NOT_FOUND`.
+- Log: `event="admin_drop_delete"`, `ts`, `log_id` (first 16 hex of `db_key`),
+  `status`.

@@ -269,6 +269,9 @@ check the binary before running it:
 | `nulldrop relay serve [--port N] [--max-drop-bytes N] [--max-total-bytes N] [--max-claim-secs N] [--unclaimed-ttl-secs N]` | Run the relay only (headless server mode, used by Docker) |
 | `nulldrop relay admin stats` | Print relay statistics |
 | `nulldrop relay admin gc` | Run garbage collection of expired drops |
+| `nulldrop license keygen [--out-priv PATH] [--out-pub PATH]` | Generate an Ed25519 license signing keypair (`0600` private key PEM) |
+| `nulldrop license issue --privkey PATH --tier NAME --max-ttl DUR --max-drop-bytes N [--valid-days N] [--max-uses N] [--id B64URL] [--out PATH]` | Issue a single-use Ed25519-signed license blob |
+| `nulldrop license check <blob> --pubkey <val>` | Offline-verify a license blob (honors global `--json`) |
 
 Flags for `send` / `receive` / `cancel` (`--host`, `--json`, `--tor`, `--tor-proxy` are global):
 

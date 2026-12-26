@@ -95,6 +95,36 @@ reject batch requests (up to ~4.2 MiB with default
 - For severe abuse: temporarily lower `NULLDROP_MAX_TOTAL_BYTES` to force
   expiry of old drops
 
+## Web admin panel (v1.8.0+)
+
+The relay includes a built-in web admin panel for keypair generation, license
+issuance, live configuration updates, and drop management:
+
+- **Localhost access:** Open `http://localhost:8080` on the same machine and
+  click the **Admin** tab (shown automatically on loopback when
+  `NULLDROP_TRUST_PROXY=false` and `NULLDROP_ADMIN_TOKEN` is unset).
+- **Setup flow:** Click **Generate keypair** (writes `{data_dir}/privkey.pem`
+  with `0600` permissions and persists `license_pubkey` to
+  `{data_dir}/relay.json`), issue licenses from the **Issue license** form, and
+  toggle `require_license` or `licensed_max_ttl_secs` live under
+  **Configuration** (no restart required).
+- **Remote admin access:** Set `NULLDROP_ADMIN_TOKEN` to a random token with at
+  least 32 bytes of entropy (e.g., `openssl rand -hex 32`). Paste it into the
+  Admin tab prompt when requested (stored in JS memory only, cleared on reload).
+- **Behind a reverse proxy (Caddy/nginx):** Localhost auto-allow is **disabled**
+  whenever `NULLDROP_TRUST_PROXY=true` or proxy headers (`X-Forwarded-For`,
+  `Forwarded`, `X-Real-IP`) are present. `NULLDROP_ADMIN_TOKEN` is **mandatory**
+  for admin access behind any proxy.
+- **Backup the private key:** Copy `{data_dir}/privkey.pem` to encrypted
+  off-box storage. If lost, existing issued licenses cannot be re-verified
+  after regenerating.
+- **Rotate keypair:** Click **Regenerate keypair** in the Admin tab (moves the
+  existing key to `privkey.pem.bak-<unix_ts>` and updates `relay.json`). All
+  previously issued licenses become invalid and must be reissued to active
+  buyers.
+
+See [`docs/OPERATIONS.md`](OPERATIONS.md) for the day-to-day operator runbook.
+
 ## Licenses (v1.7.0+)
 
 Hosted relays can accept Ed25519-signed single-use licenses (`ndl1.<payload>.<sig>`)
@@ -103,13 +133,13 @@ self-hosted relays remain license-free by default.
 
 ### Keypair generation
 
-Generate a dedicated Ed25519 keypair with `nulldrop-license`:
+Generate a dedicated Ed25519 keypair with `nulldrop license keygen`:
 
 ```sh
-nulldrop-license keygen --out-priv /etc/nulldrop/license-privkey.pem --out-pub /etc/nulldrop/license-pubkey.txt
+nulldrop license keygen --out-priv privkey.pem --out-pub pubkey.txt
 ```
 
-- Keep `license-privkey.pem` offline or on a separate issuance host (`chmod 0600`).
+- Keep `privkey.pem` offline or on a separate issuance host (`chmod 0600`).
   Never commit private keys to git.
 - **Environment separation:** Operators MUST generate and use distinct Ed25519
   keypairs per environment (e.g., staging vs. production) so staging or test
@@ -117,12 +147,14 @@ nulldrop-license keygen --out-priv /etc/nulldrop/license-privkey.pem --out-pub /
 
 ### Relay configuration
 
-Set the public key and optional enforcement env vars on the relay:
+Set the public key and optional enforcement env vars on the relay (or persist
+them in `{data_dir}/relay.json` via the Admin panel; precedence:
+flag > env > file > default):
 
 ```sh
-NULLDROP_LICENSE_PUBKEY=@/etc/nulldrop/license-pubkey.txt   # or raw 43-char base64url string
-NULLDROP_REQUIRE_LICENSE=false                              # true to require licenses for all drops
-NULLDROP_LICENSED_MAX_TTL_SECS=7776000                      # 90 days max (range 1..=31536000)
+NULLDROP_LICENSE_PUBKEY=@/etc/nulldrop/pubkey.txt   # or raw 43-char base64url string
+NULLDROP_REQUIRE_LICENSE=false                      # true to require licenses for all drops
+NULLDROP_LICENSED_MAX_TTL_SECS=7776000              # 90 days max (range 1..=31536000)
 ```
 
 Equivalent CLI flags are also available on `nulldrop start`,
@@ -132,20 +164,20 @@ Equivalent CLI flags are also available on `nulldrop start`,
 ### Issuing a license
 
 ```sh
-nulldrop-license issue \
-  --privkey /etc/nulldrop/license-privkey.pem \
+nulldrop license issue \
+  --privkey privkey.pem \
   --tier pro \
   --max-ttl 90d \
   --max-drop-bytes 26843545600 \
   --valid-days 30 \
-  --out license.txt
+  --out mylicense.txt
 ```
 
 Verify a license offline before distributing it:
 
 ```sh
-nulldrop-license check @license.txt --pubkey @/etc/nulldrop/license-pubkey.txt
+nulldrop license check @mylicense.txt --pubkey @pubkey.txt
 ```
 
-Distribute the license blob out-of-band (e.g., Signal/Monero). Automated
-payment integration is planned for v1.8.0.
+Distribute the license blob out-of-band (e.g., Signal/Monero). See
+[`docs/OPERATIONS.md`](OPERATIONS.md) for the full sales and support workflow.

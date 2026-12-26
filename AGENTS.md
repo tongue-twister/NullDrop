@@ -33,7 +33,7 @@ A file is claimed once, with a short grace period, then deleted.
 - `crates/crypto/`: chunked AEAD, HKDF, nonce, padding. No I/O.
 - `crates/relay/`: blind storage, claim state machine, TTL, rate limits.
 - `crates/cli/`: nulldrop send / receive.
-- `crates/license/`: Ed25519 license library and `nulldrop-license` operator CLI.
+- `crates/license/`: Ed25519 license signing/verification library (CLI commands live in `crates/cli`).
 - `web/`: browser client. Key lives in URL fragment, never sent.
 - `docs/`: THREAT_MODEL.md, FORMAT.md, API.md are normative.
 
@@ -77,6 +77,11 @@ A file is claimed once, with a short grace period, then deleted.
     parsing the payload JSON. Invalid signature -> 403 LICENSE_INVALID
     before any DB access. `used_licenses` stores `id_hash`
     (`SHA-256("nulldrop/v1/license-id" || id_bytes)`), never raw `id`.
+11. Admin endpoints (/admin/*) MUST require either a valid Bearer token
+    (NULLDROP_ADMIN_TOKEN) OR localhost auto-allow (only when token unset
+    AND trust_proxy=false AND socket peer is loopback AND no proxy headers
+    present). Origin header must match Host header. Never set CORS allow
+    headers on /admin/*.
 
 ## Testing standards
 - Crypto and relay modules: >= 80% line coverage, known-answer vectors.
