@@ -984,6 +984,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nulldrop-loadtest"
+version = "1.11.0"
+dependencies = [
+ "clap",
+]
+
+[[package]]
 name = "nulldrop-relay"
 version = "1.11.0"
 dependencies = [
