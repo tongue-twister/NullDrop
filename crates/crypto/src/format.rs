@@ -5,17 +5,21 @@ use thiserror::Error;
 
 pub const MAGIC: [u8; 4] = *b"NDRP";
 pub const VERSION: u8 = 0x01;
+pub const VERSION_V2: u8 = 0x02;
 pub const CHUNK_SIZE: u32 = 65_536;
 pub const SALT_LEN: usize = 20;
 pub const NONCE_PREFIX_LEN: usize = 7;
 pub const TAG_LEN: usize = 16;
 pub const HEADER_LEN: usize = 40;
+pub const MAX_METADATA_BYTES: usize = 4096;
+pub const METADATA_LEN_SIZE: usize = 4;
 
 pub const NONCE_PREFIX_OFFSET: usize = 32;
 pub const RESERVED_OFFSET: usize = 28;
 pub const RESERVED2_OFFSET: usize = 39;
 
 pub const HKDF_INFO: &[u8] = b"nulldrop/v1/segment";
+pub const HKDF_INFO_V2: &[u8] = b"nulldrop/v2/segment";
 
 #[derive(Debug, Error)]
 pub enum FormatError {
@@ -41,6 +45,14 @@ pub enum FormatError {
     /// The uint64 length prefix exceeds the total decrypted plaintext.
     #[error("length prefix invalid")]
     LengthPrefixInvalid,
+
+    /// v2 metadata exceeds `MAX_METADATA_BYTES` (4096 bytes).
+    #[error("metadata length exceeds maximum ({0} > {1})")]
+    MetadataTooLarge(usize, usize),
+
+    /// v2 metadata bytes are not valid UTF-8.
+    #[error("metadata is not valid UTF-8")]
+    MetadataInvalidUtf8,
 
     #[error("io: {0}")]
     Io(#[from] std::io::Error),

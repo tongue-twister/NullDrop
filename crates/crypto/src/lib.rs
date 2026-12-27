@@ -6,6 +6,7 @@
 
 pub mod format;
 mod incremental;
+pub mod metadata;
 pub mod password;
 mod stream;
 #[cfg(target_arch = "wasm32")]
@@ -13,12 +14,17 @@ mod wasm;
 
 pub use format::FormatError;
 pub use incremental::{StreamOpener, StreamSealer};
+pub use metadata::{
+    open_stream_auto, open_stream_v2, seal_stream_v2, validate_metadata_bytes, WireVersion,
+};
 pub use password::{
     derive_wrapping_key, unwrap_dek_with_password, wrap_dek_with_password,
     wrap_dek_with_password_and_salt, PasswordError, WRAPPED_DEK_LEN, WRAP_AAD_PREFIX,
 };
 pub use stream::{generate_file_key, open_stream, seal_stream};
 
+#[cfg(feature = "test-vectors")]
+pub use metadata::seal_stream_v2_deterministic;
 #[cfg(feature = "test-vectors")]
 pub use stream::seal_stream_deterministic;
 

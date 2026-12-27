@@ -132,6 +132,70 @@ impl WasmStreamSealer {
     }
 }
 
+#[wasm_bindgen(js_name = StreamSealerV2)]
+pub struct WasmStreamSealerV2 {
+    inner: StreamSealer,
+}
+
+#[wasm_bindgen(js_class = StreamSealerV2)]
+impl WasmStreamSealerV2 {
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        key: &[u8],
+        total_plaintext_len: f64,
+        metadata_json: &str,
+    ) -> Result<WasmStreamSealerV2, JsValue> {
+        let key_arr = Zeroizing::new(
+            <[u8; 32]>::try_from(key).map_err(|_| JsValue::from_str("key must be 32 bytes"))?,
+        );
+        if !total_plaintext_len.is_finite()
+            || total_plaintext_len < 0.0
+            || total_plaintext_len > MAX_SAFE_INTEGER_F64
+            || total_plaintext_len.fract() != 0.0
+        {
+            return Err(JsValue::from_str("invalid plaintext length"));
+        }
+        let len_u64 = total_plaintext_len as u64;
+        let inner = StreamSealer::new_v2(&key_arr, len_u64, metadata_json.as_bytes())
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        Ok(WasmStreamSealerV2 { inner })
+    }
+
+    #[wasm_bindgen(js_name = totalWireBytes)]
+    pub fn total_wire_bytes(&self) -> f64 {
+        self.inner.total_wire_bytes() as f64
+    }
+
+    #[wasm_bindgen(js_name = totalChunks)]
+    pub fn total_chunks(&self) -> u32 {
+        self.inner.total_chunks()
+    }
+
+    #[wasm_bindgen(js_name = nextPlaintextNeeded)]
+    pub fn next_plaintext_needed(&self) -> usize {
+        self.inner.next_plaintext_needed()
+    }
+
+    #[wasm_bindgen(js_name = isDone)]
+    pub fn is_done(&self) -> bool {
+        self.inner.is_done()
+    }
+
+    #[wasm_bindgen(js_name = nextIsFinal)]
+    pub fn next_is_final(&self) -> bool {
+        self.inner.next_is_final()
+    }
+
+    #[wasm_bindgen(js_name = sealNextChunk)]
+    pub fn seal_next_chunk(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, JsValue> {
+        let (chunk, _is_final) = self
+            .inner
+            .seal_next_chunk(plaintext)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        Ok(chunk)
+    }
+}
+
 #[wasm_bindgen(js_name = StreamOpener)]
 pub struct WasmStreamOpener {
     inner: StreamOpener,
@@ -164,6 +228,19 @@ impl WasmStreamOpener {
     #[wasm_bindgen(js_name = isDone)]
     pub fn is_done(&self) -> bool {
         self.inner.is_done()
+    }
+
+    #[wasm_bindgen(js_name = wireVersion)]
+    pub fn wire_version(&self) -> u8 {
+        self.inner.wire_version()
+    }
+
+    #[wasm_bindgen(js_name = metadataJson)]
+    pub fn metadata_json(&self) -> Option<String> {
+        self.inner
+            .metadata_bytes()
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .map(ToString::to_string)
     }
 }
 

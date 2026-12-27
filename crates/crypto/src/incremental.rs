@@ -1,14 +1,21 @@
 //! Stateful, chunk-by-chunk STREAM sealer and opener with O(chunk) memory.
-//! Normative spec: docs/FORMAT.md.
+//! Supports wire format v1 and v2 (docs/FORMAT.md §1–§7, §10).
 
 use aes_gcm::aead::{Aead, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use zeroize::Zeroizing;
 
-use crate::format::{FormatError, CHUNK_SIZE, HEADER_LEN, NONCE_PREFIX_LEN, SALT_LEN, TAG_LEN};
+use crate::format::{
+    FormatError, CHUNK_SIZE, HEADER_LEN, MAX_METADATA_BYTES, NONCE_PREFIX_LEN, SALT_LEN, TAG_LEN,
+    VERSION, VERSION_V2,
+};
+use crate::metadata::{
+    build_preamble_v2, compute_pad_len_v2, derive_cipher_for_version, validate_metadata_bytes,
+    validate_preamble_any, V2_FIXED_PREFIX_SIZE,
+};
 use crate::stream::{
     build_nonce, build_preamble, compute_pad_len, csprng_io_error, derive_cipher,
-    is_all_zero_nonce_prefix, validate_preamble, FRAME_MAX_LEN, LEN_PREFIX_SIZE,
+    is_all_zero_nonce_prefix, FRAME_MAX_LEN, LEN_PREFIX_SIZE,
 };
 
 /// Stateful incremental sealer producing chunk 0 = `preamble || frame_0`
@@ -17,33 +24,34 @@ pub struct StreamSealer {
     cipher: Aes256Gcm,
     preamble: [u8; HEADER_LEN],
     nonce_prefix: [u8; NONCE_PREFIX_LEN],
+    wire_version: u8,
     original_len: u64,
+    metadata_len: u32,
+    prefix_bytes: Vec<u8>,
+    prefix_pos: usize,
     total_chunks: u32,
     total_wire_bytes: u64,
     chunk_idx: u32,
-    len_prefix_pos: usize,
     file_bytes_remaining: u64,
     remaining_total: u64,
 }
 
 impl StreamSealer {
-    /// Creates a new sealer with a fresh random 20-byte salt and non-zero 7-byte nonce prefix.
+    /// Creates a new v1 sealer with a fresh random 20-byte salt and non-zero 7-byte nonce prefix.
     pub fn new(key: &[u8; 32], original_len: u64) -> Result<Self, FormatError> {
-        let mut salt = [0u8; SALT_LEN];
-        getrandom::getrandom(&mut salt).map_err(csprng_io_error)?;
-
-        let mut nonce_prefix = [0u8; NONCE_PREFIX_LEN];
-        loop {
-            getrandom::getrandom(&mut nonce_prefix).map_err(csprng_io_error)?;
-            if !is_all_zero_nonce_prefix(&nonce_prefix) {
-                break;
-            }
-        }
-
-        Self::init(key, original_len, salt, nonce_prefix)
+        let (salt, nonce_prefix) = random_salt_and_nonce_prefix()?;
+        Self::init_v1(key, original_len, salt, nonce_prefix)
     }
 
-    /// Deterministic constructor for KAT vector cross-checking.
+    /// Creates a new v2 sealer with encrypted metadata (`<= 4096` valid UTF-8 bytes)
+    /// and a fresh random 20-byte salt and non-zero 7-byte nonce prefix.
+    pub fn new_v2(key: &[u8; 32], original_len: u64, metadata: &[u8]) -> Result<Self, FormatError> {
+        validate_metadata_bytes(metadata)?;
+        let (salt, nonce_prefix) = random_salt_and_nonce_prefix()?;
+        Self::init_v2(key, original_len, metadata, salt, nonce_prefix)
+    }
+
+    /// Deterministic v1 constructor for KAT vector cross-checking.
     #[cfg(feature = "test-vectors")]
     pub fn new_deterministic(
         key: &[u8; 32],
@@ -51,10 +59,22 @@ impl StreamSealer {
         salt: [u8; SALT_LEN],
         nonce_prefix: [u8; NONCE_PREFIX_LEN],
     ) -> Result<Self, FormatError> {
-        Self::init(key, original_len, salt, nonce_prefix)
+        Self::init_v1(key, original_len, salt, nonce_prefix)
     }
 
-    fn init(
+    /// Deterministic v2 constructor for KAT vector cross-checking.
+    #[cfg(feature = "test-vectors")]
+    pub fn new_v2_deterministic(
+        key: &[u8; 32],
+        original_len: u64,
+        metadata: &[u8],
+        salt: [u8; SALT_LEN],
+        nonce_prefix: [u8; NONCE_PREFIX_LEN],
+    ) -> Result<Self, FormatError> {
+        Self::init_v2(key, original_len, metadata, salt, nonce_prefix)
+    }
+
+    fn init_v1(
         key: &[u8; 32],
         original_len: u64,
         salt: [u8; SALT_LEN],
@@ -68,6 +88,7 @@ impl StreamSealer {
         let cipher = derive_cipher(key, &salt)?;
         let pad_len = compute_pad_len(original_len)?;
 
+        let prefix_bytes = original_len.to_be_bytes().to_vec();
         let total_plaintext_len = (LEN_PREFIX_SIZE as u64)
             .checked_add(original_len)
             .and_then(|v| v.checked_add(pad_len))
@@ -86,17 +107,73 @@ impl StreamSealer {
             cipher,
             preamble,
             nonce_prefix,
+            wire_version: VERSION,
             original_len,
+            metadata_len: 0,
+            prefix_bytes,
+            prefix_pos: 0,
             total_chunks,
             total_wire_bytes,
             chunk_idx: 0,
-            len_prefix_pos: 0,
             file_bytes_remaining: original_len,
             remaining_total: total_plaintext_len,
         })
     }
 
-    /// Resumes an interrupted sealing session at `start_chunk_idx` using the
+    fn init_v2(
+        key: &[u8; 32],
+        original_len: u64,
+        metadata: &[u8],
+        salt: [u8; SALT_LEN],
+        nonce_prefix: [u8; NONCE_PREFIX_LEN],
+    ) -> Result<Self, FormatError> {
+        validate_metadata_bytes(metadata)?;
+        if is_all_zero_nonce_prefix(&nonce_prefix) {
+            return Err(FormatError::HeaderNoncePrefixZero);
+        }
+
+        let metadata_len = metadata.len() as u32;
+        let preamble = build_preamble_v2(&salt, &nonce_prefix);
+        let cipher = derive_cipher_for_version(key, &salt, VERSION_V2)?;
+        let pad_len = compute_pad_len_v2(original_len, metadata_len)?;
+
+        let mut prefix_bytes = Vec::with_capacity(V2_FIXED_PREFIX_SIZE + metadata.len());
+        prefix_bytes.extend_from_slice(&original_len.to_be_bytes());
+        prefix_bytes.extend_from_slice(&metadata_len.to_be_bytes());
+        prefix_bytes.extend_from_slice(metadata);
+
+        let total_plaintext_len = (prefix_bytes.len() as u64)
+            .checked_add(original_len)
+            .and_then(|v| v.checked_add(pad_len))
+            .ok_or(FormatError::LengthPrefixInvalid)?;
+        let chunk_size_u64 = u64::from(CHUNK_SIZE);
+        let total_chunks_u64 = total_plaintext_len.div_ceil(chunk_size_u64);
+        let total_chunks =
+            u32::try_from(total_chunks_u64).map_err(|_| FormatError::LengthPrefixInvalid)?;
+
+        let total_wire_bytes = (HEADER_LEN as u64)
+            .checked_add(total_plaintext_len)
+            .and_then(|v| v.checked_add((TAG_LEN as u64).checked_mul(total_chunks_u64)?))
+            .ok_or(FormatError::LengthPrefixInvalid)?;
+
+        Ok(Self {
+            cipher,
+            preamble,
+            nonce_prefix,
+            wire_version: VERSION_V2,
+            original_len,
+            metadata_len,
+            prefix_bytes,
+            prefix_pos: 0,
+            total_chunks,
+            total_wire_bytes,
+            chunk_idx: 0,
+            file_bytes_remaining: original_len,
+            remaining_total: total_plaintext_len,
+        })
+    }
+
+    /// Resumes an interrupted v1 sealing session at `start_chunk_idx` using the
     /// persisted `salt` and `nonce_prefix` from the original `StreamSealer`.
     pub fn resume(
         key: &[u8; 32],
@@ -105,7 +182,29 @@ impl StreamSealer {
         nonce_prefix: [u8; NONCE_PREFIX_LEN],
         start_chunk_idx: u32,
     ) -> Result<Self, FormatError> {
-        let mut sealer = Self::init(key, original_len, salt, nonce_prefix)?;
+        let sealer = Self::init_v1(key, original_len, salt, nonce_prefix)?;
+        Self::fast_forward(sealer, start_chunk_idx)
+    }
+
+    /// Resumes an interrupted v2 sealing session at `start_chunk_idx` using the
+    /// persisted `metadata`, `salt`, and `nonce_prefix`.
+    ///
+    /// Note: `metadata` may be any valid UTF-8 bytes of length `metadata_len`
+    /// when `start_chunk_idx > 0` (chunk 0 was already sealed and uploaded),
+    /// or the exact original metadata bytes when `start_chunk_idx == 0`.
+    pub fn resume_v2(
+        key: &[u8; 32],
+        original_len: u64,
+        metadata: &[u8],
+        salt: [u8; SALT_LEN],
+        nonce_prefix: [u8; NONCE_PREFIX_LEN],
+        start_chunk_idx: u32,
+    ) -> Result<Self, FormatError> {
+        let sealer = Self::init_v2(key, original_len, metadata, salt, nonce_prefix)?;
+        Self::fast_forward(sealer, start_chunk_idx)
+    }
+
+    fn fast_forward(mut sealer: Self, start_chunk_idx: u32) -> Result<Self, FormatError> {
         if start_chunk_idx > sealer.total_chunks {
             return Err(FormatError::ChunkAuth);
         }
@@ -113,20 +212,31 @@ impl StreamSealer {
             return Ok(sealer);
         }
 
+        let prefix_len = sealer.prefix_bytes.len();
         let total_plaintext_len = sealer.remaining_total;
         let skipped_plaintext = u64::from(start_chunk_idx)
             .checked_mul(u64::from(CHUNK_SIZE))
             .ok_or(FormatError::ChunkAuth)?
             .min(total_plaintext_len);
         let skipped_file = skipped_plaintext
-            .saturating_sub(LEN_PREFIX_SIZE as u64)
-            .min(original_len);
+            .saturating_sub(prefix_len as u64)
+            .min(sealer.original_len);
 
         sealer.chunk_idx = start_chunk_idx;
-        sealer.len_prefix_pos = LEN_PREFIX_SIZE;
-        sealer.file_bytes_remaining = original_len - skipped_file;
+        sealer.prefix_pos = prefix_len;
+        sealer.file_bytes_remaining = sealer.original_len - skipped_file;
         sealer.remaining_total = total_plaintext_len - skipped_plaintext;
         Ok(sealer)
+    }
+
+    /// Returns the wire format version (`1` or `2`).
+    pub fn wire_version(&self) -> u8 {
+        self.wire_version
+    }
+
+    /// Returns the v2 metadata length in bytes (`0` for v1 or empty v2 metadata).
+    pub fn metadata_len(&self) -> u32 {
+        self.metadata_len
     }
 
     /// Returns the 20-byte per-stream HKDF salt.
@@ -177,8 +287,8 @@ impl StreamSealer {
             return 0;
         }
         let this_len = self.remaining_total.min(u64::from(CHUNK_SIZE)) as usize;
-        let len_prefix_here = (LEN_PREFIX_SIZE - self.len_prefix_pos).min(this_len);
-        let space_for_file = this_len - len_prefix_here;
+        let prefix_here = (self.prefix_bytes.len() - self.prefix_pos).min(this_len);
+        let space_for_file = this_len - prefix_here;
         self.file_bytes_remaining.min(space_for_file as u64) as usize
     }
 
@@ -204,12 +314,11 @@ impl StreamSealer {
         let mut chunk_buf = Zeroizing::new(vec![0u8; this_len]);
         let mut offset = 0usize;
 
-        if self.len_prefix_pos < LEN_PREFIX_SIZE && offset < this_len {
-            let len_prefix = self.original_len.to_be_bytes();
-            let take = (LEN_PREFIX_SIZE - self.len_prefix_pos).min(this_len - offset);
+        if self.prefix_pos < self.prefix_bytes.len() && offset < this_len {
+            let take = (self.prefix_bytes.len() - self.prefix_pos).min(this_len - offset);
             chunk_buf[offset..offset + take]
-                .copy_from_slice(&len_prefix[self.len_prefix_pos..self.len_prefix_pos + take]);
-            self.len_prefix_pos += take;
+                .copy_from_slice(&self.prefix_bytes[self.prefix_pos..self.prefix_pos + take]);
+            self.prefix_pos += take;
             offset += take;
         }
 
@@ -252,45 +361,66 @@ impl StreamSealer {
     }
 }
 
-/// Stateful incremental opener validating the 40-byte preamble and decrypting
-/// frames `0..N-1` in order with O(chunk) memory.
+fn random_salt_and_nonce_prefix() -> Result<([u8; SALT_LEN], [u8; NONCE_PREFIX_LEN]), FormatError> {
+    let mut salt = [0u8; SALT_LEN];
+    getrandom::getrandom(&mut salt).map_err(csprng_io_error)?;
+
+    let mut nonce_prefix = [0u8; NONCE_PREFIX_LEN];
+    loop {
+        getrandom::getrandom(&mut nonce_prefix).map_err(csprng_io_error)?;
+        if !is_all_zero_nonce_prefix(&nonce_prefix) {
+            break;
+        }
+    }
+    Ok((salt, nonce_prefix))
+}
+
+/// Stateful incremental opener validating the 40-byte preamble (auto-detecting
+/// wire format v1 and v2) and decrypting frames `0..N-1` in order with O(chunk) memory.
 pub struct StreamOpener {
     cipher: Aes256Gcm,
     preamble: [u8; HEADER_LEN],
     nonce_prefix: [u8; NONCE_PREFIX_LEN],
+    wire_version: u8,
     expected_index: u32,
     done: bool,
     len_prefix_buf: [u8; LEN_PREFIX_SIZE],
     len_prefix_filled: usize,
     declared_len: Option<u64>,
+    metadata_len: Option<u32>,
+    metadata_bytes: Option<Vec<u8>>,
     emitted_file_bytes: u64,
     total_decrypted_bytes: u64,
 }
 
 impl StreamOpener {
-    /// Validates the 40-byte preamble and initializes the stream cipher.
+    /// Validates the 40-byte preamble (v1 `0x01` or v2 `0x02`) and initializes
+    /// the stream cipher with the version-matched HKDF info.
     pub fn new(key: &[u8; 32], preamble_bytes: &[u8]) -> Result<Self, FormatError> {
         let preamble: [u8; HEADER_LEN] = preamble_bytes
             .try_into()
             .map_err(|_| FormatError::ChunkAuth)?;
-        let (salt, nonce_prefix) = validate_preamble(&preamble)?;
-        let cipher = derive_cipher(key, &salt)?;
+        let (wire_version, salt, nonce_prefix) = validate_preamble_any(&preamble)?;
+        let cipher = derive_cipher_for_version(key, &salt, wire_version)?;
 
         Ok(Self {
             cipher,
             preamble,
             nonce_prefix,
+            wire_version,
             expected_index: 0,
             done: false,
             len_prefix_buf: [0u8; LEN_PREFIX_SIZE],
             len_prefix_filled: 0,
             declared_len: None,
+            metadata_len: None,
+            metadata_bytes: None,
             emitted_file_bytes: 0,
             total_decrypted_bytes: 0,
         })
     }
 
-    /// Resumes an interrupted download at `next_index` using saved non-secret
+    /// Resumes an interrupted v1 download at `next_index` using saved non-secret
     /// stream progress metadata.
     pub fn resume(
         key: &[u8; 32],
@@ -301,6 +431,9 @@ impl StreamOpener {
         total_decrypted_bytes: u64,
     ) -> Result<Self, FormatError> {
         let mut opener = Self::new(key, preamble_bytes)?;
+        if opener.wire_version != VERSION {
+            return Err(FormatError::HeaderVersion);
+        }
         if next_index == 0 {
             if emitted_file_bytes != 0 || total_decrypted_bytes != 0 {
                 return Err(FormatError::ChunkAuth);
@@ -329,6 +462,75 @@ impl StreamOpener {
         Ok(opener)
     }
 
+    /// Resumes an interrupted v2 download at `next_index` using saved non-secret
+    /// stream progress metadata (including `metadata_len` and `metadata_bytes`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn resume_v2(
+        key: &[u8; 32],
+        preamble_bytes: &[u8],
+        next_index: u32,
+        declared_len: u64,
+        metadata_len: u32,
+        metadata_bytes: Vec<u8>,
+        emitted_file_bytes: u64,
+        total_decrypted_bytes: u64,
+    ) -> Result<Self, FormatError> {
+        let mut opener = Self::new(key, preamble_bytes)?;
+        if opener.wire_version != VERSION_V2 {
+            return Err(FormatError::HeaderVersion);
+        }
+        if metadata_bytes.len() != metadata_len as usize {
+            return Err(FormatError::ChunkAuth);
+        }
+        validate_metadata_bytes(&metadata_bytes)?;
+        if next_index == 0 {
+            if emitted_file_bytes != 0 || total_decrypted_bytes != 0 {
+                return Err(FormatError::ChunkAuth);
+            }
+            return Ok(opener);
+        }
+
+        let expected_decrypted = u64::from(next_index)
+            .checked_mul(u64::from(CHUNK_SIZE))
+            .ok_or(FormatError::ChunkAuth)?;
+        if total_decrypted_bytes != expected_decrypted {
+            return Err(FormatError::ChunkAuth);
+        }
+        let prefix_len = (V2_FIXED_PREFIX_SIZE as u64)
+            .checked_add(u64::from(metadata_len))
+            .ok_or(FormatError::LengthPrefixInvalid)?;
+        let expected_emitted = declared_len.min(total_decrypted_bytes.saturating_sub(prefix_len));
+        if emitted_file_bytes != expected_emitted {
+            return Err(FormatError::ChunkAuth);
+        }
+
+        opener.expected_index = next_index;
+        opener.len_prefix_buf = declared_len.to_be_bytes();
+        opener.len_prefix_filled = LEN_PREFIX_SIZE;
+        opener.declared_len = Some(declared_len);
+        opener.metadata_len = Some(metadata_len);
+        opener.metadata_bytes = Some(metadata_bytes);
+        opener.emitted_file_bytes = emitted_file_bytes;
+        opener.total_decrypted_bytes = total_decrypted_bytes;
+        Ok(opener)
+    }
+
+    /// Returns the wire format version (`1` or `2`).
+    pub fn wire_version(&self) -> u8 {
+        self.wire_version
+    }
+
+    /// Returns the decrypted v2 metadata bytes once chunk 0 has been opened
+    /// (`None` for v1 streams or before chunk 0 is opened).
+    pub fn metadata_bytes(&self) -> Option<&[u8]> {
+        self.metadata_bytes.as_deref()
+    }
+
+    /// Returns the v2 metadata length in bytes once chunk 0 has been opened.
+    pub fn metadata_len(&self) -> Option<u32> {
+        self.metadata_len
+    }
+
     /// Returns the next expected chunk index.
     pub fn next_index(&self) -> u32 {
         self.expected_index
@@ -344,7 +546,7 @@ impl StreamOpener {
         self.emitted_file_bytes
     }
 
-    /// Returns the total decrypted plaintext bytes (including length prefix and padding) so far.
+    /// Returns the total decrypted plaintext bytes (including length prefix, metadata, and padding) so far.
     pub fn total_decrypted_bytes(&self) -> u64 {
         self.total_decrypted_bytes
     }
@@ -355,7 +557,7 @@ impl StreamOpener {
     }
 
     /// Opens and authenticates frame `index`, returning only the file plaintext
-    /// bytes belonging to this chunk (length prefix and padding stripped).
+    /// bytes belonging to this chunk (length prefix, v2 metadata, and padding stripped).
     pub fn open_chunk(
         &mut self,
         index: u32,
@@ -392,7 +594,37 @@ impl StreamOpener {
             .ok_or(FormatError::LengthPrefixInvalid)?;
 
         let mut slice: &[u8] = &plaintext;
-        if self.len_prefix_filled < LEN_PREFIX_SIZE {
+        if self.wire_version == VERSION_V2 {
+            if index == 0 {
+                if slice.len() < V2_FIXED_PREFIX_SIZE {
+                    return Err(FormatError::LengthPrefixInvalid);
+                }
+                let orig_len =
+                    u64::from_be_bytes(slice[0..LEN_PREFIX_SIZE].try_into().expect("8 bytes"));
+                let meta_len_u32 = u32::from_be_bytes(
+                    slice[LEN_PREFIX_SIZE..V2_FIXED_PREFIX_SIZE]
+                        .try_into()
+                        .expect("4 bytes"),
+                );
+                let meta_len = meta_len_u32 as usize;
+                if meta_len > MAX_METADATA_BYTES {
+                    return Err(FormatError::MetadataTooLarge(meta_len, MAX_METADATA_BYTES));
+                }
+                let header_end = V2_FIXED_PREFIX_SIZE + meta_len;
+                if slice.len() < header_end {
+                    return Err(FormatError::LengthPrefixInvalid);
+                }
+                let meta = &slice[V2_FIXED_PREFIX_SIZE..header_end];
+                validate_metadata_bytes(meta)?;
+
+                self.len_prefix_buf = orig_len.to_be_bytes();
+                self.len_prefix_filled = LEN_PREFIX_SIZE;
+                self.declared_len = Some(orig_len);
+                self.metadata_len = Some(meta_len_u32);
+                self.metadata_bytes = Some(meta.to_vec());
+                slice = &slice[header_end..];
+            }
+        } else if self.len_prefix_filled < LEN_PREFIX_SIZE {
             let need = LEN_PREFIX_SIZE - self.len_prefix_filled;
             let take = need.min(slice.len());
             self.len_prefix_buf[self.len_prefix_filled..self.len_prefix_filled + take]
@@ -422,9 +654,17 @@ impl StreamOpener {
             let Some(target_len) = self.declared_len else {
                 return Err(FormatError::LengthPrefixInvalid);
             };
+            let prefix_total = if self.wire_version == VERSION_V2 {
+                let meta_len = self.metadata_len.ok_or(FormatError::LengthPrefixInvalid)?;
+                (V2_FIXED_PREFIX_SIZE as u64)
+                    .checked_add(u64::from(meta_len))
+                    .ok_or(FormatError::LengthPrefixInvalid)?
+            } else {
+                LEN_PREFIX_SIZE as u64
+            };
             let available_body = self
                 .total_decrypted_bytes
-                .checked_sub(LEN_PREFIX_SIZE as u64)
+                .checked_sub(prefix_total)
                 .ok_or(FormatError::LengthPrefixInvalid)?;
             if target_len > available_body {
                 return Err(FormatError::LengthPrefixInvalid);
