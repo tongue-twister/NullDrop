@@ -84,6 +84,11 @@ multiple files in the web UI (up to 20 per batch). Each file becomes an
 independent drop — one share URL per file. On a relay that requires licenses,
 each file needs its own single-use license.
 
+**Send a secret (no file needed):**
+- **Web:** switch to the **Text** tab, paste the secret, and click **Encrypt and upload** (with optional built-in EFF Diceware passphrase generator). The receiver gets a **View as text** toggle for small UTF-8 payloads (`< 1 MiB`).
+- **CLI:** `echo "secret" | nulldrop send --stdin --host https://nulldrop.com` (optional `--name secret.txt`; defaults to `stdin.txt`).
+- **Receive to stdout:** `nulldrop receive '<url>' -o - | <command>` (e.g., `| gpg --decrypt`, `| jq`, `| tar -x`).
+
 Run `nulldrop --help` for all subcommands (`start`, `send`, `receive`,
 `cancel`, `relay serve`, `relay admin stats|gc`). The full CLI reference is in
 [`docs/INSTALL.md`](docs/INSTALL.md#cli-reference).

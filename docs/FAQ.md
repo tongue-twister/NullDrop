@@ -122,6 +122,41 @@ disabled and you must send files one at a time with individual single-use
 licenses. Multi-file batches on the web do not support pause/resume or
 cross-reload resume; use the CLI if you need resume across restarts (see Q10).
 
+### 12. Can I send a short secret (API key, password, note) without creating a file?
+
+Yes. On the web UI, switch to the **Text** tab on Send, paste the content, and
+upload — the receiver gets a **View as text** toggle for small UTF-8 files
+(`< 1 MiB`) that displays the secret directly in a read-only textarea with a
+Copy button without needing to open a saved file.
+
+On the CLI, pipe content via stdin:
+
+```sh
+echo "api_key_here" | nulldrop send --stdin --host https://...
+```
+
+The receiving CLI can pipe decrypted plaintext directly to stdout:
+
+```sh
+nulldrop receive "<url>" -o - | jq
+```
+
+The default filename is `note.txt` on the web (`stdin.txt` on the CLI,
+overridable with `--name`). The filename (carried in `&n=`) is not
+password-protected — pass `--no-name-in-url` (CLI) or check **Omit filename
+from link** (web) if the filename itself is sensitive.
+
+### 13. How do I generate a strong passphrase for a password-protected link?
+
+The web UI includes a built-in Diceware passphrase generator based on the
+**EFF Large Wordlist** (7,776 words, 4–6 words selectable; default 5 words =
+~64.6 bits of entropy). Click **Generate strong passphrase** next to the
+password field to populate the password input and view its entropy in bits.
+
+On the CLI you can supply any passphrase you generate (e.g., from
+`/usr/share/dict/words` or any diceware list) — NullDrop does not require a
+specific generator.
+
 ---
 
 ## Troubleshooting

@@ -5,6 +5,41 @@ All notable changes to NullDrop are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.14.0] - 2026-12-27
+
+### Added
+- Web UI: **Text** send mode — paste a secret into a textarea and encrypt it as
+  a drop (same v1 wire format). Default filename `note.txt` (editable). Receive
+  side shows a **View as text** toggle for small UTF-8 files (`< 1 MiB`) that
+  displays content in a read-only textarea with a Copy button.
+- Web UI: Diceware passphrase generator (EFF Large Wordlist, 7,776 words, 4/5/6
+  words selectable, ~65 bits entropy at 5 words) integrated next to the
+  password field with entropy bits shown.
+- CLI: `nulldrop send --stdin` reads content from stdin; `--name <filename>`
+  sets the `&n=` filename (default `stdin.txt`). `nulldrop receive '<url>' -o -`
+  writes decrypted content directly to stdout without creating a `.part` file.
+- `web/src/assets/eff_large_wordlist.txt` + bundled `web/src/assets/eff_wordlist.ts`
+  (EFF Large Wordlist, CC-BY 3.0 US).
+- `docs/FAQ.md`: Q12 (text/secret mode) and Q13 (Diceware passphrase generator).
+
+### Changed
+- CLI `send`: `FILE` positional argument is optional when `--stdin` is passed;
+  `--stdin` and `FILE` are mutually exclusive (`clap`).
+- Receive view: for received files `< 1 MiB` that decode as valid UTF-8, shows
+  a **View as text** toggle (uses textarea `.value` / `textContent` only, no
+  XSS surface).
+
+### Security
+- Wire format unchanged (v1). No relay changes. No crypto changes.
+- Text mode seals raw UTF-8 bytes with the exact same AES-256-GCM STREAM
+  framing as files. All existing invariants hold.
+- Text preview uses `.value` / `textContent` only (never `innerHTML`) —
+  untrusted decrypted content cannot inject HTML/script into the receiver page.
+- Filename (`&n=`) is not password-protected — same caveat as file mode
+  (`docs/FORMAT.md §8`). Use `--no-name-in-url` (CLI) or **Omit filename from
+  link** (web) if filename secrecy is needed.
+- Zero new third-party dependencies; `Cargo.lock` workspace version bump only.
+
 ## [1.13.1] - 2026-12-27
 
 ### Fixed
