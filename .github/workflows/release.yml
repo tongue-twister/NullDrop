@@ -12,6 +12,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   build:
@@ -129,11 +131,27 @@ jobs:
           fi
           ls -la out
 
-      - name: Upload binary
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Sign binaries with cosign (keyless)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in out/nulldrop-*; do
+            if [ -f "$f" ] && [[ "$f" != *.sig ]]; then
+              cosign sign-blob --yes --output-signature "${f}.sig" "$f"
+            fi
+          done
+          ls -la out
+
+      - name: Upload binary and signature
         uses: actions/upload-artifact@v4
         with:
           name: nulldrop-${{ matrix.suffix }}
-          path: out/nulldrop-*
+          path: |
+            out/nulldrop-*
+            out/*.sig
           if-no-files-found: error
           retention-days: 7
 
@@ -151,6 +169,14 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: Attest SLSA build provenance
+        uses: actions/attest-build-provenance@v1
+        with:
+          subject-path: |
+            dist/nulldrop-*.exe
+            dist/nulldrop-*-linux-x64
+            dist/nulldrop-*.tar.gz
+
       - name: Generate SHA256SUMS.txt
         shell: bash
         run: |
@@ -158,6 +184,7 @@ jobs:
           cp LICENSE dist/LICENSE
           cd dist
           ls -la
+          ls -1 *.sig >/dev/null
           sha256sum nulldrop-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
@@ -166,7 +193,10 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/nulldrop-*
+            dist/nulldrop-*.exe
+            dist/nulldrop-*.exe.sig
+            dist/nulldrop-*-linux-x64
+            dist/nulldrop-*-linux-x64.sig
             dist/LICENSE
             dist/SHA256SUMS.txt
           generate_release_notes: true
