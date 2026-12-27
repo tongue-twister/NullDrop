@@ -1,10 +1,11 @@
 //! Integration tests for NullDrop v1.6.0 background mode, status, stop,
 //! `--unclaimed-ttl-secs`, and `expires_at` in `nulldrop send --json`.
 
-use std::fs;
+use std::fs::{self, File};
 use std::io::Write;
 use std::net::TcpListener;
-use std::process::Command;
+use std::path::Path;
+use std::process::{Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -14,24 +15,103 @@ use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
 const CLI_BIN: &str = env!("CARGO_BIN_EXE_nulldrop");
+const BG_TIMEOUT: Duration = Duration::from_secs(15);
 
 fn find_free_port() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind free port");
     listener.local_addr().expect("local_addr").port()
 }
 
-fn wait_for_pid_file(data_dir: &std::path::Path, timeout: Duration) -> Option<Value> {
+fn format_bg_diagnostics(data_dir: &Path, port: u16) -> String {
+    let pid_path = data_dir.join("relay.pid");
+    let pid_exists = pid_path.exists();
+    let log_path = data_dir.join("relay.log");
+    let log_tail = match fs::read_to_string(&log_path) {
+        Ok(content) => {
+            let lines: Vec<&str> = content.lines().rev().take(20).collect();
+            if lines.is_empty() {
+                "<empty>".to_string()
+            } else {
+                lines.into_iter().rev().collect::<Vec<_>>().join("\n")
+            }
+        }
+        Err(_) => "<relay.log not found>".to_string(),
+    };
+    format!(
+        "port={port}, pid_file={}, pid_file_exists={pid_exists}, relay_log_last_20_lines:\n{log_tail}",
+        pid_path.display()
+    )
+}
+
+fn wait_for_pid_file(data_dir: &Path, port: u16, timeout: Duration) -> Value {
     let pid_path = data_dir.join("relay.pid");
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if let Ok(raw) = fs::read_to_string(&pid_path) {
             if let Ok(v) = serde_json::from_str::<Value>(&raw) {
-                return Some(v);
+                return v;
             }
         }
         thread::sleep(Duration::from_millis(50));
     }
-    None
+    panic!(
+        "timed out after {}s waiting for relay.pid ({})",
+        timeout.as_secs(),
+        format_bg_diagnostics(data_dir, port)
+    );
+}
+
+/// Runs `nulldrop start --background ...` with an explicit timeout and file-backed
+/// stdout/stderr capture. Using files instead of pipes avoids blocking on Windows
+/// if the detached relay grandchild inherits the parent's stdout/stderr pipe handles.
+fn run_start_background(
+    data_dir: &Path,
+    port: u16,
+    extra_args: &[&str],
+    extra_envs: &[(&str, &str)],
+    timeout: Duration,
+) -> (ExitStatus, String, String) {
+    let capture_dir = TempDir::new().expect("temp capture dir");
+    let stdout_path = capture_dir.path().join("stdout.txt");
+    let stderr_path = capture_dir.path().join("stderr.txt");
+    let stdout_file = File::create(&stdout_path).expect("create stdout capture");
+    let stderr_file = File::create(&stderr_path).expect("create stderr capture");
+
+    let port_str = port.to_string();
+    let mut cmd = Command::new(CLI_BIN);
+    cmd.args(["start", "--background", "--port", &port_str, "--no-browser"])
+        .args(extra_args)
+        .env("NULLDROP_DATA_DIR", data_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(stdout_file))
+        .stderr(Stdio::from(stderr_file));
+    for (k, v) in extra_envs {
+        cmd.env(k, v);
+    }
+
+    let mut child = cmd.spawn().expect("spawn start --background");
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait().expect("poll start --background") {
+            Some(status) => break status,
+            None if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let stdout = fs::read_to_string(&stdout_path).unwrap_or_default();
+                let stderr = fs::read_to_string(&stderr_path).unwrap_or_default();
+                panic!(
+                    "start --background timed out after {}s ({})\nstdout={stdout}\nstderr={stderr}",
+                    timeout.as_secs(),
+                    format_bg_diagnostics(data_dir, port)
+                );
+            }
+            None => thread::sleep(Duration::from_millis(50)),
+        }
+    };
+
+    let stdout = fs::read_to_string(&stdout_path).unwrap_or_default();
+    let stderr = fs::read_to_string(&stderr_path).unwrap_or_default();
+    (status, stdout, stderr)
 }
 
 struct BgGuard {
@@ -55,27 +135,20 @@ fn start_background_spawns_and_status_reports_running() {
         data_dir: data_dir.path().to_path_buf(),
     };
 
-    let out = Command::new(CLI_BIN)
-        .args([
-            "start",
-            "--background",
-            "--port",
-            &port.to_string(),
-            "--no-browser",
-        ])
-        .env("NULLDROP_DATA_DIR", data_dir.path())
-        .env("NULLDROP_POW_DIFFICULTY", "8")
-        .output()
-        .expect("run start --background");
+    let (status, stdout, stderr) = run_start_background(
+        data_dir.path(),
+        port,
+        &[],
+        &[("NULLDROP_POW_DIFFICULTY", "8")],
+        BG_TIMEOUT,
+    );
     assert!(
-        out.status.success(),
-        "start --background failed: stdout={} stderr={}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        status.success(),
+        "start --background failed: stdout={stdout} stderr={stderr} ({})",
+        format_bg_diagnostics(data_dir.path(), port)
     );
 
-    let pid_json = wait_for_pid_file(data_dir.path(), Duration::from_secs(5))
-        .expect("relay.pid must exist and be valid JSON");
+    let pid_json = wait_for_pid_file(data_dir.path(), port, BG_TIMEOUT);
     assert_eq!(pid_json["port"].as_u64(), Some(u64::from(port)));
     assert!(pid_json["pid"].as_u64().unwrap_or(0) > 0);
     assert!(pid_json["started_at"].as_str().is_some());
@@ -123,45 +196,31 @@ fn start_background_idempotent_when_already_running() {
         data_dir: data_dir.path().to_path_buf(),
     };
 
-    let out1 = Command::new(CLI_BIN)
-        .args([
-            "start",
-            "--background",
-            "--port",
-            &port.to_string(),
-            "--no-browser",
-        ])
-        .env("NULLDROP_DATA_DIR", data_dir.path())
-        .output()
-        .expect("first start");
-    assert!(out1.status.success());
+    let (status1, stdout1, stderr1) =
+        run_start_background(data_dir.path(), port, &[], &[], BG_TIMEOUT);
+    assert!(
+        status1.success(),
+        "first start failed: stdout={stdout1} stderr={stderr1} ({})",
+        format_bg_diagnostics(data_dir.path(), port)
+    );
 
-    let pid1 = wait_for_pid_file(data_dir.path(), Duration::from_secs(5))
-        .expect("pid file")
+    let pid1 = wait_for_pid_file(data_dir.path(), port, BG_TIMEOUT)
         .get("pid")
         .and_then(|v| v.as_u64())
         .expect("pid1");
 
-    let out2 = Command::new(CLI_BIN)
-        .args([
-            "start",
-            "--background",
-            "--port",
-            &port.to_string(),
-            "--no-browser",
-        ])
-        .env("NULLDROP_DATA_DIR", data_dir.path())
-        .output()
-        .expect("second start");
-    assert!(out2.status.success());
-    let stdout2 = String::from_utf8_lossy(&out2.stdout);
+    let (status2, stdout2, stderr2) =
+        run_start_background(data_dir.path(), port, &[], &[], BG_TIMEOUT);
+    assert!(
+        status2.success(),
+        "second start failed: stdout={stdout2} stderr={stderr2}"
+    );
     assert!(
         stdout2.contains("already running"),
         "expected 'already running' in: {stdout2}"
     );
 
-    let pid2 = wait_for_pid_file(data_dir.path(), Duration::from_secs(2))
-        .expect("pid file")
+    let pid2 = wait_for_pid_file(data_dir.path(), port, BG_TIMEOUT)
         .get("pid")
         .and_then(|v| v.as_u64())
         .expect("pid2");
@@ -181,21 +240,11 @@ fn start_background_port_busy_non_nulldrop() {
         }
     });
 
-    let out = Command::new(CLI_BIN)
-        .args([
-            "start",
-            "--background",
-            "--port",
-            &port.to_string(),
-            "--no-browser",
-        ])
-        .env("NULLDROP_DATA_DIR", data_dir.path())
-        .output()
-        .expect("run start on busy port");
+    let (status, _stdout, stderr) =
+        run_start_background(data_dir.path(), port, &[], &[], BG_TIMEOUT);
     let _ = handle.join();
 
-    assert_eq!(out.status.code(), Some(2), "expected exit code 2");
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(status.code(), Some(2), "expected exit code 2");
     assert!(
         stderr.contains(&port.to_string()),
         "stderr should mention busy port {port}: {stderr}"
@@ -210,18 +259,14 @@ fn stop_removes_pid_file_and_terminates_relay() {
         data_dir: data_dir.path().to_path_buf(),
     };
 
-    let start = Command::new(CLI_BIN)
-        .args([
-            "start",
-            "--background",
-            "--port",
-            &port.to_string(),
-            "--no-browser",
-        ])
-        .env("NULLDROP_DATA_DIR", data_dir.path())
-        .output()
-        .expect("start");
-    assert!(start.status.success());
+    let (status, stdout, stderr) =
+        run_start_background(data_dir.path(), port, &[], &[], BG_TIMEOUT);
+    assert!(
+        status.success(),
+        "start failed: stdout={stdout} stderr={stderr} ({})",
+        format_bg_diagnostics(data_dir.path(), port)
+    );
+    let _ = wait_for_pid_file(data_dir.path(), port, BG_TIMEOUT);
 
     let stop = Command::new(CLI_BIN)
         .args(["stop"])
@@ -294,25 +339,19 @@ fn unclaimed_ttl_secs_flag_overrides_default() {
         data_dir: data_dir.path().to_path_buf(),
     };
 
-    let start = Command::new(CLI_BIN)
-        .args([
-            "start",
-            "--background",
-            "--port",
-            &port.to_string(),
-            "--no-browser",
-            "--unclaimed-ttl-secs",
-            "3600",
-        ])
-        .env("NULLDROP_DATA_DIR", data_dir.path())
-        .env("NULLDROP_POW_DIFFICULTY", "8")
-        .output()
-        .expect("start with ttl 3600");
-    assert!(
-        start.status.success(),
-        "start failed: {}",
-        String::from_utf8_lossy(&start.stderr)
+    let (status, stdout, stderr) = run_start_background(
+        data_dir.path(),
+        port,
+        &["--unclaimed-ttl-secs", "3600"],
+        &[("NULLDROP_POW_DIFFICULTY", "8")],
+        BG_TIMEOUT,
     );
+    assert!(
+        status.success(),
+        "start failed: stdout={stdout} stderr={stderr} ({})",
+        format_bg_diagnostics(data_dir.path(), port)
+    );
+    let _ = wait_for_pid_file(data_dir.path(), port, BG_TIMEOUT);
 
     let file_path = work_dir.path().join("ttl-test.txt");
     fs::write(&file_path, b"hello ttl").expect("write file");
@@ -354,19 +393,19 @@ fn send_json_output_includes_expires_at() {
         data_dir: data_dir.path().to_path_buf(),
     };
 
-    let start = Command::new(CLI_BIN)
-        .args([
-            "start",
-            "--background",
-            "--port",
-            &port.to_string(),
-            "--no-browser",
-        ])
-        .env("NULLDROP_DATA_DIR", data_dir.path())
-        .env("NULLDROP_POW_DIFFICULTY", "8")
-        .output()
-        .expect("start");
-    assert!(start.status.success());
+    let (status, stdout, stderr) = run_start_background(
+        data_dir.path(),
+        port,
+        &[],
+        &[("NULLDROP_POW_DIFFICULTY", "8")],
+        BG_TIMEOUT,
+    );
+    assert!(
+        status.success(),
+        "start failed: stdout={stdout} stderr={stderr} ({})",
+        format_bg_diagnostics(data_dir.path(), port)
+    );
+    let _ = wait_for_pid_file(data_dir.path(), port, BG_TIMEOUT);
 
     let file_path = work_dir.path().join("expires-check.txt");
     fs::write(&file_path, b"check expires_at in json").expect("write file");
