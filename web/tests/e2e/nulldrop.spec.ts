@@ -96,6 +96,7 @@ test.beforeAll(async () => {
       NULLDROP_GRACE_SECS: "2",
       NULLDROP_SWEEP_INTERVAL_SECS: "1",
       NULLDROP_POW_ADAPTIVE_THRESHOLD: "10000",
+      NULLDROP_DISABLE_IP_RATE_LIMIT: "true",
       NULLDROP_MAX_DROP_BYTES: String(128 * 1024 * 1024),
     },
     stdio: "pipe",
@@ -584,7 +585,7 @@ test("admin_panel_full_flow_keygen_issue_config_and_drops", async ({
   // Open Admin panel
   await page.click("#tab-admin");
   await expect(page.locator("#admin-view")).toBeVisible();
-  await expect(page.locator("#admin-status-grid")).toContainText("1.10.0");
+  await expect(page.locator("#admin-status-grid")).toContainText("1.11.0");
 
   // Drops list shows the uploaded entry (16-char hex prefix)
   await expect(page.locator("#admin-drops-tbody tr").first()).toContainText(
@@ -968,6 +969,192 @@ test("v1.10.0 hungarian_locale_auto_detect opens directly in Hungarian", async (
   await page.click("#lang-en");
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
   await expect(page.locator("#tab-send")).toHaveText("Send");
+
+  await ctx.close();
+});
+
+test("v1.11.0 multi_file_upload_two_files creates two independent downloadable drops", async ({
+  browser,
+}) => {
+  const f1Path = join(workDir, "multi-a.txt");
+  const f2Path = join(workDir, "multi-b.txt");
+  const content1 = Buffer.from("multi-file payload alpha");
+  const content2 = Buffer.from("multi-file payload beta");
+  writeFileSync(f1Path, content1);
+  writeFileSync(f2Path, content2);
+
+  const ctx = await browser.newContext({
+    acceptDownloads: true,
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
+  const page = await ctx.newPage();
+  await page.goto(`${baseUrl}/`);
+
+  await page.setInputFiles("#file-input", [f1Path, f2Path]);
+  await expect(page.locator("#file-list")).toBeVisible();
+  await expect(page.locator("#file-chip")).toBeHidden();
+
+  await page.click("#send-btn");
+  await expect(page.locator("#upload-result-list")).toBeVisible({
+    timeout: 45_000,
+  });
+  await expect(page.locator("#upload-result")).toBeHidden();
+
+  const rows = page.locator("#upload-result-rows .upload-result-list__row");
+  await expect(rows).toHaveCount(2);
+
+  const url1 = await rows.nth(0).locator("input").inputValue();
+  const url2 = await rows.nth(1).locator("input").inputValue();
+  expect(url1).not.toBe(url2);
+  expect(url1).toMatch(/\/d\/[A-Za-z0-9_-]{22}#[A-Za-z0-9_-]{43}/);
+  expect(url2).toMatch(/\/d\/[A-Za-z0-9_-]{22}#[A-Za-z0-9_-]{43}/);
+
+  // Copy all button feedback
+  await page.click("#copy-all-links-btn");
+  await expect(page.locator("#copy-all-links-btn")).toHaveText("Copied all ✓");
+
+  await ctx.close();
+
+  // Verify both drops can be claimed and decrypted independently
+  for (const [url, expectedBuf] of [
+    [url1, content1],
+    [url2, content2],
+  ] as const) {
+    const recvCtx = await browser.newContext({ acceptDownloads: true });
+    await recvCtx.addInitScript(() => {
+      delete (window as unknown as Record<string, unknown>).showSaveFilePicker;
+    });
+    const recvPage = await recvCtx.newPage();
+    await recvPage.goto(url);
+    const dlPromise = recvPage.waitForEvent("download");
+    await recvPage.click("#claim-btn");
+    const dl = await dlPromise;
+    const dlPath = await dl.path();
+    expect(dlPath).toBeTruthy();
+    expect(readFileSync(dlPath!)).toEqual(expectedBuf);
+    await recvCtx.close();
+  }
+});
+
+test("v1.11.0 multi_file_cap_20_files truncates selection and shows notice", async ({
+  browser,
+}) => {
+  const paths: string[] = [];
+  for (let i = 0; i < 25; i++) {
+    const p = join(workDir, `cap-${i}.txt`);
+    writeFileSync(p, `payload-${i}`);
+    paths.push(p);
+  }
+
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  await page.goto(`${baseUrl}/`);
+
+  await page.setInputFiles("#file-input", paths);
+  await expect(page.locator("#send-multifile-notice")).toBeVisible();
+  await expect(page.locator("#send-multifile-notice")).toContainText("20");
+  await expect(page.locator("#file-list .file-list__item")).toHaveCount(20);
+
+  await page.click("#send-btn");
+  await expect(page.locator("#upload-result-list")).toBeVisible({
+    timeout: 60_000,
+  });
+  await expect(
+    page.locator("#upload-result-rows .upload-result-list__row")
+  ).toHaveCount(20);
+
+  await ctx.close();
+});
+
+test("v1.11.0 pause_on_network_failure resumes and completes without browser storage", async ({
+  browser,
+}) => {
+  const filePath = join(workDir, "pause-resume.bin");
+  const payload = Buffer.alloc(128 * 1024, 0x5a);
+  writeFileSync(filePath, payload);
+
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  await page.goto(`${baseUrl}/`);
+
+  let failPuts = true;
+  await page.route("**/v1/drops/*/chunks*", async (route) => {
+    if (failPuts && route.request().method() === "PUT") {
+      await route.abort("failed");
+      return;
+    }
+    await route.continue();
+  });
+
+  await page.setInputFiles("#file-input", filePath);
+  await page.click("#send-btn");
+
+  // After fetchWithRetry exhausts retries, pause banner appears
+  await expect(page.locator("#upload-pause-banner")).toBeVisible({
+    timeout: 20_000,
+  });
+
+  // Zero browser storage invariant while paused
+  const storageState = await page.evaluate(() => ({
+    localStorageLen: window.localStorage.length,
+    sessionStorageLen: window.sessionStorage.length,
+    cookie: document.cookie,
+  }));
+  expect(storageState.localStorageLen).toBe(0);
+  expect(storageState.sessionStorageLen).toBe(0);
+  expect(storageState.cookie).toBe("");
+
+  // Restore network and resume
+  failPuts = false;
+  await page.click("#upload-resume-btn");
+  await expect(page.locator("#upload-pause-banner")).toBeHidden();
+  await expect(page.locator("#upload-result")).toBeVisible({
+    timeout: 30_000,
+  });
+
+  const shareUrl = await page.locator("#share-url").inputValue();
+  expect(shareUrl).toMatch(/\/d\/[A-Za-z0-9_-]{22}#[A-Za-z0-9_-]{43}/);
+  await ctx.close();
+});
+
+test("v1.11.0 cancel_paused_upload deletes drop and restores UI", async ({
+  browser,
+}) => {
+  const filePath = join(workDir, "pause-cancel.bin");
+  writeFileSync(filePath, Buffer.alloc(64 * 1024, 0x33));
+
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  await page.goto(`${baseUrl}/`);
+
+  let capturedDropId = "";
+  await page.route("**/v1/drops/*/chunks*", async (route) => {
+    if (route.request().method() === "PUT") {
+      const m = route.request().url().match(/\/v1\/drops\/([^/]+)\/chunks/);
+      if (m) capturedDropId = m[1];
+      await route.abort("failed");
+      return;
+    }
+    await route.continue();
+  });
+
+  await page.setInputFiles("#file-input", filePath);
+  await page.click("#send-btn");
+
+  await expect(page.locator("#upload-pause-banner")).toBeVisible({
+    timeout: 20_000,
+  });
+  expect(capturedDropId).toMatch(/^[A-Za-z0-9_-]{22}$/);
+
+  await page.click("#upload-pause-cancel-btn");
+  await expect(page.locator("#upload-pause-banner")).toBeHidden();
+  await expect(page.locator("#send-btn")).toBeEnabled();
+
+  // Verify the drop was deleted on the relay (claim returns 404 DROP_NOT_FOUND)
+  const claimResp = await fetch(`${baseUrl}/v1/drops/${capturedDropId}/claim`, {
+    method: "POST",
+  });
+  expect(claimResp.status).toBe(404);
 
   await ctx.close();
 });

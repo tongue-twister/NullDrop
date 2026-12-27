@@ -31,6 +31,14 @@ export const hu: Record<MessageKey, string> = {
   "send.dropzone.title": "Húzz ide egy fájlt, vagy kattints a böngészéshez",
   "send.dropzone.hint": "Kliensoldali AEAD titkosítás · Vak relay",
   "send.file.remove_aria": "Kiválasztott fájl eltávolítása",
+  "send.multifile.label": "{count} fájl kiválasztva",
+  "send.multifile.total": "összesen {size}",
+  "send.multifile.remove": "Eltávolítás",
+  "send.multifile.license_notice":
+    "Ez a relay licenckódot igényel. Többfájlos küldéshez fájlonként külön licenc kell — küldd a fájlokat egyenként.",
+  "send.multifile.cap_notice":
+    "Csak az első {max} fájl lesz feldolgozva. A többit küldd el egy következő csomagban.",
+  "send.multifile.uploading_item": "Feltöltés {current}/{total}: {name}",
   "send.license.label": "Licenckód",
   "send.license.placeholder.required": "Kötelező — illeszd be a licenckódot",
   "send.license.placeholder.optional":
@@ -61,6 +69,26 @@ export const hu: Record<MessageKey, string> = {
   "send.success.download_qr": "QR letöltése (SVG)",
   "send.success.download_qr_aria": "QR-kód letöltése SVG-ként",
   "send.success.send_another": "Újabb fájl küldése",
+  "send.success.title_multi": "Oszd meg ezeket a linkeket a címzettel",
+  "send.success.hint_multi":
+    "Minden fájl külön egyszeri drop. Oszd meg az egyes linkeket a címzettel.",
+  "send.success.copy_all": "Összes link másolása",
+  "send.success.copy_all_copied": "Összes másolva ✓",
+
+  "send.pause.title": "Feltöltés megszakítva",
+  "send.pause.text":
+    "Ellenőrizd a kapcsolatot és próbáld újra. Vagy kattints a Mégse gombra a feltöltés megszakításához.",
+  "send.pause.resume": "Feltöltés folytatása",
+  "send.pause.cancel": "Mégse",
+  "send.pause.reloading":
+    "A lap újratöltése vagy bezárása elveszíti a feltöltési állapotot. A CLI újraindítás után is támogatja a folytatást.",
+
+  "send.result.file_row": "{filename} · {size}",
+  "send.result.row_ok": "Feltöltve",
+  "send.result.row_error": "Sikertelen",
+  "send.result.row_copy": "Másolás",
+  "send.result.row_copied": "Másolva ✓",
+  "send.result.row_qr": "QR",
 
   "send.warning.title": "Ez a link csak addig működik, amíg a relay fut",
   "send.warning.text":

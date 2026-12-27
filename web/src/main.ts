@@ -15,6 +15,7 @@ import {
   type AdminStatusData,
   type Capabilities,
   DEFAULT_CAPABILITIES,
+  isPausableUploadError,
   mapErrorToUx,
   RelayClient,
   RelayHttpError,
@@ -47,6 +48,45 @@ const THROUGHPUT_INTERVAL_MS = 500;
 const PROGRESS_THROTTLE_MS = 150;
 const LARGE_FILE_FALLBACK_WARN_BYTES = 500 * 1024 * 1024;
 const COPY_FEEDBACK_MS = 2000;
+export const MAX_WEB_MULTI_FILES = 20;
+
+export interface FileSelectionResult {
+  files: File[];
+  capped: boolean;
+  licenseForcedSingle: boolean;
+}
+
+export function selectFilesWithRules(
+  rawFiles: readonly File[],
+  licenseActive: boolean
+): FileSelectionResult {
+  if (rawFiles.length === 0) {
+    return { files: [], capped: false, licenseForcedSingle: false };
+  }
+  if (licenseActive && rawFiles.length > 1) {
+    return {
+      files: [rawFiles[0]],
+      capped: false,
+      licenseForcedSingle: true,
+    };
+  }
+  if (rawFiles.length > MAX_WEB_MULTI_FILES) {
+    return {
+      files: rawFiles.slice(0, MAX_WEB_MULTI_FILES),
+      capped: true,
+      licenseForcedSingle: false,
+    };
+  }
+  return {
+    files: Array.from(rawFiles),
+    capped: false,
+    licenseForcedSingle: false,
+  };
+}
+
+export function isUploadPausable(err: unknown): boolean {
+  return isPausableUploadError(err);
+}
 
 interface FsaWritableStream {
   write(data: BufferSource): Promise<void>;
@@ -65,7 +105,6 @@ interface WindowWithFsa extends Window {
 }
 
 let wasmReadyPromise: Promise<void> | null = null;
-let currentDropExpiresAt: string | null = null;
 // Admin bearer token held in JS memory only (cleared on reload; never persisted).
 let adminToken: string | null = null;
 // Callbacks invoked when the user switches EN <-> HU so dynamic text re-renders.
@@ -419,7 +458,7 @@ async function createDropWithPow(
   onStatus: (msg: string) => void,
   signal: AbortSignal,
   opts?: { ttlSecs?: number; license?: string; licenseMaxDropBytes?: number }
-): Promise<{ dropId: string; maxBatchChunks: number }> {
+): Promise<{ dropId: string; maxBatchChunks: number; expiresAt: string | null }> {
   for (let powAttempt = 0; powAttempt < 2; powAttempt++) {
     onStatus(t("progress.pow_request"));
     const challenge = await client.requestPowChallenge(onStatus, signal);
@@ -463,7 +502,6 @@ async function createDropWithPow(
           ? { ttlSecs: opts.ttlSecs, license: opts.license }
           : undefined
       );
-      currentDropExpiresAt = created.expires_at ?? null;
       return {
         dropId: created.drop_id,
         maxBatchChunks:
@@ -471,6 +509,7 @@ async function createDropWithPow(
           created.max_batch_chunks >= 1
             ? created.max_batch_chunks
             : 1,
+        expiresAt: created.expires_at ?? null,
       };
     } catch (err) {
       const isPowErr =
@@ -505,6 +544,281 @@ function setActiveTab(mode: "send" | "receive" | "admin"): void {
   }
 }
 
+export interface PausedUploadState {
+  file: File;
+  sealer: StreamSealer;
+  dropId: string;
+  shareUrl: string;
+  maxBatchChunks: number;
+  fileOffset: number;
+  chunkIndex: number;
+  ackedWireBytes: number;
+  totalWireBytes: number;
+  expiresAt: string | null;
+  activePassword: string | undefined;
+  pendingSingle?: {
+    index: number;
+    wireChunk: Uint8Array;
+    isFinal: boolean;
+  };
+  pendingBatch?: {
+    start: number;
+    count: number;
+    batchBody: Uint8Array;
+    batchWireBytes: number;
+    isFinal: boolean;
+  };
+}
+
+export type SendFileOutcome =
+  | {
+      kind: "completed";
+      shareUrl: string;
+      qrSvg: string;
+      expiresAt: string | null;
+    }
+  | {
+      kind: "paused";
+      state: PausedUploadState;
+    };
+
+async function runUploadChunks(
+  client: RelayClient,
+  state: PausedUploadState,
+  signal: AbortSignal,
+  allowPause: boolean,
+  isResuming: boolean
+): Promise<SendFileOutcome> {
+  const progressFill = byId<HTMLElement>("upload-progress-fill");
+  const progressLabel = byId<HTMLElement>("upload-progress-label");
+  const tracker = createThroughputTracker();
+
+  let keepSealerAlive = false;
+  try {
+    if (state.maxBatchChunks <= 1) {
+      while (state.pendingSingle || !state.sealer.isDone()) {
+        let index: number;
+        let wireChunk: Uint8Array;
+        let isFinal: boolean;
+        let retriedFromPause = false;
+
+        if (state.pendingSingle) {
+          index = state.pendingSingle.index;
+          wireChunk = state.pendingSingle.wireChunk;
+          isFinal = state.pendingSingle.isFinal;
+          state.pendingSingle = undefined;
+          retriedFromPause = isResuming;
+        } else {
+          index = state.chunkIndex;
+          const need = state.sealer.nextPlaintextNeeded();
+          isFinal = state.sealer.nextIsFinal();
+          let sliceBytes: Uint8Array;
+          if (need > 0) {
+            const buf = await state.file
+              .slice(state.fileOffset, state.fileOffset + need)
+              .arrayBuffer();
+            sliceBytes = new Uint8Array(buf);
+            state.fileOffset += need;
+          } else {
+            sliceBytes = new Uint8Array(0);
+          }
+          wireChunk = state.sealer.sealNextChunk(sliceBytes);
+          zeroize(sliceBytes);
+        }
+
+        try {
+          const putResp = await client.putChunk(
+            state.dropId,
+            index,
+            wireChunk,
+            isFinal,
+            (msg) => {
+              progressLabel.textContent = msg;
+            },
+            signal
+          );
+          if (putResp.expires_at) {
+            state.expiresAt = putResp.expires_at;
+          }
+        } catch (err) {
+          const isLostAckNonFinal =
+            err instanceof RelayHttpError &&
+            (err.retried === true || retriedFromPause) &&
+            err.status === 409 &&
+            err.code === "CHUNK_OUT_OF_ORDER" &&
+            err.expectedIndex === index + 1;
+          const isLostAckFinal =
+            err instanceof RelayHttpError &&
+            (err.retried === true || retriedFromPause) &&
+            err.status === 409 &&
+            err.code === "DROP_FINALIZED" &&
+            isFinal;
+          if (isLostAckFinal && err.expiresAt) {
+            state.expiresAt = err.expiresAt;
+          } else if (!isLostAckNonFinal && !isLostAckFinal) {
+            if (allowPause && isPausableUploadError(err)) {
+              state.pendingSingle = { index, wireChunk, isFinal };
+              keepSealerAlive = true;
+              return { kind: "paused", state };
+            }
+            throw err;
+          }
+        }
+
+        state.ackedWireBytes += wireChunk.length;
+        const pct =
+          state.totalWireBytes > 0
+            ? Math.min(
+                100,
+                Math.round((state.ackedWireBytes / state.totalWireBytes) * 100)
+              )
+            : 100;
+        setProgress(
+          progressFill,
+          progressLabel,
+          pct,
+          tracker.format(state.ackedWireBytes, state.totalWireBytes, isFinal),
+          isFinal
+        );
+        state.chunkIndex = index + 1;
+      }
+    } else {
+      while (state.pendingBatch || !state.sealer.isDone()) {
+        let startIdx: number;
+        let count: number;
+        let batchBody: Uint8Array;
+        let batchWireBytes: number;
+        let isFinal: boolean;
+        let retriedFromPause = false;
+
+        if (state.pendingBatch) {
+          startIdx = state.pendingBatch.start;
+          count = state.pendingBatch.count;
+          batchBody = state.pendingBatch.batchBody;
+          batchWireBytes = state.pendingBatch.batchWireBytes;
+          isFinal = state.pendingBatch.isFinal;
+          state.pendingBatch = undefined;
+          retriedFromPause = isResuming;
+        } else {
+          startIdx = state.chunkIndex;
+          const batchChunks: Uint8Array[] = [];
+          batchWireBytes = 0;
+          isFinal = false;
+
+          while (
+            !state.sealer.isDone() &&
+            batchChunks.length < state.maxBatchChunks
+          ) {
+            const need = state.sealer.nextPlaintextNeeded();
+            isFinal = state.sealer.nextIsFinal();
+            let sliceBytes: Uint8Array;
+            if (need > 0) {
+              const buf = await state.file
+                .slice(state.fileOffset, state.fileOffset + need)
+                .arrayBuffer();
+              sliceBytes = new Uint8Array(buf);
+              state.fileOffset += need;
+            } else {
+              sliceBytes = new Uint8Array(0);
+            }
+            const wireChunk = state.sealer.sealNextChunk(sliceBytes);
+            zeroize(sliceBytes);
+            batchChunks.push(wireChunk);
+            batchWireBytes += wireChunk.length;
+          }
+
+          count = batchChunks.length;
+          batchBody = new Uint8Array(batchWireBytes + count * 4);
+          const view = new DataView(batchBody.buffer);
+          let offset = 0;
+          for (const chunk of batchChunks) {
+            view.setUint32(offset, chunk.length, false);
+            offset += 4;
+            batchBody.set(chunk, offset);
+            offset += chunk.length;
+          }
+        }
+
+        try {
+          const putResp = await client.batchPutChunks(
+            state.dropId,
+            startIdx,
+            count,
+            batchBody,
+            isFinal,
+            (msg) => {
+              progressLabel.textContent = msg;
+            },
+            signal
+          );
+          if (putResp.expires_at) {
+            state.expiresAt = putResp.expires_at;
+          }
+        } catch (err) {
+          const isLostAckNonFinal =
+            err instanceof RelayHttpError &&
+            (err.retried === true || retriedFromPause) &&
+            err.status === 409 &&
+            err.code === "CHUNK_OUT_OF_ORDER" &&
+            err.expectedIndex === startIdx + count;
+          const isLostAckFinal =
+            err instanceof RelayHttpError &&
+            (err.retried === true || retriedFromPause) &&
+            err.status === 409 &&
+            err.code === "DROP_FINALIZED" &&
+            isFinal;
+          if (isLostAckFinal && err.expiresAt) {
+            state.expiresAt = err.expiresAt;
+          } else if (!isLostAckNonFinal && !isLostAckFinal) {
+            if (allowPause && isPausableUploadError(err)) {
+              state.pendingBatch = {
+                start: startIdx,
+                count,
+                batchBody,
+                batchWireBytes,
+                isFinal,
+              };
+              keepSealerAlive = true;
+              return { kind: "paused", state };
+            }
+            throw err;
+          }
+        }
+
+        state.ackedWireBytes += batchWireBytes;
+        const pct =
+          state.totalWireBytes > 0
+            ? Math.min(
+                100,
+                Math.round((state.ackedWireBytes / state.totalWireBytes) * 100)
+              )
+            : 100;
+        setProgress(
+          progressFill,
+          progressLabel,
+          pct,
+          tracker.format(state.ackedWireBytes, state.totalWireBytes, isFinal),
+          isFinal
+        );
+        state.chunkIndex = startIdx + count;
+      }
+    }
+
+    const qr = QrCode.encodeText(state.shareUrl);
+    const qrSvg = qr.toSvgString(4);
+    return {
+      kind: "completed",
+      shareUrl: state.shareUrl,
+      qrSvg,
+      expiresAt: state.expiresAt,
+    };
+  } finally {
+    if (!keepSealerAlive) {
+      state.sealer.free();
+    }
+  }
+}
+
 export async function sendFile(
   client: RelayClient,
   file: File,
@@ -515,8 +829,9 @@ export async function sendFile(
     license?: string;
     capabilities?: Capabilities;
     password?: string;
+    allowPause?: boolean;
   }
-): Promise<{ shareUrl: string; qrSvg: string }> {
+): Promise<SendFileOutcome> {
   const progressFill = byId<HTMLElement>("upload-progress-fill");
   const progressLabel = byId<HTMLElement>("upload-progress-label");
 
@@ -524,6 +839,7 @@ export async function sendFile(
 
   let keyBytes: Uint8Array | null = null;
   let sealer: StreamSealer | null = null;
+  let handedOffToRunner = false;
 
   try {
     await ensureWasm();
@@ -555,7 +871,7 @@ export async function sendFile(
       );
     }
 
-    const { dropId, maxBatchChunks } = await createDropWithPow(
+    const { dropId, maxBatchChunks, expiresAt } = await createDropWithPow(
       client,
       totalWireBytes,
       (msg) => {
@@ -594,153 +910,37 @@ export async function sendFile(
     zeroize(keyBytes);
     keyBytes = null;
 
-    const tracker = createThroughputTracker();
-    let fileOffset = 0;
-    let chunkIndex = 0;
-    let ackedWireBytes = 0;
+    const uploadState: PausedUploadState = {
+      file,
+      sealer,
+      dropId,
+      shareUrl,
+      maxBatchChunks,
+      fileOffset: 0,
+      chunkIndex: 0,
+      ackedWireBytes: 0,
+      totalWireBytes,
+      expiresAt,
+      activePassword: opts?.password,
+    };
+    handedOffToRunner = true;
 
-    if (maxBatchChunks <= 1) {
-      while (!sealer.isDone()) {
-        const need = sealer.nextPlaintextNeeded();
-        const isFinal = sealer.nextIsFinal();
-        let sliceBytes: Uint8Array;
-        if (need > 0) {
-          const buf = await file.slice(fileOffset, fileOffset + need).arrayBuffer();
-          sliceBytes = new Uint8Array(buf);
-          fileOffset += need;
-        } else {
-          sliceBytes = new Uint8Array(0);
-        }
-
-        const wireChunk = sealer.sealNextChunk(sliceBytes);
-        zeroize(sliceBytes);
-
-        const putResp = await client.putChunk(
-          dropId,
-          chunkIndex,
-          wireChunk,
-          isFinal,
-          (msg) => {
-            progressLabel.textContent = msg;
-          },
-          signal
-        );
-        if (putResp.expires_at) {
-          currentDropExpiresAt = putResp.expires_at;
-        }
-
-        ackedWireBytes += wireChunk.length;
-        const pct =
-          totalWireBytes > 0
-            ? Math.min(100, Math.round((ackedWireBytes / totalWireBytes) * 100))
-            : 100;
-        setProgress(
-          progressFill,
-          progressLabel,
-          pct,
-          tracker.format(ackedWireBytes, totalWireBytes, isFinal),
-          isFinal
-        );
-        chunkIndex++;
-      }
-    } else {
-      while (!sealer.isDone()) {
-        const startIdx = chunkIndex;
-        const batchChunks: Uint8Array[] = [];
-        let batchWireBytes = 0;
-        let isFinal = false;
-
-        while (!sealer.isDone() && batchChunks.length < maxBatchChunks) {
-          const need = sealer.nextPlaintextNeeded();
-          isFinal = sealer.nextIsFinal();
-          let sliceBytes: Uint8Array;
-          if (need > 0) {
-            const buf = await file
-              .slice(fileOffset, fileOffset + need)
-              .arrayBuffer();
-            sliceBytes = new Uint8Array(buf);
-            fileOffset += need;
-          } else {
-            sliceBytes = new Uint8Array(0);
-          }
-          const wireChunk = sealer.sealNextChunk(sliceBytes);
-          zeroize(sliceBytes);
-          batchChunks.push(wireChunk);
-          batchWireBytes += wireChunk.length;
-        }
-
-        const count = batchChunks.length;
-        const batchBody = new Uint8Array(batchWireBytes + count * 4);
-        const view = new DataView(batchBody.buffer);
-        let offset = 0;
-        for (const chunk of batchChunks) {
-          view.setUint32(offset, chunk.length, false);
-          offset += 4;
-          batchBody.set(chunk, offset);
-          offset += chunk.length;
-        }
-
-        try {
-          const putResp = await client.batchPutChunks(
-            dropId,
-            startIdx,
-            count,
-            batchBody,
-            isFinal,
-            (msg) => {
-              progressLabel.textContent = msg;
-            },
-            signal
-          );
-          if (putResp.expires_at) {
-            currentDropExpiresAt = putResp.expires_at;
-          }
-        } catch (err) {
-          const isLostAckNonFinal =
-            err instanceof RelayHttpError &&
-            err.retried === true &&
-            err.status === 409 &&
-            err.code === "CHUNK_OUT_OF_ORDER" &&
-            err.expectedIndex === startIdx + count;
-          const isLostAckFinal =
-            err instanceof RelayHttpError &&
-            err.retried === true &&
-            err.status === 409 &&
-            err.code === "DROP_FINALIZED" &&
-            isFinal;
-          if (isLostAckFinal && err.expiresAt) {
-            currentDropExpiresAt = err.expiresAt;
-          } else if (!isLostAckNonFinal && !isLostAckFinal) {
-            throw err;
-          }
-        }
-
-        ackedWireBytes += batchWireBytes;
-        const pct =
-          totalWireBytes > 0
-            ? Math.min(100, Math.round((ackedWireBytes / totalWireBytes) * 100))
-            : 100;
-        setProgress(
-          progressFill,
-          progressLabel,
-          pct,
-          tracker.format(ackedWireBytes, totalWireBytes, isFinal),
-          isFinal
-        );
-        chunkIndex += count;
-      }
+    const outcome = await runUploadChunks(
+      client,
+      uploadState,
+      signal,
+      opts?.allowPause ?? false,
+      false
+    );
+    if (outcome.kind === "completed") {
+      onActiveDropId(null);
     }
-
-    onActiveDropId(null);
-    showSendWarning(currentDropExpiresAt);
-    const qr = QrCode.encodeText(shareUrl);
-    const qrSvg = qr.toSvgString(4);
-    return { shareUrl, qrSvg };
+    return outcome;
   } finally {
     if (keyBytes) {
       zeroize(keyBytes);
     }
-    if (sealer) {
+    if (sealer && !handedOffToRunner) {
       sealer.free();
     }
   }
@@ -1044,6 +1244,8 @@ function initSendView(client: RelayClient): void {
   const fileChipName = byId<HTMLElement>("file-chip-name");
   const fileChipSize = byId<HTMLElement>("file-chip-size");
   const fileRemoveBtn = byId<HTMLButtonElement>("file-remove-btn");
+  const fileListEl = document.getElementById("file-list");
+  const multiFileNoticeEl = document.getElementById("send-multifile-notice");
 
   const sendBtn = byId<HTMLButtonElement>("send-btn");
   const cancelBtn = byId<HTMLButtonElement>("cancel-btn");
@@ -1060,7 +1262,22 @@ function initSendView(client: RelayClient): void {
   const sendWarning = byId<HTMLElement>("upload-keep-open-warning");
   const progressWrap = byId<HTMLElement>("upload-progress");
   const progressLabel = byId<HTMLElement>("upload-progress-label");
+  const pauseBanner = document.getElementById("upload-pause-banner");
+  const resumeBtn = document.getElementById(
+    "upload-resume-btn"
+  ) as HTMLButtonElement | null;
+  const pauseCancelBtn = document.getElementById(
+    "upload-pause-cancel-btn"
+  ) as HTMLButtonElement | null;
   const uploadResult = byId<HTMLElement>("upload-result");
+  const uploadResultList = document.getElementById("upload-result-list");
+  const uploadResultRows = document.getElementById("upload-result-rows");
+  const copyAllLinksBtn = document.getElementById(
+    "copy-all-links-btn"
+  ) as HTMLButtonElement | null;
+  const sendAnotherMultiBtn = document.getElementById(
+    "send-another-multi-btn"
+  ) as HTMLButtonElement | null;
   const shareUrlInput = byId<HTMLInputElement>("share-url");
   const copyUrlBtn = byId<HTMLButtonElement>("copy-url-btn");
   const copyBgCmdBtn = document.getElementById("copy-bg-cmd") as HTMLButtonElement | null;
@@ -1078,6 +1295,7 @@ function initSendView(client: RelayClient): void {
 
   let currentCapabilities: Capabilities = { ...DEFAULT_CAPABILITIES };
   let currentTtlSecs: number | undefined;
+  let lastDropExpiresAt: string | null = null;
 
   const populateTtlOptions = (maxSecs: number) => {
     if (!ttlSelector) return;
@@ -1129,7 +1347,7 @@ function initSendView(client: RelayClient): void {
     }
     const sendWarnBox = document.getElementById("send-warning");
     if (sendWarnBox && !sendWarnBox.hidden) {
-      showSendWarning(currentDropExpiresAt);
+      showSendWarning(lastDropExpiresAt);
     }
   });
 
@@ -1140,6 +1358,11 @@ function initSendView(client: RelayClient): void {
       if (!hasLicense) {
         ttlSelector.value = "";
         currentTtlSecs = undefined;
+      }
+      if (hasLicense && selectedFiles.length > 1) {
+        setSelectedFiles([selectedFiles[0]], "license");
+      } else if (!hasLicense && !currentCapabilities.require_license) {
+        clearMultiFileNotice();
       }
     });
     ttlSelector.addEventListener("change", () => {
@@ -1154,6 +1377,14 @@ function initSendView(client: RelayClient): void {
       caps.require_license || caps.licensed_max_ttl_secs > caps.free_max_ttl_secs;
     if (licenseSection) {
       licenseSection.hidden = !showLicense;
+    }
+    if (caps.require_license) {
+      if (selectedFiles.length > 1) {
+        setSelectedFiles([selectedFiles[0]], "license");
+      } else if (multiFileNoticeEl) {
+        multiFileNoticeEl.textContent = t("send.multifile.license_notice");
+        show(multiFileNoticeEl);
+      }
     }
     refreshLicensePlaceholders();
     if (tabAdmin) {
@@ -1532,10 +1763,50 @@ function initSendView(client: RelayClient): void {
     show(sendView);
   });
 
-  let selectedFile: File | null = null;
+  let selectedFiles: File[] = [];
   let abortController: AbortController | null = null;
   let activeDropId: string | null = null;
   let lastQrSvg: string | null = null;
+  let pausedUpload: PausedUploadState | null = null;
+  let onlineResumeHandler: (() => void) | null = null;
+  let lastMultiShareUrls: string[] = [];
+
+  const isLicenseActive = (): boolean =>
+    currentCapabilities.require_license ||
+    Boolean(licenseInput && licenseInput.value.trim().length > 0);
+
+  const clearMultiFileNotice = () => {
+    if (!multiFileNoticeEl) return;
+    if (currentCapabilities.require_license) {
+      multiFileNoticeEl.textContent = t("send.multifile.license_notice");
+      show(multiFileNoticeEl);
+      return;
+    }
+    multiFileNoticeEl.textContent = "";
+    hide(multiFileNoticeEl);
+  };
+
+  const setFormLocked = (locked: boolean) => {
+    sendBtn.disabled = locked || selectedFiles.length === 0;
+    fileInput.disabled = locked;
+    fileRemoveBtn.disabled = locked;
+    if (sendPasswordInput) sendPasswordInput.disabled = locked;
+    if (sendPasswordToggle) sendPasswordToggle.disabled = locked;
+    if (locked) {
+      dropZone.classList.add("drop-zone--disabled");
+      dropZone.setAttribute("aria-disabled", "true");
+    } else {
+      dropZone.classList.remove("drop-zone--disabled");
+      dropZone.removeAttribute("aria-disabled");
+    }
+  };
+
+  const detachOnlineListener = () => {
+    if (onlineResumeHandler) {
+      window.removeEventListener("online", onlineResumeHandler);
+      onlineResumeHandler = null;
+    }
+  };
 
   if (sendPasswordInput && sendPasswordToggle) {
     sendPasswordToggle.addEventListener("click", () => {
@@ -1560,21 +1831,98 @@ function initSendView(client: RelayClient): void {
     });
   }
 
-  const setSelectedFile = (file: File | null) => {
-    selectedFile = file;
-    hide(sendError);
-    if (file) {
-      fileChipName.textContent = file.name;
-      fileChipSize.textContent = formatBytes(file.size);
-      show(fileChip);
-      sendBtn.disabled = false;
-    } else {
+  const renderSelectedFiles = () => {
+    if (selectedFiles.length === 0) {
       fileInput.value = "";
       fileChipName.textContent = "";
       fileChipSize.textContent = "";
       hide(fileChip);
+      if (fileListEl) {
+        fileListEl.textContent = "";
+        hide(fileListEl);
+      }
       sendBtn.disabled = true;
+      return;
     }
+    if (selectedFiles.length === 1) {
+      const file = selectedFiles[0];
+      fileChipName.textContent = file.name;
+      fileChipSize.textContent = formatBytes(file.size);
+      show(fileChip);
+      if (fileListEl) {
+        fileListEl.textContent = "";
+        hide(fileListEl);
+      }
+      sendBtn.disabled = false;
+      return;
+    }
+    // 2+ files: hide single #file-chip, render #file-list
+    hide(fileChip);
+    if (fileListEl) {
+      fileListEl.textContent = "";
+      const totalBytes = selectedFiles.reduce((acc, f) => acc + f.size, 0);
+      const header = document.createElement("div");
+      header.className = "file-list__summary";
+      header.textContent = `${t("send.multifile.label", {
+        count: selectedFiles.length,
+      })} · ${t("send.multifile.total", { size: formatBytes(totalBytes) })}`;
+      fileListEl.appendChild(header);
+
+      selectedFiles.forEach((file, idx) => {
+        const row = document.createElement("div");
+        row.className = "file-list__item";
+        const info = document.createElement("div");
+        info.className = "file-chip__info";
+        const nameEl = document.createElement("span");
+        nameEl.className = "file-chip__name";
+        nameEl.textContent = file.name;
+        const sizeEl = document.createElement("span");
+        sizeEl.className = "file-chip__size";
+        sizeEl.textContent = formatBytes(file.size);
+        info.appendChild(nameEl);
+        info.appendChild(sizeEl);
+
+        const rmBtn = document.createElement("button");
+        rmBtn.type = "button";
+        rmBtn.className = "file-chip__remove";
+        rmBtn.setAttribute("aria-label", t("send.multifile.remove"));
+        rmBtn.textContent = "×";
+        rmBtn.addEventListener("click", () => {
+          if (fileInput.disabled) return;
+          const next = selectedFiles.filter((_, i) => i !== idx);
+          setSelectedFiles(next);
+        });
+
+        row.appendChild(info);
+        row.appendChild(rmBtn);
+        fileListEl.appendChild(row);
+      });
+      show(fileListEl);
+    }
+    sendBtn.disabled = false;
+  };
+
+  const setSelectedFiles = (
+    rawFiles: readonly File[],
+    forcedNotice?: "license" | "cap"
+  ) => {
+    const res = selectFilesWithRules(rawFiles, isLicenseActive());
+    selectedFiles = res.files;
+    hide(sendError);
+    if (multiFileNoticeEl) {
+      if (res.licenseForcedSingle || forcedNotice === "license") {
+        multiFileNoticeEl.textContent = t("send.multifile.license_notice");
+        show(multiFileNoticeEl);
+      } else if (res.capped || forcedNotice === "cap") {
+        multiFileNoticeEl.textContent = t("send.multifile.cap_notice", {
+          max: MAX_WEB_MULTI_FILES,
+        });
+        show(multiFileNoticeEl);
+      } else {
+        clearMultiFileNotice();
+      }
+    }
+    renderSelectedFiles();
   };
 
   dropZone.addEventListener("click", () => {
@@ -1605,24 +1953,39 @@ function initSendView(client: RelayClient): void {
     ev.preventDefault();
     dropZone.classList.remove("drop-zone--dragover");
     if (fileInput.disabled) return;
-    const dropped = ev.dataTransfer?.files?.[0] ?? null;
-    if (dropped) {
-      setSelectedFile(dropped);
+    const dropped = ev.dataTransfer?.files ? Array.from(ev.dataTransfer.files) : [];
+    if (dropped.length > 0) {
+      setSelectedFiles(dropped);
     }
   });
 
   fileInput.addEventListener("change", () => {
-    const picked = fileInput.files?.[0] ?? null;
-    setSelectedFile(picked);
+    const picked = fileInput.files ? Array.from(fileInput.files) : [];
+    setSelectedFiles(picked);
   });
 
   fileRemoveBtn.addEventListener("click", () => {
-    setSelectedFile(null);
+    setSelectedFiles([]);
   });
 
   copyUrlBtn.addEventListener("click", () => {
     void copyWithFeedback(shareUrlInput.value, copyUrlBtn, shareUrlInput);
   });
+
+  if (copyAllLinksBtn) {
+    copyAllLinksBtn.addEventListener("click", async () => {
+      if (lastMultiShareUrls.length === 0) return;
+      try {
+        await navigator.clipboard.writeText(lastMultiShareUrls.join("\n"));
+        copyAllLinksBtn.textContent = t("send.success.copy_all_copied");
+        setTimeout(() => {
+          copyAllLinksBtn.textContent = t("send.success.copy_all");
+        }, COPY_FEEDBACK_MS);
+      } catch {
+        // Clipboard unavailable
+      }
+    });
+  }
 
   if (copyBgCmdBtn) {
     copyBgCmdBtn.addEventListener("click", () => {
@@ -1649,12 +2012,21 @@ function initSendView(client: RelayClient): void {
     setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
   });
 
-  sendAnotherBtn.addEventListener("click", () => {
+  const resetSendView = () => {
+    detachOnlineListener();
+    if (pausedUpload) {
+      pausedUpload.sealer.free();
+      pausedUpload = null;
+    }
+    if (pauseBanner) hide(pauseBanner);
     shareUrlInput.value = "";
     qrContainer.textContent = "";
     lastQrSvg = null;
+    lastMultiShareUrls = [];
+    if (uploadResultRows) uploadResultRows.textContent = "";
+    if (uploadResultList) hide(uploadResultList);
     clearLastSentPassword();
-    currentDropExpiresAt = null;
+    lastDropExpiresAt = null;
     if (sendPasswordInput) {
       sendPasswordInput.value = "";
       sendPasswordInput.type = "password";
@@ -1666,12 +2038,136 @@ function initSendView(client: RelayClient): void {
         t("send.password.toggle.show_aria")
       );
     }
-    setSelectedFile(null);
+    setSelectedFiles([]);
     hide(uploadResult);
     hideSendWarning();
     hide(progressWrap);
     hide(sendError);
-  });
+  };
+
+  sendAnotherBtn.addEventListener("click", resetSendView);
+  if (sendAnotherMultiBtn) {
+    sendAnotherMultiBtn.addEventListener("click", resetSendView);
+  }
+
+  const finishSingleFileSuccess = (
+    shareUrl: string,
+    qrSvg: string,
+    expiresAt: string | null,
+    activePassword: string | undefined
+  ) => {
+    lastDropExpiresAt = expiresAt;
+    shareUrlInput.value = shareUrl;
+    lastQrSvg = qrSvg;
+    if (activePassword && sendPasswordWarning) {
+      lastSentPassword = activePassword;
+      show(sendPasswordWarning);
+    }
+    const parser = new DOMParser();
+    const svgDoc = parser.parseFromString(qrSvg, "image/svg+xml");
+    qrContainer.textContent = "";
+    qrContainer.appendChild(document.importNode(svgDoc.documentElement, true));
+    showSendWarning(expiresAt);
+    show(uploadResult);
+  };
+
+  const enterPausedState = (state: PausedUploadState) => {
+    pausedUpload = state;
+    activeDropId = state.dropId;
+    hide(cancelBtn);
+    if (pauseBanner) show(pauseBanner);
+    detachOnlineListener();
+    onlineResumeHandler = () => {
+      onlineResumeHandler = null;
+      if (pausedUpload) {
+        void resumePausedUpload();
+      }
+    };
+    window.addEventListener("online", onlineResumeHandler, { once: true });
+  };
+
+  const resumePausedUpload = async () => {
+    const state = pausedUpload;
+    if (!state) return;
+    detachOnlineListener();
+    pausedUpload = null;
+    if (pauseBanner) hide(pauseBanner);
+    hide(sendError);
+    show(cancelBtn);
+    show(sendWarning);
+    abortController = new AbortController();
+
+    try {
+      const outcome = await runUploadChunks(
+        client,
+        state,
+        abortController.signal,
+        true,
+        true
+      );
+      if (outcome.kind === "paused") {
+        enterPausedState(outcome.state);
+        return;
+      }
+      activeDropId = null;
+      finishSingleFileSuccess(
+        outcome.shareUrl,
+        outcome.qrSvg,
+        outcome.expiresAt,
+        state.activePassword
+      );
+    } catch (err) {
+      activeDropId = null;
+      if (err instanceof DOMException && err.name === "AbortError") {
+        progressLabel.textContent = t("progress.cancelled");
+      } else {
+        const ux = mapErrorToUx(err, "send");
+        sendErrorTitle.textContent = ux.title;
+        sendErrorDetail.textContent = ux.detail;
+        show(sendError);
+      }
+    } finally {
+      abortController = null;
+      if (!pausedUpload) {
+        hide(cancelBtn);
+        hide(sendWarning);
+        setFormLocked(false);
+      }
+    }
+  };
+
+  const cancelPausedUpload = async () => {
+    const state = pausedUpload;
+    detachOnlineListener();
+    pausedUpload = null;
+    if (pauseBanner) hide(pauseBanner);
+    if (state) {
+      const dropToDelete = state.dropId;
+      state.sealer.free();
+      activeDropId = null;
+      try {
+        await client.deleteDrop(dropToDelete);
+      } catch {
+        // Best-effort cancel
+      }
+    }
+    hide(cancelBtn);
+    hide(sendWarning);
+    progressLabel.textContent = t("progress.cancelled");
+    setFormLocked(false);
+  };
+
+  if (resumeBtn) {
+    resumeBtn.addEventListener("click", () => {
+      void resumePausedUpload();
+    });
+  }
+
+  if (pauseCancelBtn) {
+    pauseCancelBtn.addEventListener("click", () => {
+      void cancelPausedUpload();
+    });
+  }
 
   cancelBtn.addEventListener("click", async () => {
     if (abortController) {
@@ -1688,106 +2184,247 @@ function initSendView(client: RelayClient): void {
     }
   });
 
+  const appendMultiResultRow = (
+    file: File,
+    res:
+      | { ok: true; shareUrl: string; qrSvg: string }
+      | { ok: false; title: string; detail: string }
+  ) => {
+    if (!uploadResultRows) return;
+    const row = document.createElement("div");
+    row.className = `upload-result-list__row ${
+      res.ok ? "upload-result-list__row--ok" : "upload-result-list__row--error"
+    }`;
+
+    const header = document.createElement("div");
+    header.className = "upload-result-list__row-header";
+    const meta = document.createElement("span");
+    meta.className = "upload-result-list__filename";
+    meta.textContent = t("send.result.file_row", {
+      filename: file.name,
+      size: formatBytes(file.size),
+    });
+    const badge = document.createElement("span");
+    badge.className = res.ok
+      ? "upload-result-list__badge upload-result-list__badge--ok"
+      : "upload-result-list__badge upload-result-list__badge--error";
+    badge.textContent = res.ok
+      ? t("send.result.row_ok")
+      : t("send.result.row_error");
+    header.appendChild(meta);
+    header.appendChild(badge);
+    row.appendChild(header);
+
+    if (res.ok) {
+      const urlRow = document.createElement("div");
+      urlRow.className = "share-url-row";
+      const urlInput = document.createElement("input");
+      urlInput.type = "text";
+      urlInput.readOnly = true;
+      urlInput.className = "input input--mono";
+      urlInput.value = res.shareUrl;
+      urlInput.setAttribute("aria-label", t("send.success.url_aria"));
+
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "btn btn--primary btn--tiny";
+      copyBtn.textContent = t("send.result.row_copy");
+      copyBtn.addEventListener("click", () => {
+        void copyWithFeedback(res.shareUrl, copyBtn, urlInput);
+      });
+
+      const qrBtn = document.createElement("button");
+      qrBtn.type = "button";
+      qrBtn.className = "btn btn--ghost btn--tiny";
+      qrBtn.textContent = t("send.result.row_qr");
+
+      const qrWrap = document.createElement("div");
+      qrWrap.className = "qr-container hidden";
+      const parser = new DOMParser();
+      const svgDoc = parser.parseFromString(res.qrSvg, "image/svg+xml");
+      qrWrap.appendChild(document.importNode(svgDoc.documentElement, true));
+
+      qrBtn.addEventListener("click", () => {
+        qrWrap.classList.toggle("hidden");
+      });
+
+      urlRow.appendChild(urlInput);
+      urlRow.appendChild(copyBtn);
+      urlRow.appendChild(qrBtn);
+      row.appendChild(urlRow);
+      row.appendChild(qrWrap);
+    } else {
+      const errP = document.createElement("p");
+      errP.className = "upload-result-list__error-text";
+      errP.textContent = `${res.title} ${res.detail}`.trim();
+      row.appendChild(errP);
+    }
+
+    uploadResultRows.appendChild(row);
+    if (uploadResultList) {
+      show(uploadResultList);
+    }
+  };
+
   sendBtn.addEventListener("click", async () => {
-    const file = selectedFile;
-    if (!file) return;
+    const files = selectedFiles.slice();
+    if (files.length === 0) return;
 
     hide(sendError);
     hide(uploadResult);
+    if (uploadResultList) hide(uploadResultList);
+    if (uploadResultRows) uploadResultRows.textContent = "";
+    if (pauseBanner) hide(pauseBanner);
     hideSendWarning();
-    currentDropExpiresAt = null;
+    lastDropExpiresAt = null;
+    lastMultiShareUrls = [];
     show(progressWrap);
     show(sendWarning);
     show(cancelBtn);
-    sendBtn.disabled = true;
-    fileInput.disabled = true;
-    fileRemoveBtn.disabled = true;
-    dropZone.classList.add("drop-zone--disabled");
-    dropZone.setAttribute("aria-disabled", "true");
+    setFormLocked(true);
 
     abortController = new AbortController();
     activeDropId = null;
 
-    try {
-      const activePassword =
-        sendPasswordInput && sendPasswordInput.value.length > 0
-          ? sendPasswordInput.value
-          : undefined;
-      if (sendPasswordInput) {
-        sendPasswordInput.value = "";
-        sendPasswordInput.type = "password";
-        sendPasswordInput.disabled = true;
-      }
-      if (sendPasswordToggle) {
-        sendPasswordToggle.textContent = t("send.password.toggle.show");
-        sendPasswordToggle.setAttribute(
-          "aria-label",
-          t("send.password.toggle.show_aria")
-        );
-        sendPasswordToggle.disabled = true;
-      }
-      clearLastSentPassword();
-
-      const activeLicense =
-        licenseSection && !licenseSection.hidden && licenseInput
-          ? licenseInput.value.trim() || undefined
-          : undefined;
-      const activeTtl =
-        activeLicense && ttlSection && !ttlSection.hidden
-          ? currentTtlSecs
-          : undefined;
-      const { shareUrl, qrSvg } = await sendFile(
-        client,
-        file,
-        abortController.signal,
-        (dropId) => {
-          activeDropId = dropId;
-        },
-        {
-          license: activeLicense,
-          ttlSecs: activeTtl,
-          capabilities: currentCapabilities,
-          password: activePassword,
-        }
+    const activePassword =
+      sendPasswordInput && sendPasswordInput.value.length > 0
+        ? sendPasswordInput.value
+        : undefined;
+    if (sendPasswordInput) {
+      sendPasswordInput.value = "";
+      sendPasswordInput.type = "password";
+    }
+    if (sendPasswordToggle) {
+      sendPasswordToggle.textContent = t("send.password.toggle.show");
+      sendPasswordToggle.setAttribute(
+        "aria-label",
+        t("send.password.toggle.show_aria")
       );
+    }
+    clearLastSentPassword();
 
-      shareUrlInput.value = shareUrl;
-      lastQrSvg = qrSvg;
-      if (activePassword && sendPasswordWarning) {
-        lastSentPassword = activePassword;
-        show(sendPasswordWarning);
+    const activeLicense =
+      licenseSection && !licenseSection.hidden && licenseInput
+        ? licenseInput.value.trim() || undefined
+        : undefined;
+    const activeTtl =
+      activeLicense && ttlSection && !ttlSection.hidden
+        ? currentTtlSecs
+        : undefined;
+
+    if (files.length === 1) {
+      try {
+        const outcome = await sendFile(
+          client,
+          files[0],
+          abortController.signal,
+          (dropId) => {
+            activeDropId = dropId;
+          },
+          {
+            license: activeLicense,
+            ttlSecs: activeTtl,
+            capabilities: currentCapabilities,
+            password: activePassword,
+            allowPause: true,
+          }
+        );
+
+        if (outcome.kind === "paused") {
+          enterPausedState(outcome.state);
+          return;
+        }
+        finishSingleFileSuccess(
+          outcome.shareUrl,
+          outcome.qrSvg,
+          outcome.expiresAt,
+          activePassword
+        );
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+          progressLabel.textContent = t("progress.cancelled");
+        } else {
+          const ux = mapErrorToUx(err, "send");
+          sendErrorTitle.textContent = ux.title;
+          sendErrorDetail.textContent = ux.detail;
+          show(sendError);
+        }
+      } finally {
+        abortController = null;
+        if (!pausedUpload) {
+          hide(cancelBtn);
+          hide(sendWarning);
+          setFormLocked(false);
+        }
+      }
+      return;
+    }
+
+    // Multi-file sequential path (no pause/resume; independent per-file drops).
+    try {
+      let lastExpiresAt: string | null = null;
+      for (let i = 0; i < files.length; i++) {
+        if (abortController.signal.aborted) break;
+        const file = files[i];
+        progressLabel.textContent = t("send.multifile.uploading_item", {
+          current: i + 1,
+          total: files.length,
+          name: file.name,
+        });
+        try {
+          const outcome = await sendFile(
+            client,
+            file,
+            abortController.signal,
+            (dropId) => {
+              activeDropId = dropId;
+            },
+            {
+              ttlSecs: activeTtl,
+              capabilities: currentCapabilities,
+              password: activePassword,
+              allowPause: false,
+            }
+          );
+          if (outcome.kind === "completed") {
+            lastMultiShareUrls.push(outcome.shareUrl);
+            lastExpiresAt = outcome.expiresAt;
+            appendMultiResultRow(file, {
+              ok: true,
+              shareUrl: outcome.shareUrl,
+              qrSvg: outcome.qrSvg,
+            });
+          }
+        } catch (err) {
+          if (err instanceof DOMException && err.name === "AbortError") {
+            progressLabel.textContent = t("progress.cancelled");
+            break;
+          }
+          const ux = mapErrorToUx(err, "send");
+          appendMultiResultRow(file, {
+            ok: false,
+            title: ux.title,
+            detail: ux.detail,
+          });
+        }
       }
 
-      const parser = new DOMParser();
-      const svgDoc = parser.parseFromString(qrSvg, "image/svg+xml");
-      qrContainer.textContent = "";
-      qrContainer.appendChild(document.importNode(svgDoc.documentElement, true));
-
-      show(uploadResult);
-    } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") {
-        progressLabel.textContent = t("progress.cancelled");
-      } else {
-        const ux = mapErrorToUx(err, "send");
-        sendErrorTitle.textContent = ux.title;
-        sendErrorDetail.textContent = ux.detail;
-        show(sendError);
+      if (uploadResultList && uploadResultRows && uploadResultRows.childElementCount > 0) {
+        show(uploadResultList);
+      }
+      if (copyAllLinksBtn) {
+        copyAllLinksBtn.disabled = lastMultiShareUrls.length === 0;
+      }
+      if (lastMultiShareUrls.length > 0) {
+        lastDropExpiresAt = lastExpiresAt;
+        showSendWarning(lastExpiresAt);
       }
     } finally {
       abortController = null;
+      activeDropId = null;
       hide(cancelBtn);
       hide(sendWarning);
-      fileInput.disabled = false;
-      fileRemoveBtn.disabled = false;
-      if (sendPasswordInput) {
-        sendPasswordInput.disabled = false;
-      }
-      if (sendPasswordToggle) {
-        sendPasswordToggle.disabled = false;
-      }
-      dropZone.classList.remove("drop-zone--disabled");
-      dropZone.removeAttribute("aria-disabled");
-      sendBtn.disabled = !selectedFile;
+      setFormLocked(false);
     }
   });
 }

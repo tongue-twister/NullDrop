@@ -170,6 +170,7 @@
                 id="file-input"
                 class="sr-only"
                 type="file"
+                multiple
                 aria-label="Choose a file"
                 data-i18n-aria-label="send.dropzone.input_aria"
               />
@@ -212,6 +213,13 @@
                 &times;
               </button>
             </div>
+
+            <div id="file-list" class="file-list hidden"></div>
+            <p
+              class="send-multifile-notice hidden"
+              id="send-multifile-notice"
+              role="status"
+            ></p>
 
             <div class="license-section" id="license-section" hidden>
               <label
@@ -316,6 +324,51 @@
             ></p>
           </div>
 
+          <div
+            id="upload-pause-banner"
+            class="upload-pause-banner hidden"
+            role="alert"
+          >
+            <p
+              class="upload-pause-banner__title"
+              data-i18n="send.pause.title"
+            >
+              Upload interrupted
+            </p>
+            <p
+              class="upload-pause-banner__text"
+              data-i18n="send.pause.text"
+            >
+              Check your connection and try again. Or click Cancel to abandon
+              this upload.
+            </p>
+            <p
+              class="upload-pause-banner__hint"
+              data-i18n="send.pause.reloading"
+            >
+              Reloading or closing this tab discards upload progress. The CLI
+              supports resume across restarts.
+            </p>
+            <div class="upload-pause-banner__buttons">
+              <button
+                id="upload-resume-btn"
+                class="btn btn--primary"
+                type="button"
+                data-i18n="send.pause.resume"
+              >
+                Resume upload
+              </button>
+              <button
+                id="upload-pause-cancel-btn"
+                class="btn btn--ghost"
+                type="button"
+                data-i18n="send.pause.cancel"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+
           <div id="send-error" class="result-error hidden" role="alert">
             <p id="send-error-title" class="result-error__title"></p>
             <p id="send-error-detail" class="result-error__detail"></p>
@@ -389,6 +442,45 @@
               </button>
             </div>
           </div>
+
+          <section
+            class="upload-result-list hidden"
+            id="upload-result-list"
+            aria-label="Uploaded files"
+          >
+            <h2
+              class="upload-result__title"
+              data-i18n="send.success.title_multi"
+            >
+              Share these links with your recipient
+            </h2>
+            <p
+              class="upload-result-list__hint"
+              data-i18n="send.success.hint_multi"
+            >
+              Each file is a separate one-time drop. Share each link with its
+              recipient.
+            </p>
+            <div id="upload-result-rows" class="upload-result-rows"></div>
+            <div class="upload-result__actions">
+              <button
+                class="btn btn--primary"
+                id="copy-all-links-btn"
+                type="button"
+                data-i18n="send.success.copy_all"
+              >
+                Copy all links
+              </button>
+              <button
+                class="btn btn--ghost"
+                id="send-another-multi-btn"
+                type="button"
+                data-i18n="send.success.send_another"
+              >
+                Send another file
+              </button>
+            </div>
+          </section>
 
           <div class="send-warning" id="send-warning" hidden role="note">
             <div class="send-warning__icon" aria-hidden="true">⚠</div>
@@ -839,7 +931,7 @@
           >
         </p>
         <p class="app-footer__meta">
-          <span>NullDrop v1.10.0</span>
+          <span>NullDrop v1.11.0</span>
           <span>&middot;</span>
           <span>Apache-2.0</span>
           <span>&middot;</span>

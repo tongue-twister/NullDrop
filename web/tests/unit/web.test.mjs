@@ -872,3 +872,65 @@ describe("Web i18n (v1.10.0)", () => {
     i18nMod.setLang("en");
   });
 });
+
+describe("v1.11.0 multi-file selection and pause helpers", () => {
+  const makeFakeFiles = (n) =>
+    Array.from({ length: n }, (_, i) => ({ name: `file-${i + 1}.bin`, size: 128 }));
+
+  it("caps selection at MAX_WEB_MULTI_FILES (20) when more files are provided", () => {
+    assert.equal(mainMod.MAX_WEB_MULTI_FILES, 20);
+    const res = mainMod.selectFilesWithRules(makeFakeFiles(25), false);
+    assert.equal(res.files.length, 20);
+    assert.equal(res.capped, true);
+    assert.equal(res.licenseForcedSingle, false);
+    assert.equal(res.files[0].name, "file-1.bin");
+    assert.equal(res.files[19].name, "file-20.bin");
+  });
+
+  it("allows up to 20 files without capping when license is inactive", () => {
+    const res = mainMod.selectFilesWithRules(makeFakeFiles(3), false);
+    assert.equal(res.files.length, 3);
+    assert.equal(res.capped, false);
+    assert.equal(res.licenseForcedSingle, false);
+  });
+
+  it("forces single file when license is required or provided", () => {
+    const res = mainMod.selectFilesWithRules(makeFakeFiles(3), true);
+    assert.equal(res.files.length, 1);
+    assert.equal(res.files[0].name, "file-1.bin");
+    assert.equal(res.licenseForcedSingle, true);
+    assert.equal(res.capped, false);
+
+    // Single file with license does not trigger licenseForcedSingle notice
+    const single = mainMod.selectFilesWithRules(makeFakeFiles(1), true);
+    assert.equal(single.files.length, 1);
+    assert.equal(single.licenseForcedSingle, false);
+  });
+
+  it("identifies pausable vs non-pausable upload errors", () => {
+    assert.equal(
+      apiMod.isPausableUploadError(new apiMod.RelayHttpError(0, "NETWORK_ERROR", "net")),
+      true
+    );
+    assert.equal(
+      apiMod.isPausableUploadError(new apiMod.RelayHttpError(503, "INTERNAL_ERROR", "503")),
+      true
+    );
+    assert.equal(
+      apiMod.isPausableUploadError(new apiMod.RelayHttpError(429, "RATE_LIMITED", "429")),
+      true
+    );
+    assert.equal(
+      apiMod.isPausableUploadError(new apiMod.RelayHttpError(413, "DROP_TOO_LARGE", "big")),
+      false
+    );
+    assert.equal(
+      apiMod.isPausableUploadError(new apiMod.RelayHttpError(403, "LICENSE_USED", "used")),
+      false
+    );
+    assert.equal(
+      apiMod.isPausableUploadError(new DOMException("Aborted", "AbortError")),
+      false
+    );
+  });
+});

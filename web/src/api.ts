@@ -777,6 +777,13 @@ export function mapErrorToUx(
   };
 }
 
+export function isPausableUploadError(err: unknown): boolean {
+  if (!(err instanceof RelayHttpError)) {
+    return false;
+  }
+  return err.code === "NETWORK_ERROR" || err.status === 429 || err.status >= 500;
+}
+
 export function mapErrorToUxMessage(
   err: unknown,
   context: "send" | "receive"

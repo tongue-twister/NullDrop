@@ -27,6 +27,14 @@ export const en = {
   "send.dropzone.title": "Drop a file here or click to browse",
   "send.dropzone.hint": "Client-side AEAD encryption · Blind relay",
   "send.file.remove_aria": "Remove selected file",
+  "send.multifile.label": "{count} files selected",
+  "send.multifile.total": "{size} total",
+  "send.multifile.remove": "Remove",
+  "send.multifile.license_notice":
+    "This relay requires a license code. Multi-file sends need one license per file — send files one at a time.",
+  "send.multifile.cap_notice":
+    "Only the first {max} files will be processed. Send the rest in another batch.",
+  "send.multifile.uploading_item": "Uploading {current}/{total}: {name}",
   "send.license.label": "License code",
   "send.license.placeholder.required": "Required — paste your license blob",
   "send.license.placeholder.optional":
@@ -57,6 +65,26 @@ export const en = {
   "send.success.download_qr": "Download QR (SVG)",
   "send.success.download_qr_aria": "Download QR code as SVG",
   "send.success.send_another": "Send another file",
+  "send.success.title_multi": "Share these links with your recipient",
+  "send.success.hint_multi":
+    "Each file is a separate one-time drop. Share each link with its recipient.",
+  "send.success.copy_all": "Copy all links",
+  "send.success.copy_all_copied": "Copied all ✓",
+
+  "send.pause.title": "Upload interrupted",
+  "send.pause.text":
+    "Check your connection and try again. Or click Cancel to abandon this upload.",
+  "send.pause.resume": "Resume upload",
+  "send.pause.cancel": "Cancel",
+  "send.pause.reloading":
+    "Reloading or closing this tab discards upload progress. The CLI supports resume across restarts.",
+
+  "send.result.file_row": "{filename} · {size}",
+  "send.result.row_ok": "Uploaded",
+  "send.result.row_error": "Failed",
+  "send.result.row_copy": "Copy",
+  "send.result.row_copied": "Copied ✓",
+  "send.result.row_qr": "QR",
 
   "send.warning.title": "This link only works while the relay is running",
   "send.warning.text":
