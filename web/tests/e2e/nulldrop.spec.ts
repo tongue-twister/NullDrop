@@ -585,7 +585,7 @@ test("admin_panel_full_flow_keygen_issue_config_and_drops", async ({
   // Open Admin panel
   await page.click("#tab-admin");
   await expect(page.locator("#admin-view")).toBeVisible();
-  await expect(page.locator("#admin-status-grid")).toContainText("1.11.0");
+  await expect(page.locator("#admin-status-grid")).toContainText("1.12.0");
 
   // Drops list shows the uploaded entry (16-char hex prefix)
   await expect(page.locator("#admin-drops-tbody tr").first()).toContainText(

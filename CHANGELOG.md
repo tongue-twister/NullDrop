@@ -5,6 +5,37 @@ All notable changes to NullDrop are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.12.0] - 2026-12-27
+
+### Added
+- Fuzz tests (crypto + CLI): seeded XorShift64 PRNG, 10,000 iterations per
+  parser/stream target plus Argon2id password-wrap edge cases, zero panics.
+- Resilience tests (relay): disk cap enforcement (`507 STORAGE_FULL`),
+  atomic batch rollback, `SIGKILL` recovery, restart state preservation,
+  `SIGTERM` clean shutdown, and crash-during-delete (`404` on missing blob).
+- CI workflow (`.github/workflows/ci.yml`): runs on push to `main` + PRs
+  across `ubuntu-latest`, `macos-latest`, and `windows-latest`, including a
+  cross-platform `pwsh` functional smoke test (build, start relay, upload,
+  download, SHA-256 verify, stop).
+- Loadtest binary (`crates/loadtest/`, `publish = false`): spawns `N`
+  concurrent clients to measure relay throughput and p50/p95/p99 latencies.
+  Not included in release assets.
+- `docs/HARDENING.md`: pre-launch audit doc with threat model verification,
+  `AGENTS.md` rule enforcement grep checks, load test results, and
+  bidirectional upgrade path verification (`v1.6.0` ↔ `v1.12.0`).
+
+### Changed
+- `README.md`: added link to `docs/HARDENING.md` in the Development section.
+
+### Security
+- No changes to crypto, wire format, relay API, or error codes.
+- Fuzz tests verify zero panics on malformed input across crypto, URL/fragment
+  parsers, and license decoding.
+- Resilience tests verify SQLite and blob atomicity under kill, restart, and
+  disk-cap exhaustion.
+- Upgrade path verification confirms `v1.6.0` clients work with `v1.12.0`
+  relays and vice versa.
+
 ## [1.11.0] - 2026-12-27
 
 ### Added
