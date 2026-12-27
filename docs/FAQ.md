@@ -102,9 +102,25 @@ correlation; it does not eliminate it. See
   `%LOCALAPPDATA%\NullDrop\state\` (Windows) or `~/.local/state/nulldrop/`
   (Linux/macOS) and deleted automatically on completion.
 - **Web:** The browser client does not persist resume state (zero browser
-  storage), so keep the tab open until the transfer finishes. After claiming a
-  drop, the grace window is **sliding** — each downloaded chunk extends the
-  deadline up to `NULLDROP_MAX_CLAIM_SECS` (default 24h).
+  storage), so keep the tab open until the transfer finishes. For single-file
+  uploads, a transient network drop pauses the upload in memory so you can
+  click **Resume upload** (or wait for auto-resume when back online) without
+  re-uploading earlier chunks; reloading or closing the tab discards progress.
+  After claiming a drop, the grace window is **sliding** — each downloaded
+  chunk extends the deadline up to `NULLDROP_MAX_CLAIM_SECS` (default 24h).
+
+### 11. Can I send multiple files at once?
+
+Yes. On the web, select up to **20 files** per batch; they upload sequentially
+as independent drops (each gets its own share URL and decryption key). On the
+CLI, `nulldrop send file1 file2 file3` uploads sequentially with no cap,
+printing one share URL per line on stdout.
+
+Each file becomes a separate drop and consumes one license — if a relay
+requires licenses (`NULLDROP_REQUIRE_LICENSE=true`), multi-file sends are
+disabled and you must send files one at a time with individual single-use
+licenses. Multi-file batches on the web do not support pause/resume or
+cross-reload resume; use the CLI if you need resume across restarts (see Q10).
 
 ---
 

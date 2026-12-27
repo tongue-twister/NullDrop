@@ -5,6 +5,47 @@ All notable changes to NullDrop are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.11.0] - 2026-12-27
+
+### Added
+- CLI multi-file: `nulldrop send file1 file2 file3` — variadic positional args,
+  sequential upload, one share URL per line on stdout, per-file progress on
+  stderr, QR suppressed when sending more than one file.
+- CLI `--json` multi-file schema: `{"ok": bool, "drops": [...]}` for 2+ files
+  (single-file keeps the existing flat object schema).
+- Web multi-file: file input `multiple` attribute, up to 20 files per batch,
+  sequential per-file upload with per-file result rows (filename, share URL,
+  Copy button, per-row QR, plus Copy all links).
+- Web pause/resume on network failure (single-file only): after `fetchWithRetry`
+  exhausts, keep `StreamSealer`, DEK, and pending batch in JS memory, display
+  **Resume upload** / **Cancel** buttons, and attempt a single auto-resume on
+  the browser `online` event. Zero browser storage used (Rule 7 intact).
+- Multi-file license interaction: `--license` + multiple files returns a usage
+  error before any network call (CLI); `require_license=true` or non-empty
+  license input forces single-file selection with an inline notice (web).
+- `docs/FAQ.md`: Q11 (multi-file upload) and updated Q10 (web in-memory
+  pause/resume note).
+
+### Changed
+- Web send: `sendFile` returns `expiresAt` per file instead of mutating
+  module-global state (prevents multi-file expiry clobbering).
+- Web send: password input is captured and cleared once before the multi-file
+  loop; the same password applies to each file with a fresh Argon2id salt per
+  file.
+- Web send: `#file-chip` renders a file list when multiple files are selected
+  while preserving the exact single-file DOM layout and IDs for 1 file.
+
+### Security
+- Wire format unchanged. Crypto core unchanged. Relay unchanged.
+- Zero browser storage: pause state lives strictly in JS/WASM memory and is
+  discarded on tab reload/close (documented in UI).
+- Multi-file: each file gets a fresh 32-byte random DEK and fresh
+  `StreamSealer` salt/nonce prefix with no shared crypto state.
+- Password-protected multi-file: same password, distinct 16-byte Argon2id salts
+  and distinct wrapped DEKs per file — cryptographically independent.
+- License: single-use semantics unchanged; multi-file is disabled when a
+  license is required or supplied (one license per drop = one file per drop).
+
 ## [1.10.0] - 2026-12-27
 
 ### Added

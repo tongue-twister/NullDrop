@@ -79,6 +79,11 @@ nulldrop send file.txt --host http://127.0.0.1:8080
 nulldrop receive <share-url>
 ```
 
+**Multiple files:** `nulldrop send file1 file2 file3` on the CLI, or select
+multiple files in the web UI (up to 20 per batch). Each file becomes an
+independent drop — one share URL per file. On a relay that requires licenses,
+each file needs its own single-use license.
+
 Run `nulldrop --help` for all subcommands (`start`, `send`, `receive`,
 `cancel`, `relay serve`, `relay admin stats|gc`). The full CLI reference is in
 [`docs/INSTALL.md`](docs/INSTALL.md#cli-reference).
