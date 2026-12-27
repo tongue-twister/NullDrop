@@ -856,7 +856,7 @@ async fn batch_first_attempt_409_not_treated_as_success() {
 
     // Middleware that returns a synthetic 409 CHUNK_OUT_OF_ORDER with expected_index = start + count
     // on the very FIRST batch PUT attempt (no prior transport error).
-    let injected = Arc::new(AtomicBool::new(false));
+    let injected = Arc::new(AtomicUsize::new(0));
     let inj_c = Arc::clone(&injected);
     let router = build_router(state).layer(middleware::from_fn(move |req: Request, next: Next| {
         let inj = Arc::clone(&inj_c);
@@ -869,9 +869,14 @@ async fn batch_first_attempt_409_not_treated_as_success() {
                     .unwrap_or(false);
             if is_first_batch_put
                 && inj
-                    .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                    .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
                     .is_ok()
             {
+                // Drain the request body before returning 409 so Hyper does not
+                // close the TCP connection while ureq is still writing the ~256 KiB
+                // body (on macOS, early close triggers EPIPE/ECONNRESET -> transport
+                // retry, bypassing this first-attempt 409 check).
+                let _ = axum::body::to_bytes(req.into_body(), 1024 * 1024).await;
                 let body = r#"{"data":null,"error":{"code":"CHUNK_OUT_OF_ORDER","message":"chunk index does not match next expected index","expected_index":4},"meta":{}}"#;
                 return Response::builder()
                     .status(axum::http::StatusCode::CONFLICT)
@@ -920,7 +925,7 @@ async fn batch_first_attempt_409_not_treated_as_success() {
     );
     let _ = tx.send(());
 
-    assert!(injected.load(Ordering::SeqCst), "expected 409 injection");
+    assert_eq!(injected.load(Ordering::SeqCst), 1, "expected 409 injection");
     assert!(
         !send_out.status.success(),
         "first-attempt 409 must fail, not silently succeed; stdout={}",
