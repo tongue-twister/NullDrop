@@ -5,6 +5,34 @@ All notable changes to NullDrop are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.14.1] - 2026-12-27
+
+### Added
+- Sigstore cosign keyless signing for release binaries (`.sig`
+  files published alongside binaries).
+- GitHub native SLSA provenance attestations via
+  `actions/attest-build-provenance` (verifiable with
+  `gh attestation verify`).
+- "Verify release signatures" section in `README.md`.
+- Verification steps in `docs/INSTALL.md`.
+
+### Fixed
+- Rust 1.100+ clippy lints: `manual_checked_ops` in
+  `crates/relay/src/pow.rs` (`checked_div` fix), `result_large_err`
+  in `crates/cli/src/http.rs` (`Box<ureq::Error>`). No functional
+  change.
+- Flaky macOS test `batch_first_attempt_409_not_treated_as_success`
+  made deterministic.
+- Windows CI background test hang — added explicit timeout.
+  (No production code change.)
+
+### Security
+- No crypto changes, no wire format changes, no relay changes.
+- Release binaries are now verifiably built by NullDrop's CI
+  workflow (Sigstore identity = GitHub Actions OIDC token of this
+  repo's `release.yml`).
+- No new dependencies; `Cargo.lock` workspace version bump only.
+
 ## [1.14.0] - 2026-12-27
 
 ### Added

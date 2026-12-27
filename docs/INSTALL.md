@@ -253,6 +253,27 @@ check the binary before running it:
   shasum -a 256 -c --ignore-missing SHA256SUMS.txt
   ```
 
+After checksum verification, also verify the signature:
+
+```sh
+gh attestation verify nulldrop-1.14.1-windows-x64.exe \
+  --repo tongue-twister/NullDrop
+```
+
+or (with cosign installed):
+
+```sh
+cosign verify-blob \
+  --certificate-identity-regexp 'https://github\.com/tongue-twister/NullDrop/.*' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --signature nulldrop-1.14.1-windows-x64.exe.sig \
+  nulldrop-1.14.1-windows-x64.exe
+```
+
+A successful verification means the binary was built by the
+NullDrop release workflow on GitHub — not tampered with after
+download and not replaced with a malicious file.
+
 ---
 
 ## CLI reference

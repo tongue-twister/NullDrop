@@ -46,6 +46,53 @@ Always verify your download against `SHA256SUMS.txt` from the same release
 
 ---
 
+## Verify release signatures
+
+Every release is signed with Sigstore cosign (keyless OIDC) and
+attested with GitHub's SLSA provenance. Both are free to verify and
+require no keys to be shared.
+
+### Verify SLSA provenance (recommended — simplest)
+
+```sh
+gh attestation verify nulldrop-1.14.1-windows-x64.exe \
+  --repo tongue-twister/NullDrop
+
+# Expected output: "Loaded ... attestations ..."
+# "Verification succeeded"
+```
+
+This confirms the file was built by the official workflow on
+`github.com/tongue-twister/NullDrop`.
+
+### Verify cosign signature
+
+```sh
+# Install cosign: https://docs.sigstore.dev/cosign/installation/
+cosign verify-blob \
+  --certificate-identity-regexp 'https://github\.com/tongue-twister/NullDrop/.*' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --signature nulldrop-1.14.1-windows-x64.exe.sig \
+  nulldrop-1.14.1-windows-x64.exe
+
+# Expected: "Verified OK"
+```
+
+The signature is bound to the GitHub Actions OIDC token — it proves
+the file was signed by NullDrop's release workflow, not an attacker.
+
+### Verify SHA-256 (baseline check)
+
+Always do this first — it's the simplest check and works offline:
+
+```sh
+sha256sum -c SHA256SUMS.txt                                      # Linux
+shasum -a 256 -c SHA256SUMS.txt                                  # macOS
+Get-FileHash nulldrop-1.14.1-windows-x64.exe -Algorithm SHA256   # Windows
+```
+
+---
+
 ## Quick start (double-click)
 
 1. Download the binary for your platform (above).

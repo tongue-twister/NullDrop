@@ -132,6 +132,8 @@ Verified against `docs/THREAT_MODEL.md` (7/7 areas verified, 0 stale claims):
 - [x] `AGENTS.md` rules enforced via grep & test checks
 - [x] Bidirectional upgrade path verified (`v1.6.0` ↔ `v1.12.0`)
 - [x] Cross-platform CI workflow (`.github/workflows/ci.yml`) added and YAML-validated
+- [x] Release binaries signed with Sigstore cosign (keyless)
+- [x] SLSA provenance attestations via GitHub Attestations API
 - [ ] Buy domain (`nulldrop.com`) — pending
 - [ ] Provision VPS — pending
 - [ ] Deploy per `docs/HOSTED.md` — pending
