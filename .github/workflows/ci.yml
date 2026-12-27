@@ -13,7 +13,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macos-latest moved to .github/workflows/ci-macos.yml (workflow_dispatch)
+        # due to GitHub-hosted macOS runner capacity stalls/timeouts.
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
 

@@ -1,0 +1,111 @@
+name: CI (macOS)
+
+# Separated from .github/workflows/ci.yml because GitHub-hosted macOS runners
+# experience capacity stalls/timeouts that can leave PR/push CI waiting 15+ min.
+# Trigger manually via Actions -> "CI (macOS)" -> "Run workflow".
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test-macos:
+    name: Test (macos-latest)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack@0.13.1
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-ci-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Build WASM
+        run: wasm-pack build crates/crypto --target web --features wasm
+
+      - name: Build web
+        shell: bash
+        run: cd web && npm ci && npm run typecheck && npm run build
+
+      - name: Build CLI + relay
+        run: cargo build --release --locked -p nulldrop-cli -p nulldrop-relay
+
+      - name: Unit tests + clippy
+        run: |
+          cargo test --workspace
+          cargo clippy --workspace -- -D warnings
+
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $exe = "target/release/nulldrop"
+          & $exe --version
+          if ($LASTEXITCODE -ne 0) { throw "version check failed" }
+
+          $port = 18080
+          $tmp = Join-Path $env:RUNNER_TEMP "nd-smoke-$(Get-Random)"
+          $dataDir = Join-Path $tmp "data"
+          New-Item -ItemType Directory -Path $dataDir -Force | Out-Null
+
+          $env:NULLDROP_DATA_DIR = $dataDir
+          $env:NULLDROP_BIND = "127.0.0.1:$port"
+          Remove-Item env:NULLDROP_ADMIN_TOKEN -ErrorAction SilentlyContinue
+          Remove-Item env:NULLDROP_TRUST_PROXY -ErrorAction SilentlyContinue
+
+          & $exe start --background --no-browser --port $port
+          if ($LASTEXITCODE -ne 0) { throw "start --background failed" }
+
+          try {
+            $ready = $false
+            for ($i = 0; $i -lt 30; $i++) {
+              try {
+                $r = Invoke-WebRequest "http://127.0.0.1:$port/v1/pow/challenge" -Method POST -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop
+                if ($r.StatusCode -eq 200) {
+                  $ready = $true
+                  break
+                }
+              } catch {
+                Start-Sleep -Milliseconds 500
+              }
+            }
+            if (-not $ready) { throw "relay did not become ready on port $port" }
+
+            $srcFile = Join-Path $tmp "test.txt"
+            $outFile = Join-Path $tmp "out.txt"
+            "ci smoke test content" | Set-Content -Path $srcFile
+
+            $out = & $exe send $srcFile --host "http://127.0.0.1:$port" --json 2>$null
+            if ($LASTEXITCODE -ne 0) { throw "send failed with exit $LASTEXITCODE" }
+            $json = $out | ConvertFrom-Json
+            if (-not $json.ok) { throw "send returned ok=false" }
+
+            & $exe receive $json.url -o $outFile
+            if ($LASTEXITCODE -ne 0) { throw "receive failed with exit $LASTEXITCODE" }
+
+            $origHash = (Get-FileHash $srcFile -Algorithm SHA256).Hash
+            $outHash = (Get-FileHash $outFile -Algorithm SHA256).Hash
+            if ($origHash -ne $outHash) { throw "SHA-256 mismatch: $origHash != $outHash" }
+
+            Write-Host "Smoke test passed (SHA-256=$origHash)"
+          } finally {
+            & $exe stop
+            Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+          }
