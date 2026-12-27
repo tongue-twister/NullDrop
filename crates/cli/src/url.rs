@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use nulldrop_crypto::password::{SALT_LEN as PW_SALT_LEN, WRAPPED_DEK_LEN};
 use zeroize::Zeroizing;
 
 use crate::error::CliError;
@@ -33,12 +34,22 @@ pub const DROP_ID_ENCODED_LEN: usize = 22;
 pub const DROP_ID_RAW_BYTES: usize = 16;
 pub const DEK_RAW_BYTES: usize = 32;
 pub const DEK_ENCODED_LEN: usize = 43;
+pub const PW_SALT_ENCODED_LEN: usize = 22;
+pub const WRAPPED_DEK_ENCODED_LEN: usize = 64;
 pub const MAX_FILENAME_BYTES: usize = 100;
+
+pub enum FragmentKey {
+    Unprotected(Zeroizing<[u8; DEK_RAW_BYTES]>),
+    Protected {
+        salt: [u8; PW_SALT_LEN],
+        wrapped_dek: [u8; WRAPPED_DEK_LEN],
+    },
+}
 
 pub struct ParsedShareUrl {
     pub host: String,
     pub drop_id: String,
-    pub dek: Zeroizing<[u8; DEK_RAW_BYTES]>,
+    pub key: FragmentKey,
     pub filename: Option<String>,
 }
 
@@ -415,6 +426,84 @@ pub fn decode_dek_fragment(fragment: &str) -> Result<Zeroizing<[u8; DEK_RAW_BYTE
     Ok(dek)
 }
 
+fn decode_canonical_fixed_b64<const N: usize>(
+    encoded: &str,
+    expected_len: usize,
+) -> Result<[u8; N], CliError> {
+    if encoded.len() != expected_len
+        || encoded.contains('=')
+        || encoded.chars().any(char::is_whitespace)
+    {
+        return Err(CliError::Usage(
+            "invalid decryption key in URL fragment".to_string(),
+        ));
+    }
+    let decoded = URL_SAFE_NO_PAD
+        .decode(encoded)
+        .map_err(|_| CliError::Usage("invalid decryption key in URL fragment".to_string()))?;
+    if decoded.len() != N || URL_SAFE_NO_PAD.encode(&decoded) != encoded {
+        return Err(CliError::Usage(
+            "invalid decryption key in URL fragment".to_string(),
+        ));
+    }
+    let arr: [u8; N] = decoded
+        .try_into()
+        .map_err(|_| CliError::Usage("invalid decryption key in URL fragment".to_string()))?;
+    Ok(arr)
+}
+
+fn is_unknown_protected_version(fragment_part: &str) -> bool {
+    let Some(rest) = fragment_part.strip_prefix('p') else {
+        return false;
+    };
+    let Some((digits, _)) = rest.split_once('.') else {
+        return false;
+    };
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) && digits != "1"
+}
+
+/// Strictly parses the key portion of a URL fragment as either:
+/// - Unprotected 43-char canonical base64url DEK (32 bytes), or
+/// - Password-protected `p1.<salt(22)>.<wrapped_dek(64)>`.
+///
+/// Unknown `p<N>.` prefixes are rejected with `"unsupported link version"`.
+/// Never echoes the fragment in any error message.
+pub fn parse_fragment_key(fragment_part: &str) -> Result<FragmentKey, CliError> {
+    if fragment_part.is_empty() {
+        return Err(CliError::Usage(
+            "missing decryption key in URL fragment".to_string(),
+        ));
+    }
+    if let Some(rest) = fragment_part.strip_prefix("p1.") {
+        let mut parts = rest.split('.');
+        let Some(salt_b64) = parts.next() else {
+            return Err(CliError::Usage(
+                "invalid decryption key in URL fragment".to_string(),
+            ));
+        };
+        let Some(wrapped_b64) = parts.next() else {
+            return Err(CliError::Usage(
+                "invalid decryption key in URL fragment".to_string(),
+            ));
+        };
+        if parts.next().is_some() {
+            return Err(CliError::Usage(
+                "invalid decryption key in URL fragment".to_string(),
+            ));
+        }
+        let salt = decode_canonical_fixed_b64::<PW_SALT_LEN>(salt_b64, PW_SALT_ENCODED_LEN)?;
+        let wrapped_dek =
+            decode_canonical_fixed_b64::<WRAPPED_DEK_LEN>(wrapped_b64, WRAPPED_DEK_ENCODED_LEN)?;
+        return Ok(FragmentKey::Protected { salt, wrapped_dek });
+    }
+    if is_unknown_protected_version(fragment_part) {
+        return Err(CliError::Usage("unsupported link version".to_string()));
+    }
+    Ok(FragmentKey::Unprotected(decode_dek_fragment(
+        fragment_part,
+    )?))
+}
+
 /// Sanitizes an untrusted filename to a safe basename (<= 100 UTF-8 bytes),
 /// preserving the original extension. Returns `None` if invalid or empty.
 pub fn sanitize_filename(raw: &str) -> Option<String> {
@@ -528,7 +617,7 @@ pub fn parse_share_url(
 
     let mut frag_parts = frag.split('&');
     let key_part = frag_parts.next().unwrap_or("");
-    let dek = decode_dek_fragment(key_part)?;
+    let key = parse_fragment_key(key_part)?;
 
     let mut filename: Option<String> = None;
     for part in frag_parts {
@@ -547,7 +636,7 @@ pub fn parse_share_url(
     Ok(ParsedShareUrl {
         host,
         drop_id,
-        dek,
+        key,
         filename,
     })
 }
@@ -624,6 +713,25 @@ pub fn build_share_url(
         format!("{host}/d/{drop_id}#{}&n={encoded_name}", frag.as_str())
     } else {
         format!("{host}/d/{drop_id}#{}", frag.as_str())
+    }
+}
+
+/// Builds a password-protected sender share URL
+/// `https://<host>/d/<drop_id>#p1.<base64url(salt)>.<base64url(wrapped_dek)>[&n=<base64url(filename)>]`.
+pub fn build_protected_share_url(
+    base_host: &str,
+    drop_id: &str,
+    salt: &[u8; PW_SALT_LEN],
+    wrapped_dek: &[u8; WRAPPED_DEK_LEN],
+    filename: Option<&str>,
+) -> String {
+    let host = base_host.trim_end_matches('/');
+    let salt_b64 = URL_SAFE_NO_PAD.encode(salt);
+    let wrapped_b64 = URL_SAFE_NO_PAD.encode(wrapped_dek);
+    if let Some(encoded_name) = filename.and_then(encode_filename_param) {
+        format!("{host}/d/{drop_id}#p1.{salt_b64}.{wrapped_b64}&n={encoded_name}")
+    } else {
+        format!("{host}/d/{drop_id}#p1.{salt_b64}.{wrapped_b64}")
     }
 }
 

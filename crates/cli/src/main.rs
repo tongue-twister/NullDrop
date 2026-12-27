@@ -30,9 +30,9 @@ use crate::url::resolve_tor_mode;
 
 const AFTER_HELP: &str = "\
 SECURITY NOTES:
-  - Passing a share URL on the command line (argv) may expose the decryption
-    key in shell history or process listings (ps). Omit <URL> or pass '-' to
-    read the URL from stdin or a TTY prompt instead.
+  - Passing a share URL or --password on the command line (argv) may expose
+    secrets in shell history or process listings (ps). Omit <URL> or pass '-'
+    for stdin/prompt, and prefer --password-file or --password-stdin.
   - Threat model (A3): a global passive observer watching both sender and
     receiver can correlate traffic timing. Tor raises the cost, it does not
     solve it.";
@@ -155,6 +155,15 @@ enum Command {
         /// Requested unclaimed drop retention (e.g. 30d, 90d, 2160h, 7776000s)
         #[arg(long, value_name = "DURATION")]
         ttl: Option<String>,
+        /// Protect share link with a password (visible in argv/ps; prefer --password-file or --password-stdin)
+        #[arg(long, value_name = "PW", conflicts_with_all = ["password_file", "password_stdin"])]
+        password: Option<String>,
+        /// Read link password from a file (strips one trailing newline)
+        #[arg(long, value_name = "PATH", conflicts_with_all = ["password", "password_stdin"])]
+        password_file: Option<PathBuf>,
+        /// Read link password as one line from stdin
+        #[arg(long, conflicts_with_all = ["password", "password_file"])]
+        password_stdin: bool,
     },
     /// Claim, download, and decrypt a NullDrop share URL
     Receive {
@@ -175,6 +184,15 @@ enum Command {
         /// Disable batching and use single-chunk GET requests (shorthand for --batch-size 1)
         #[arg(long)]
         no_batch: bool,
+        /// Password for a password-protected (#p1.) link (visible in argv/ps; prefer --password-file or --password-stdin)
+        #[arg(long, value_name = "PW", conflicts_with_all = ["password_file", "password_stdin"])]
+        password: Option<String>,
+        /// Read link password from a file (strips one trailing newline)
+        #[arg(long, value_name = "PATH", conflicts_with_all = ["password", "password_stdin"])]
+        password_file: Option<PathBuf>,
+        /// Read link password as one line from stdin
+        #[arg(long, conflicts_with_all = ["password", "password_file"])]
+        password_stdin: bool,
     },
     /// Delete a drop from the relay immediately
     Cancel {
@@ -409,6 +427,9 @@ fn main() -> ExitCode {
                 no_batch,
                 license,
                 ttl,
+                password,
+                password_file,
+                password_stdin,
             } => run_send(
                 SendOptions {
                     file,
@@ -423,6 +444,9 @@ fn main() -> ExitCode {
                     no_batch,
                     license,
                     ttl,
+                    password,
+                    password_file,
+                    password_stdin,
                 },
                 &interrupted,
             ),
@@ -433,6 +457,9 @@ fn main() -> ExitCode {
                 no_resume,
                 batch_size,
                 no_batch,
+                password,
+                password_file,
+                password_stdin,
             } => run_receive(
                 ReceiveOptions {
                     url,
@@ -444,6 +471,9 @@ fn main() -> ExitCode {
                     no_resume,
                     batch_size,
                     no_batch,
+                    password,
+                    password_file,
+                    password_stdin,
                 },
                 &interrupted,
             ),
@@ -553,7 +583,10 @@ mod tests {
         let p = parse_share_url(&share, None).unwrap();
         assert_eq!(p.host, "https://relay.example");
         assert_eq!(p.drop_id, "AAAAAAAAAAAAAAAAAAAAAA");
-        assert_eq!(*p.dek, dek);
+        match p.key {
+            crate::url::FragmentKey::Unprotected(parsed_dek) => assert_eq!(*parsed_dek, dek),
+            crate::url::FragmentKey::Protected { .. } => panic!("expected unprotected key"),
+        }
         assert_eq!(p.filename, None);
 
         let share_with_name = build_share_url(

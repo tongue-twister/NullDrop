@@ -8,6 +8,9 @@ use wasm_bindgen::prelude::*;
 use zeroize::Zeroizing;
 
 use crate::incremental::{StreamOpener, StreamSealer};
+use crate::password::{
+    unwrap_dek_with_password, wrap_dek_with_password, SALT_LEN as PW_SALT_LEN, WRAPPED_DEK_LEN,
+};
 
 const MAX_SAFE_INTEGER_F64: f64 = 9_007_199_254_740_991.0; // 2^53 - 1
 
@@ -17,6 +20,56 @@ pub fn wasm_generate_file_key() -> Result<Vec<u8>, JsValue> {
     let mut key = Zeroizing::new([0u8; 32]);
     getrandom::getrandom(key.as_mut()).map_err(|e| JsValue::from_str(&e.to_string()))?;
     Ok(key.to_vec())
+}
+
+/// Result of wrapping a 32-byte DEK with a password in WASM.
+#[wasm_bindgen]
+pub struct WrappedDek {
+    salt: Vec<u8>,
+    wrapped: Vec<u8>,
+}
+
+#[wasm_bindgen]
+impl WrappedDek {
+    #[wasm_bindgen(getter)]
+    pub fn salt(&self) -> Vec<u8> {
+        self.salt.clone()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn wrapped(&self) -> Vec<u8> {
+        self.wrapped.clone()
+    }
+}
+
+/// Wraps a 32-byte DEK with a UTF-8 password using Argon2id + AES-256-GCM.
+#[wasm_bindgen]
+pub fn wrap_dek_with_password_wasm(password: &str, dek: &[u8]) -> Result<WrappedDek, JsValue> {
+    let dek_arr = Zeroizing::new(
+        <[u8; 32]>::try_from(dek).map_err(|_| JsValue::from_str("dek must be 32 bytes"))?,
+    );
+    let (salt, wrapped) = wrap_dek_with_password(password.as_bytes(), &dek_arr)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    Ok(WrappedDek {
+        salt: salt.to_vec(),
+        wrapped: wrapped.to_vec(),
+    })
+}
+
+/// Unwraps a 48-byte password-wrapped DEK using Argon2id + AES-256-GCM.
+#[wasm_bindgen]
+pub fn unwrap_dek_with_password_wasm(
+    password: &str,
+    salt: &[u8],
+    wrapped: &[u8],
+) -> Result<Vec<u8>, JsValue> {
+    let salt_arr = <[u8; PW_SALT_LEN]>::try_from(salt)
+        .map_err(|_| JsValue::from_str("invalid password or corrupted link"))?;
+    let wrapped_arr = <[u8; WRAPPED_DEK_LEN]>::try_from(wrapped)
+        .map_err(|_| JsValue::from_str("invalid password or corrupted link"))?;
+    let dek = unwrap_dek_with_password(password.as_bytes(), &salt_arr, &wrapped_arr)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    Ok(dek.to_vec())
 }
 
 #[wasm_bindgen(js_name = StreamSealer)]

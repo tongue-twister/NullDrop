@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use nulldrop_crypto::format::{HEADER_LEN, NONCE_PREFIX_LEN, SALT_LEN};
+use nulldrop_crypto::password::{unwrap_dek_with_password, wrap_dek_with_password};
 use nulldrop_crypto::{generate_file_key, StreamOpener, StreamSealer};
 use nulldrop_license::{parse_blob_unverified, parse_duration_secs, LicensePayload};
 use serde::Serialize;
@@ -31,9 +32,9 @@ use crate::state::{
 };
 use crate::ui::{render_qr_unicode, ProgressBar};
 use crate::url::{
-    build_share_url, decode_dek_fragment, default_output_filename, is_non_loopback_http,
-    parse_cancel_target, parse_share_url, resolve_host, resolve_tor_for_host, validate_drop_id,
-    TorMode,
+    build_protected_share_url, build_share_url, decode_dek_fragment, default_output_filename,
+    is_non_loopback_http, parse_cancel_target, parse_share_url, resolve_host, resolve_tor_for_host,
+    validate_drop_id, FragmentKey, TorMode,
 };
 
 #[derive(Debug, Serialize)]
@@ -44,6 +45,7 @@ struct SendJsonOut {
     bytes: u64,
     ciphertext_bytes: u64,
     chunks: u32,
+    password_protected: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     expires_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -82,6 +84,9 @@ pub struct SendOptions {
     pub no_batch: bool,
     pub license: Option<String>,
     pub ttl: Option<String>,
+    pub password: Option<String>,
+    pub password_file: Option<PathBuf>,
+    pub password_stdin: bool,
 }
 
 pub struct ReceiveOptions {
@@ -94,6 +99,9 @@ pub struct ReceiveOptions {
     pub no_resume: bool,
     pub batch_size: Option<u32>,
     pub no_batch: bool,
+    pub password: Option<String>,
+    pub password_file: Option<PathBuf>,
+    pub password_stdin: bool,
 }
 
 pub struct CancelOptions {
@@ -112,6 +120,13 @@ pub fn run_send(opts: SendOptions, interrupted: &AtomicBool) -> Result<(), CliEr
             "stdin ('-') is not supported for send; pass a regular file path".to_string(),
         ));
     }
+
+    // Resolve optional password locally BEFORE any network call.
+    let password = resolve_explicit_password(
+        opts.password.as_deref(),
+        opts.password_file.as_deref(),
+        opts.password_stdin,
+    )?;
 
     // Parse and validate --license and --ttl locally BEFORE any network call.
     let parsed_license: Option<(String, LicensePayload)> = match opts.license.as_deref() {
@@ -591,7 +606,15 @@ pub fn run_send(opts: SendOptions, interrupted: &AtomicBool) -> Result<(), CliEr
             .and_then(|s| s.to_str())
             .or_else(|| canonical_path.file_name().and_then(|s| s.to_str()))
     };
-    let share_url = Zeroizing::new(build_share_url(&host, &drop_id, &dek, name_opt));
+    let password_protected = password.is_some();
+    let share_url = Zeroizing::new(if let Some(pw) = password {
+        let (pw_salt, wrapped_dek) = wrap_dek_with_password(pw.as_bytes(), &dek)
+            .map_err(|e| CliError::Crypto(e.to_string()))?;
+        drop(pw);
+        build_protected_share_url(&host, &drop_id, &pw_salt, &wrapped_dek, name_opt)
+    } else {
+        build_share_url(&host, &drop_id, &dek, name_opt)
+    });
     if opts.json {
         let out = SendJsonOut {
             ok: true,
@@ -600,6 +623,7 @@ pub fn run_send(opts: SendOptions, interrupted: &AtomicBool) -> Result<(), CliEr
             bytes: file_size,
             ciphertext_bytes: total_wire_bytes,
             chunks: total_chunks,
+            password_protected,
             expires_at: drop_expires_at,
             licensed: drop_licensed,
             tier: drop_tier,
@@ -614,6 +638,12 @@ pub fn run_send(opts: SendOptions, interrupted: &AtomicBool) -> Result<(), CliEr
             }
         }
         println!("{}", share_url.as_str());
+        if password_protected {
+            let _ = writeln!(
+                io::stderr(),
+                "Password-protected link — share the password separately. If lost, the file cannot be decrypted."
+            );
+        }
         if drop_licensed == Some(true) {
             if let Some(ref tier) = drop_tier {
                 let _ = writeln!(io::stderr(), "Licensed drop (tier: {tier}).");
@@ -831,9 +861,49 @@ pub fn run_receive(opts: ReceiveOptions, interrupted: &AtomicBool) -> Result<(),
     if opts.batch_size == Some(0) {
         return Err(CliError::Usage("--batch-size must be >= 1".to_string()));
     }
+    let url_from_stdin = matches!(opts.url.as_deref(), None | Some("-"));
+    if url_from_stdin && opts.password_stdin {
+        return Err(CliError::Usage(
+            "cannot read both URL and password from stdin; pass the URL as an argument or use --password-file".to_string(),
+        ));
+    }
     let raw_url = read_receive_url(opts.url.as_deref(), opts.json)?;
     let parsed = parse_share_url(&raw_url, opts.host.as_deref())?;
     drop(raw_url);
+
+    // Resolve and unwrap DEK BEFORE any network/claim request so a wrong
+    // password never burns the one-time drop.
+    let dek: Zeroizing<[u8; 32]> = match parsed.key {
+        FragmentKey::Unprotected(d) => d,
+        FragmentKey::Protected { salt, wrapped_dek } => {
+            let pw = if let Some(explicit) = resolve_explicit_password(
+                opts.password.as_deref(),
+                opts.password_file.as_deref(),
+                opts.password_stdin,
+            )? {
+                explicit
+            } else if io::stdin().is_terminal() {
+                let entered = Zeroizing::new(
+                    rpassword::prompt_password("Enter password: ")
+                        .map_err(|e| CliError::General(format!("failed to read password: {e}")))?,
+                );
+                if entered.is_empty() {
+                    return Err(CliError::Crypto(
+                        "invalid password or corrupted link".to_string(),
+                    ));
+                }
+                entered
+            } else {
+                return Err(CliError::Usage(
+                    "Cannot prompt for password on non-TTY stdin. Use --password-file or --password-stdin.".to_string(),
+                ));
+            };
+            let unwrapped = unwrap_dek_with_password(pw.as_bytes(), &salt, &wrapped_dek)
+                .map_err(|_| CliError::Crypto("invalid password or corrupted link".to_string()))?;
+            drop(pw);
+            unwrapped
+        }
+    };
 
     let tor_resolution = resolve_tor_for_host(&opts.tor_mode, &parsed.host)?;
     warn_if_cleartext_http(&parsed.host, opts.json);
@@ -905,7 +975,7 @@ pub fn run_receive(opts: ReceiveOptions, interrupted: &AtomicBool) -> Result<(),
                     CliError::Crypto(crate::error::NON_ORACLE_CRYPTO_MSG.to_string())
                 })?;
                 let opener = StreamOpener::resume(
-                    &parsed.dek,
+                    &dek,
                     &preamble,
                     st.next_chunk_index,
                     declared_len,
@@ -1077,7 +1147,7 @@ pub fn run_receive(opts: ReceiveOptions, interrupted: &AtomicBool) -> Result<(),
                     ));
                 }
                 let (preamble, frame0) = raw_chunk.split_at(HEADER_LEN);
-                let opener = match StreamOpener::new(&parsed.dek, preamble) {
+                let opener = match StreamOpener::new(&dek, preamble) {
                     Ok(op) => op,
                     Err(e) => {
                         cleanup_receive_failure(
@@ -1244,7 +1314,7 @@ pub fn run_receive(opts: ReceiveOptions, interrupted: &AtomicBool) -> Result<(),
                         ));
                     }
                     let (preamble, frame0) = raw_chunk.split_at(HEADER_LEN);
-                    let opener = match StreamOpener::new(&parsed.dek, preamble) {
+                    let opener = match StreamOpener::new(&dek, preamble) {
                         Ok(op) => op,
                         Err(e) => {
                             cleanup_receive_failure(
@@ -1451,6 +1521,51 @@ fn read_receive_url(arg: Option<&str>, json_mode: bool) -> Result<Zeroizing<Stri
             Ok(line)
         }
     }
+}
+
+fn strip_one_trailing_newline(s: &mut String) {
+    if s.ends_with('\n') {
+        s.pop();
+        if s.ends_with('\r') {
+            s.pop();
+        }
+    }
+}
+
+fn resolve_explicit_password(
+    password: Option<&str>,
+    password_file: Option<&Path>,
+    password_stdin: bool,
+) -> Result<Option<Zeroizing<String>>, CliError> {
+    if let Some(pw) = password {
+        if pw.is_empty() {
+            return Err(CliError::Usage("password must not be empty".to_string()));
+        }
+        return Ok(Some(Zeroizing::new(pw.to_string())));
+    }
+    if let Some(path) = password_file {
+        let mut raw = Zeroizing::new(
+            fs::read_to_string(path)
+                .map_err(|e| CliError::Usage(format!("failed to read password file: {e}")))?,
+        );
+        strip_one_trailing_newline(&mut raw);
+        if raw.is_empty() {
+            return Err(CliError::Usage("password file is empty".to_string()));
+        }
+        return Ok(Some(raw));
+    }
+    if password_stdin {
+        let mut line = Zeroizing::new(String::new());
+        io::stdin()
+            .read_line(&mut line)
+            .map_err(|e| CliError::General(format!("failed to read password from stdin: {e}")))?;
+        strip_one_trailing_newline(&mut line);
+        if line.is_empty() {
+            return Err(CliError::Usage("password from stdin is empty".to_string()));
+        }
+        return Ok(Some(line));
+    }
+    Ok(None)
 }
 
 fn sha256_file(path: &Path, interrupted: &AtomicBool) -> Result<String, CliError> {

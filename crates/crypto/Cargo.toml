@@ -10,6 +10,7 @@ crate-type = ["rlib", "cdylib"]
 
 [dependencies]
 aes-gcm   = { workspace = true, features = ["zeroize"] }
+argon2    = { version = "0.5", default-features = false, features = ["alloc", "zeroize"] }
 hkdf      = { workspace = true }
 sha2      = { workspace = true }
 getrandom = { workspace = true }
