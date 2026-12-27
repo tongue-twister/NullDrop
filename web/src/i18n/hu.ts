@@ -87,7 +87,6 @@ export const hu: Record<MessageKey, string> = {
   "send.result.row_ok": "Feltöltve",
   "send.result.row_error": "Sikertelen",
   "send.result.row_copy": "Másolás",
-  "send.result.row_copied": "Másolva ✓",
   "send.result.row_qr": "QR",
 
   "send.warning.title": "Ez a link csak addig működik, amíg a relay fut",

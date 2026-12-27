@@ -1158,3 +1158,70 @@ test("v1.11.0 cancel_paused_upload deletes drop and restores UI", async ({
 
   await ctx.close();
 });
+
+test("v1.11.0 multi_file_password_warning_shown and dynamic i18n toggle re-translates multi-file UI", async ({
+  browser,
+}) => {
+  const f1Path = join(workDir, "pw-multi-1.txt");
+  const f2Path = join(workDir, "pw-multi-2.txt");
+  writeFileSync(f1Path, "secret batch 1");
+  writeFileSync(f2Path, "secret batch 2");
+
+  const ctx = await browser.newContext({
+    locale: "en-US",
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
+  const page = await ctx.newPage();
+  await page.goto(`${baseUrl}/`);
+
+  await page.setInputFiles("#file-input", [f1Path, f2Path]);
+  await expect(page.locator("#file-list .file-list__summary")).toContainText(
+    "2 files selected"
+  );
+
+  // Toggle EN -> HU before upload: dynamic #file-list summary updates
+  await page.click("#lang-hu");
+  await expect(page.locator("#file-list .file-list__summary")).toContainText(
+    "2 fájl kiválasztva"
+  );
+  await page.click("#lang-en");
+  await expect(page.locator("#file-list .file-list__summary")).toContainText(
+    "2 files selected"
+  );
+
+  // Enter password and send 2 files
+  await page.fill("#send-password", "batch-secret-pass");
+  await page.click("#send-btn");
+
+  await expect(page.locator("#upload-result-list")).toBeVisible({
+    timeout: 45_000,
+  });
+  await expect(
+    page.locator("#upload-result-rows .upload-result-list__row")
+  ).toHaveCount(2);
+
+  // Password warning & copy password button visible for multi-file
+  const pwWarn = page.locator("#upload-result-list-password-warning");
+  await expect(pwWarn).toBeVisible();
+  await expect(pwWarn).toContainText("Share the password separately");
+  await expect(
+    page.locator("#upload-result-list-copy-password-btn")
+  ).toBeVisible();
+
+  // Toggle EN -> HU after upload: dynamic status badges, Copy buttons, Copy-all, and password warning update
+  await page.click("#lang-hu");
+  await expect(
+    page.locator("#upload-result-rows .upload-result-list__badge").first()
+  ).toHaveText("Feltöltve");
+  await expect(
+    page.locator("#upload-result-rows .btn--primary").first()
+  ).toHaveText("Másolás");
+  await expect(page.locator("#copy-all-links-btn")).toHaveText(
+    "Összes link másolása"
+  );
+  await expect(
+    page.locator("#upload-result-list-copy-password-btn")
+  ).toHaveText("Jelszó másolása");
+
+  await ctx.close();
+});

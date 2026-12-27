@@ -461,6 +461,28 @@
               Each file is a separate one-time drop. Share each link with its
               recipient.
             </p>
+            <div
+              class="send-password-warning hidden"
+              id="upload-result-list-password-warning"
+              role="note"
+            >
+              <p
+                class="send-password-warning__text"
+                data-i18n="send.success.password_warning"
+              >
+                Password-protected link. Share the password separately (not via
+                the same URL/QR channel if possible). If lost, the file cannot
+                be decrypted.
+              </p>
+              <button
+                class="btn btn--tiny"
+                id="upload-result-list-copy-password-btn"
+                type="button"
+                data-i18n="send.success.copy_password"
+              >
+                Copy password
+              </button>
+            </div>
             <div id="upload-result-rows" class="upload-result-rows"></div>
             <div class="upload-result__actions">
               <button

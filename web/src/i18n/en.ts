@@ -83,7 +83,6 @@ export const en = {
   "send.result.row_ok": "Uploaded",
   "send.result.row_error": "Failed",
   "send.result.row_copy": "Copy",
-  "send.result.row_copied": "Copied ✓",
   "send.result.row_qr": "QR",
 
   "send.warning.title": "This link only works while the relay is running",

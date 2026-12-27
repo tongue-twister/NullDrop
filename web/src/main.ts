@@ -1259,6 +1259,12 @@ function initSendView(client: RelayClient): void {
   const sendCopyPasswordBtn = document.getElementById(
     "send-copy-password-btn"
   ) as HTMLButtonElement | null;
+  const multiPasswordWarning = document.getElementById(
+    "upload-result-list-password-warning"
+  );
+  const multiCopyPasswordBtn = document.getElementById(
+    "upload-result-list-copy-password-btn"
+  ) as HTMLButtonElement | null;
   const sendWarning = byId<HTMLElement>("upload-keep-open-warning");
   const progressWrap = byId<HTMLElement>("upload-progress");
   const progressLabel = byId<HTMLElement>("upload-progress-label");
@@ -1296,6 +1302,7 @@ function initSendView(client: RelayClient): void {
   let currentCapabilities: Capabilities = { ...DEFAULT_CAPABILITIES };
   let currentTtlSecs: number | undefined;
   let lastDropExpiresAt: string | null = null;
+  let activeMultiFileNotice: "license" | "cap" | null = null;
 
   const populateTtlOptions = (maxSecs: number) => {
     if (!ttlSelector) return;
@@ -1349,6 +1356,10 @@ function initSendView(client: RelayClient): void {
     if (sendWarnBox && !sendWarnBox.hidden) {
       showSendWarning(lastDropExpiresAt);
     }
+    if (selectedFiles.length > 1) {
+      renderSelectedFiles();
+    }
+    renderMultifileNotice();
   });
 
   if (licenseInput && ttlSection && ttlSelector) {
@@ -1381,9 +1392,9 @@ function initSendView(client: RelayClient): void {
     if (caps.require_license) {
       if (selectedFiles.length > 1) {
         setSelectedFiles([selectedFiles[0]], "license");
-      } else if (multiFileNoticeEl) {
-        multiFileNoticeEl.textContent = t("send.multifile.license_notice");
-        show(multiFileNoticeEl);
+      } else {
+        activeMultiFileNotice = "license";
+        renderMultifileNotice();
       }
     }
     refreshLicensePlaceholders();
@@ -1581,6 +1592,9 @@ function initSendView(client: RelayClient): void {
     if (sendPasswordWarning) {
       hide(sendPasswordWarning);
     }
+    if (multiPasswordWarning) {
+      hide(multiPasswordWarning);
+    }
   };
 
   if (tabAdmin && adminView) {
@@ -1775,15 +1789,28 @@ function initSendView(client: RelayClient): void {
     currentCapabilities.require_license ||
     Boolean(licenseInput && licenseInput.value.trim().length > 0);
 
-  const clearMultiFileNotice = () => {
+  const renderMultifileNotice = () => {
     if (!multiFileNoticeEl) return;
-    if (currentCapabilities.require_license) {
+    const noticeKind =
+      activeMultiFileNotice ??
+      (currentCapabilities.require_license ? "license" : null);
+    if (noticeKind === "license") {
       multiFileNoticeEl.textContent = t("send.multifile.license_notice");
       show(multiFileNoticeEl);
-      return;
+    } else if (noticeKind === "cap") {
+      multiFileNoticeEl.textContent = t("send.multifile.cap_notice", {
+        max: MAX_WEB_MULTI_FILES,
+      });
+      show(multiFileNoticeEl);
+    } else {
+      multiFileNoticeEl.textContent = "";
+      hide(multiFileNoticeEl);
     }
-    multiFileNoticeEl.textContent = "";
-    hide(multiFileNoticeEl);
+  };
+
+  const clearMultiFileNotice = () => {
+    activeMultiFileNotice = currentCapabilities.require_license ? "license" : null;
+    renderMultifileNotice();
   };
 
   const setFormLocked = (locked: boolean) => {
@@ -1828,6 +1855,13 @@ function initSendView(client: RelayClient): void {
     sendCopyPasswordBtn.addEventListener("click", () => {
       if (!lastSentPassword) return;
       void copyWithFeedback(lastSentPassword, sendCopyPasswordBtn);
+    });
+  }
+
+  if (multiCopyPasswordBtn) {
+    multiCopyPasswordBtn.addEventListener("click", () => {
+      if (!lastSentPassword) return;
+      void copyWithFeedback(lastSentPassword, multiCopyPasswordBtn);
     });
   }
 
@@ -1885,6 +1919,7 @@ function initSendView(client: RelayClient): void {
         const rmBtn = document.createElement("button");
         rmBtn.type = "button";
         rmBtn.className = "file-chip__remove";
+        rmBtn.dataset.i18nAriaLabel = "send.multifile.remove";
         rmBtn.setAttribute("aria-label", t("send.multifile.remove"));
         rmBtn.textContent = "×";
         rmBtn.addEventListener("click", () => {
@@ -1909,19 +1944,14 @@ function initSendView(client: RelayClient): void {
     const res = selectFilesWithRules(rawFiles, isLicenseActive());
     selectedFiles = res.files;
     hide(sendError);
-    if (multiFileNoticeEl) {
-      if (res.licenseForcedSingle || forcedNotice === "license") {
-        multiFileNoticeEl.textContent = t("send.multifile.license_notice");
-        show(multiFileNoticeEl);
-      } else if (res.capped || forcedNotice === "cap") {
-        multiFileNoticeEl.textContent = t("send.multifile.cap_notice", {
-          max: MAX_WEB_MULTI_FILES,
-        });
-        show(multiFileNoticeEl);
-      } else {
-        clearMultiFileNotice();
-      }
+    if (res.licenseForcedSingle || forcedNotice === "license") {
+      activeMultiFileNotice = "license";
+    } else if (res.capped || forcedNotice === "cap") {
+      activeMultiFileNotice = "cap";
+    } else {
+      activeMultiFileNotice = currentCapabilities.require_license ? "license" : null;
     }
+    renderMultifileNotice();
     renderSelectedFiles();
   };
 
@@ -2208,6 +2238,9 @@ function initSendView(client: RelayClient): void {
     badge.className = res.ok
       ? "upload-result-list__badge upload-result-list__badge--ok"
       : "upload-result-list__badge upload-result-list__badge--error";
+    badge.dataset.i18n = res.ok
+      ? "send.result.row_ok"
+      : "send.result.row_error";
     badge.textContent = res.ok
       ? t("send.result.row_ok")
       : t("send.result.row_error");
@@ -2223,11 +2256,13 @@ function initSendView(client: RelayClient): void {
       urlInput.readOnly = true;
       urlInput.className = "input input--mono";
       urlInput.value = res.shareUrl;
+      urlInput.dataset.i18nAriaLabel = "send.success.url_aria";
       urlInput.setAttribute("aria-label", t("send.success.url_aria"));
 
       const copyBtn = document.createElement("button");
       copyBtn.type = "button";
       copyBtn.className = "btn btn--primary btn--tiny";
+      copyBtn.dataset.i18n = "send.result.row_copy";
       copyBtn.textContent = t("send.result.row_copy");
       copyBtn.addEventListener("click", () => {
         void copyWithFeedback(res.shareUrl, copyBtn, urlInput);
@@ -2236,6 +2271,7 @@ function initSendView(client: RelayClient): void {
       const qrBtn = document.createElement("button");
       qrBtn.type = "button";
       qrBtn.className = "btn btn--ghost btn--tiny";
+      qrBtn.dataset.i18n = "send.result.row_qr";
       qrBtn.textContent = t("send.result.row_qr");
 
       const qrWrap = document.createElement("div");
@@ -2416,6 +2452,10 @@ function initSendView(client: RelayClient): void {
         copyAllLinksBtn.disabled = lastMultiShareUrls.length === 0;
       }
       if (lastMultiShareUrls.length > 0) {
+        if (activePassword && multiPasswordWarning) {
+          lastSentPassword = activePassword;
+          show(multiPasswordWarning);
+        }
         lastDropExpiresAt = lastExpiresAt;
         showSendWarning(lastExpiresAt);
       }
