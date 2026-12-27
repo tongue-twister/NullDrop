@@ -5,6 +5,55 @@ All notable changes to NullDrop are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.0] - 2026-12-27
+
+### Added
+- CLI error hints: for user-facing error codes, stderr output shows a `hint:`
+  line suggesting an actionable fix (e.g., `LICENSE_USED` → `"Each license is
+  single-use. Request a new one from the operator."`).
+- CLI `--json` error schema adds optional `hint` field
+  (`skip_serializing_if = "Option::is_none"`). Backward-compatible.
+- CLI help examples: `--help` output for `send`, `receive`, `start`, `cancel`,
+  and `license` includes practical examples in an `EXAMPLES:` `after_help`
+  section.
+- Web UI Hungarian translation: full Send / Receive / Unsupported / Banner /
+  Footer localization. Auto-detects from `navigator.language` (`hu*` →
+  Hungarian, else English). Header toggle (`EN | HU`) switches session
+  language. Zero browser storage — reload re-detects.
+- Web error hints: `#result-error` / `#send-error` display an actionable
+  human-readable hint under the error title.
+- `docs/FAQ.md`: 10 common user questions + Troubleshooting section.
+- `docs/INSTALL.md`: missing CLI flags, missing relay env vars, current binary
+  names, and Common setup failures subsection.
+- `web/src/i18n/` TypeScript modules: `en.ts` (source of truth, `as const`),
+  `hu.ts` (`Record<MessageKey, string>` for compile-time parity), `index.ts`
+  (`t`, `setLang`, `getLang`, `detectLang`, `hydrate`).
+
+### Changed
+- `README.md`: removed contradictory `"no Pro tier"` line; updated version
+  references and TTL default (`48 h`, not `24 h`); added link to `docs/FAQ.md`.
+- CLI `license` subcommands now use `CliError` for consistent error formatting
+  (including hints).
+- Web language toggle: `EN | HU` pill in header (next to tabs), updating
+  `<html lang>` on switch. Confirmed bundled `Inter.woff2` includes full
+  Hungarian glyph coverage (`ő`/`Ő`/`ű`/`Ű`).
+- Footer version updated to `v1.10.0` (was `v1.9.0`).
+- Fixed dead `/docs/INSTALL.md` link in web UI → points to
+  `https://github.com/tongue-twister/NullDrop/blob/main/docs/INSTALL.md`.
+- Web e2e tests set `locale: "en-US"` via `web/playwright.config.ts` so
+  auto-detect selects English for existing tests.
+
+### Security
+- No crypto changes, no wire format changes, no relay behavior changes.
+- Error hints for password/crypto errors remain generic non-oracle across
+  wrong-password, tampered-salt, and tampered-ciphertext failures.
+- Language auto-detect reads `navigator.language` (public browser property);
+  zero browser storage, zero cookies (rule 7 unchanged).
+- i18n dictionaries are static TS modules bundled into the app; no external
+  translation service, no CDN, no runtime API calls.
+- API error code identifiers stay frozen English (`RATE_LIMITED`,
+  `LICENSE_REQUIRED`, etc.) — only human-facing text is translated.
+
 ## [1.9.0] - 2026-12-27
 
 ### Added

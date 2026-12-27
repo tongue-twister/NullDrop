@@ -8,7 +8,7 @@ Since **v1.3.0**, NullDrop ships as a **single executable** per platform: one
 `nulldrop` binary is the CLI, the launcher, the relay, and the embedded web UI.
 There is nothing to install and nothing to unpack — download it and run it.
 
-NullDrop is free to use, self-hosted, and Apache-2.0 licensed. There is no account, no Pro tier, no license code, and no paywalled feature.
+NullDrop is free to self-host and Apache-2.0 licensed; a hosted tier with larger files and longer retention is available via single-use licenses — no account required.
 
 ---
 
@@ -32,14 +32,14 @@ Grab the binary for your platform from the
 
 | Platform | Asset | How to run |
 |---|---|---|
-| Windows x64 | `nulldrop-1.3.0-windows-x64.exe` | Double-click it |
-| Linux x64 | `nulldrop-1.3.0-linux-x64` | `chmod +x nulldrop-1.3.0-linux-x64 && ./nulldrop-1.3.0-linux-x64` |
-| macOS | `nulldrop-1.3.0-macos-*` | When available (see [`docs/INSTALL.md`](docs/INSTALL.md)) |
+| Windows x64 | `nulldrop-1.10.0-windows-x64.exe` | Double-click it |
+| Linux x64 | `nulldrop-1.10.0-linux-x64` | `chmod +x nulldrop-1.10.0-linux-x64 && ./nulldrop-1.10.0-linux-x64` |
+| macOS | `nulldrop-1.10.0-macos-*` | When available (see [`docs/INSTALL.md`](docs/INSTALL.md)) |
 
 The binaries are **unsigned** (no paid code-signing certificate). On Windows,
 SmartScreen warns on first run: click **More info → Run anyway**. On macOS,
 Gatekeeper blocks the first run: remove the quarantine attribute with
-`xattr -d com.apple.quarantine nulldrop-1.3.0-macos-*`.
+`xattr -d com.apple.quarantine nulldrop-1.10.0-macos-*`.
 
 Always verify your download against `SHA256SUMS.txt` from the same release
 (see [`docs/INSTALL.md`](docs/INSTALL.md#verify-download)).
@@ -183,7 +183,7 @@ Tor mode is **fail-closed**: only `socks5h://` (remote DNS) is accepted, unreach
 
 - **No filename in the v1 encrypted stream:** Any default download filename is a local receiver-side convention and is never sent to the relay.
 - **Not a messaging app:** One-shot file drops only; no accounts, no identities, no persistent inbox.
-- **Not a backup or archival service:** Drops are ephemeral (unclaimed TTL default 24 h; claimed grace period `<= 5 min`) and deleted synchronously once expired or canceled.
+- **Not a backup or archival service:** Drops are ephemeral (unclaimed TTL default 48 h; claimed grace period `<= 5 min`) and deleted synchronously once expired or canceled.
 - **No physical media recovery guarantee:** Relay deletion is unlink-based; SSD wear-leveling and copy-on-write filesystem remnants are outside the relay's threat model boundary.
 
 ---
@@ -202,6 +202,7 @@ For CLI automation: `nulldrop license keygen|issue|check`.
 
 ## Documentation
 
+- [`docs/FAQ.md`](docs/FAQ.md) — frequently asked questions and troubleshooting
 - [`docs/INSTALL.md`](docs/INSTALL.md) — per-platform install, verification, CLI reference, and environment variables
 
 Normative specifications live in `docs/`:
