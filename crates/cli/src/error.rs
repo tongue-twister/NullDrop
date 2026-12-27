@@ -41,6 +41,16 @@ pub enum CliError {
 impl CliError {
     pub fn from_format_error(err: FormatError) -> Self {
         match err {
+            FormatError::HeaderVersion => Self::Crypto(
+                "This drop was created by a newer version of NullDrop. Update nulldrop to decrypt."
+                    .to_string(),
+            ),
+            FormatError::MetadataTooLarge(_, _) => {
+                Self::Crypto("drop metadata exceeds maximum allowed size".to_string())
+            }
+            FormatError::MetadataInvalidUtf8 => {
+                Self::Crypto("drop metadata is not valid UTF-8".to_string())
+            }
             FormatError::ChunkAuth | FormatError::LengthPrefixInvalid => {
                 Self::Crypto(NON_ORACLE_CRYPTO_MSG.to_string())
             }
@@ -98,11 +108,21 @@ impl CliError {
                 "Relay unreachable. Check: is the relay running? Is --host correct? If --tor, is Tor running on 9050/9150?"
                     .to_string(),
             ),
-            // Non-oracle: identical hint across all crypto/password failure modes.
-            Self::Crypto(_) => Some(
-                "If password-protected, verify the password and that the full link including #p1. is intact. If not, the URL may be truncated or the file corrupted."
-                    .to_string(),
-            ),
+            // Non-oracle: identical hint across all crypto/password failure modes,
+            // except plaintext preamble version mismatch (HeaderVersion).
+            Self::Crypto(msg) => {
+                if msg.contains("newer version") {
+                    Some(
+                        "This stream uses a newer wire format. Update nulldrop to v2.0.0 or later and retry."
+                            .to_string(),
+                    )
+                } else {
+                    Some(
+                        "If password-protected, verify the password and that the full link including #p1. is intact. If not, the URL may be truncated or the file corrupted."
+                            .to_string(),
+                    )
+                }
+            }
             Self::General(msg) => general_error_hint(msg).map(str::to_string),
             Self::Interrupted | Self::BatchFailed(_) => None,
         }

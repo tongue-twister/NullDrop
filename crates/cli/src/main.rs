@@ -23,7 +23,7 @@ use std::sync::Arc;
 use clap::{Parser, Subcommand};
 
 use crate::commands::{
-    run_cancel, run_receive, run_send, CancelOptions, ReceiveOptions, SendOptions,
+    run_cancel, run_receive, run_send, CancelOptions, ReceiveOptions, SendOptions, WireFormat,
 };
 use crate::error::{format_json_error, CliError, EXIT_GENERAL, EXIT_OK};
 use crate::url::resolve_tor_mode;
@@ -227,9 +227,12 @@ enum Command {
         /// Discard prior upload resume state (best-effort DELETE old drop) and start fresh
         #[arg(long)]
         fresh: bool,
-        /// Omit original filename from the share URL fragment (legacy v1.0.1 format)
+        /// Omit original filename (v2: empty encrypted metadata; v1: omit &n= from URL fragment)
         #[arg(long)]
         no_name_in_url: bool,
+        /// Wire format version to emit (default: v2 with encrypted metadata; v1 for legacy compat)
+        #[arg(long, value_enum, default_value_t = WireFormat::V2)]
+        wire_format: WireFormat,
         /// Override chunks per batch request (capped at relay's max_batch_chunks)
         #[arg(long)]
         batch_size: Option<u32>,
@@ -521,6 +524,7 @@ fn main() -> ExitCode {
                 no_resume,
                 fresh,
                 no_name_in_url,
+                wire_format,
                 batch_size,
                 no_batch,
                 license,
@@ -540,6 +544,7 @@ fn main() -> ExitCode {
                     no_resume,
                     fresh,
                     no_name_in_url,
+                    wire_format,
                     batch_size,
                     no_batch,
                     license,

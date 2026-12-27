@@ -32,6 +32,14 @@ pub struct UploadState {
     pub licensed: Option<bool>,
     #[serde(default)]
     pub license_max_drop_bytes: Option<u64>,
+    #[serde(default)]
+    pub wire_version: Option<u8>,
+    #[serde(default)]
+    pub metadata_len: Option<u32>,
+    #[serde(default)]
+    pub metadata_bytes: Option<String>,
+    #[serde(default)]
+    pub omit_filename: Option<bool>,
 }
 
 impl Drop for UploadState {
@@ -56,6 +64,12 @@ pub struct DownloadState {
     pub target_path: String,
     #[serde(default)]
     pub max_batch_chunks: Option<u32>,
+    #[serde(default)]
+    pub wire_version: Option<u8>,
+    #[serde(default)]
+    pub metadata_len: Option<u32>,
+    #[serde(default)]
+    pub metadata_bytes: Option<String>,
 }
 
 /// Resolves the state directory:

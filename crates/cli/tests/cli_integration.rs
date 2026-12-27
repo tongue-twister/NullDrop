@@ -1429,7 +1429,7 @@ async fn filename_preserved_sanitized_legacy_fallback_and_no_name_flag() {
     let photo = work.path().join("photo.png");
     let expected_sha = write_deterministic_file(&photo, 4096);
 
-    // 1. Default send includes &n=<base64url(photo.png)>; receive without -o saves as photo.png
+    // 1. Default v2 send omits &n= from URL; receive without -o recovers photo.png from encrypted metadata
     let send_out = run_cli(
         &[
             "send",
@@ -1450,8 +1450,8 @@ async fn filename_preserved_sanitized_legacy_fallback_and_no_name_flag() {
         .trim()
         .to_string();
     assert!(
-        share_url.contains("&n="),
-        "default send URL should include &n=: {share_url}"
+        !share_url.contains("&n="),
+        "default v2 send URL must omit &n=: {share_url}"
     );
 
     let recv_out = Command::new(CLI_BIN)
@@ -1470,7 +1470,7 @@ async fn filename_preserved_sanitized_legacy_fallback_and_no_name_flag() {
     assert!(saved_photo.exists(), "expected photo.png in cwd");
     assert_eq!(sha256_file(&saved_photo), expected_sha);
 
-    // 2. Malicious filename in &n= (../../evil.png) is sanitized to evil.png in cwd (never escapes)
+    // 2. Malicious filename in v1 &n= (../../evil.png) is sanitized to evil.png in cwd (never escapes)
     let send2 = run_cli(
         &[
             "send",
@@ -1478,6 +1478,8 @@ async fn filename_preserved_sanitized_legacy_fallback_and_no_name_flag() {
             "--host",
             &relay.base_url(),
             "--no-qr",
+            "--wire-format",
+            "v1",
             "--no-name-in-url",
         ],
         state_dir.path(),

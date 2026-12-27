@@ -77,8 +77,8 @@ async fn send_from_stdin_creates_drop() {
     );
     let url = String::from_utf8_lossy(&send_out.stdout).trim().to_string();
     assert!(
-        url.contains("&n="),
-        "default stdin.txt filename expected in {url}"
+        !url.contains("&n="),
+        "v2 send --stdin must omit &n= from URL fragment: {url}"
     );
 
     // Receive without -o in work dir -> saves as default "stdin.txt"
