@@ -15,7 +15,12 @@
   <body>
     <header class="app-header">
       <div class="app-header__inner">
-        <a class="app-header__brand" href="/" aria-label="NullDrop home">
+        <a
+          class="app-header__brand"
+          href="/"
+          aria-label="NullDrop home"
+          data-i18n-aria-label="brand.home_aria"
+        >
           <img
             class="app-header__logo"
             src="/assets/logo.svg"
@@ -25,34 +30,67 @@
           />
           <span class="app-header__name">NullDrop</span>
         </a>
-        <nav class="app-header__tabs" aria-label="Primary navigation">
-          <button
-            id="tab-send"
-            type="button"
-            class="tab tab--active"
-            aria-pressed="true"
+        <div class="app-header__controls">
+          <nav
+            class="app-header__tabs"
+            aria-label="Primary navigation"
+            data-i18n-aria-label="header.nav_aria"
           >
-            Send
-          </button>
-          <button
-            id="tab-receive"
-            type="button"
-            class="tab"
-            aria-pressed="false"
+            <button
+              id="tab-send"
+              type="button"
+              class="tab tab--active"
+              aria-pressed="true"
+              data-i18n="header.tab.send"
+            >
+              Send
+            </button>
+            <button
+              id="tab-receive"
+              type="button"
+              class="tab"
+              aria-pressed="false"
+              data-i18n="header.tab.receive"
+            >
+              Receive
+            </button>
+            <button
+              id="tab-admin"
+              type="button"
+              class="tab hidden"
+              role="tab"
+              aria-pressed="false"
+              aria-selected="false"
+            >
+              Admin
+            </button>
+          </nav>
+          <div
+            class="lang-toggle"
+            role="group"
+            aria-label="Language"
+            data-i18n-aria-label="header.language.toggle"
           >
-            Receive
-          </button>
-          <button
-            id="tab-admin"
-            type="button"
-            class="tab hidden"
-            role="tab"
-            aria-pressed="false"
-            aria-selected="false"
-          >
-            Admin
-          </button>
-        </nav>
+            <button
+              class="lang-toggle__btn lang-toggle__btn--active"
+              id="lang-en"
+              data-lang="en"
+              type="button"
+              aria-pressed="true"
+            >
+              EN
+            </button>
+            <button
+              class="lang-toggle__btn"
+              id="lang-hu"
+              data-lang="hu"
+              type="button"
+              aria-pressed="false"
+            >
+              HU
+            </button>
+          </div>
+        </div>
       </div>
     </header>
 
@@ -76,32 +114,43 @@
         <line x1="12" y1="17" x2="12.01" y2="17" />
       </svg>
       <p class="clearnet-banner__text">
-        This relay is not served over Tor (.onion). For strong anonymity, use
-        <a
+        <span data-i18n="clearnet.banner.prefix"
+          >This relay is not served over Tor (.onion). For strong anonymity, use
+        </span><a
           class="clearnet-banner__link"
           href="https://www.torproject.org/"
           rel="noopener noreferrer"
+          data-i18n="clearnet.banner.torBrowser"
           >Tor Browser</a
+        ><span data-i18n="clearnet.banner.suffix">
+          with an .onion relay, or self-host a relay you trust.</span
         >
-        with an .onion relay, or self-host a relay you trust.
       </p>
     </div>
 
     <main class="app-main">
       <section id="unsupported-view" class="receive-card hidden" role="alert">
-        <h2 class="receive-card__title">Browser not supported</h2>
-        <p class="receive-card__subtitle">
+        <h2 class="receive-card__title" data-i18n="unsupported.title">
+          Browser not supported
+        </h2>
+        <p class="receive-card__subtitle" data-i18n="unsupported.text">
           NullDrop requires JavaScript, WebAssembly, and WebCrypto
-          (<code>crypto.subtle</code>). In Tor Browser, please use
-          <strong>Standard</strong> security level. Safer and Safest levels are
-          not supported.
+          (crypto.subtle). In Tor Browser, please use Standard security level.
+          Safer and Safest levels are not supported.
         </p>
       </section>
 
-      <section id="send-view" class="hidden" aria-label="Send a file">
+      <section
+        id="send-view"
+        class="hidden"
+        aria-label="Send a file"
+        data-i18n-aria-label="send.section_aria"
+      >
         <div class="hero">
-          <h1 class="hero__title">One-time encrypted drop</h1>
-          <p class="hero__subtitle">
+          <h1 class="hero__title" data-i18n="send.title">
+            One-time encrypted drop
+          </h1>
+          <p class="hero__subtitle" data-i18n="send.subtitle">
             Encrypted in your browser before upload. The decryption key lives
             only in the share link fragment and never reaches the relay.
           </p>
@@ -115,12 +164,14 @@
               tabindex="0"
               role="button"
               aria-label="Choose or drop a file to encrypt and upload"
+              data-i18n-aria-label="send.dropzone.aria"
             >
               <input
                 id="file-input"
                 class="sr-only"
                 type="file"
                 aria-label="Choose a file"
+                data-i18n-aria-label="send.dropzone.input_aria"
               />
               <div class="drop-zone__inner">
                 <svg
@@ -137,10 +188,10 @@
                   <polyline points="17 8 12 3 7 8" />
                   <line x1="12" y1="3" x2="12" y2="15" />
                 </svg>
-                <p class="drop-zone__title">
+                <p class="drop-zone__title" data-i18n="send.dropzone.title">
                   Drop a file here or click to browse
                 </p>
-                <p class="drop-zone__hint">
+                <p class="drop-zone__hint" data-i18n="send.dropzone.hint">
                   Client-side AEAD encryption &middot; Blind relay
                 </p>
               </div>
@@ -156,13 +207,18 @@
                 type="button"
                 class="file-chip__remove"
                 aria-label="Remove selected file"
+                data-i18n-aria-label="send.file.remove_aria"
               >
                 &times;
               </button>
             </div>
 
             <div class="license-section" id="license-section" hidden>
-              <label class="license-section__label" for="license-input">
+              <label
+                class="license-section__label"
+                for="license-input"
+                data-i18n="send.license.label"
+              >
                 License code
               </label>
               <input
@@ -174,17 +230,27 @@
                 placeholder="ndl1.&lt;payload&gt;.&lt;sig&gt;"
               />
               <div class="license-section__ttl" id="ttl-section" hidden>
-                <label class="license-section__label" for="ttl-selector">
+                <label
+                  class="license-section__label"
+                  for="ttl-selector"
+                  data-i18n="send.ttl.label"
+                >
                   Drop retention
                 </label>
                 <select id="ttl-selector" class="input">
-                  <option value="">Default (free tier)</option>
+                  <option value="" data-i18n="send.ttl.default">
+                    Default (free tier)
+                  </option>
                 </select>
               </div>
             </div>
 
             <div class="form-row">
-              <label class="form-row__label" for="send-password">
+              <label
+                class="form-row__label"
+                for="send-password"
+                data-i18n="send.password.label"
+              >
                 Password (optional)
               </label>
               <div class="password-input-row">
@@ -195,12 +261,15 @@
                   autocomplete="new-password"
                   spellcheck="false"
                   placeholder="Leave empty for unprotected link"
+                  data-i18n-placeholder="send.password.placeholder"
                 />
                 <button
                   class="btn btn--ghost btn--tiny"
                   id="send-password-toggle"
                   type="button"
                   aria-label="Show password"
+                  data-i18n="send.password.toggle.show"
+                  data-i18n-aria-label="send.password.toggle.show_aria"
                 >
                   Show
                 </button>
@@ -213,6 +282,7 @@
                 type="button"
                 class="btn btn--primary btn--full"
                 disabled
+                data-i18n="send.button.encrypt"
               >
                 Encrypt &amp; upload
               </button>
@@ -220,12 +290,17 @@
                 id="cancel-btn"
                 type="button"
                 class="btn btn--ghost btn--full hidden"
+                data-i18n="send.button.cancel"
               >
                 Cancel upload
               </button>
             </div>
 
-            <p id="upload-keep-open-warning" class="notice-warn hidden">
+            <p
+              id="upload-keep-open-warning"
+              class="notice-warn hidden"
+              data-i18n="send.keep_open"
+            >
               Keep this tab open until the upload finishes.
             </p>
           </div>
@@ -247,11 +322,12 @@
           </div>
 
           <div id="upload-result" class="upload-result hidden">
-            <h2 class="upload-result__title">One-time share link</h2>
-            <p class="notice-warn">
+            <h2 class="upload-result__title" data-i18n="send.success.title">
+              One-time share link
+            </h2>
+            <p class="notice-warn" data-i18n="send.success.notice">
               Anyone with this link can download the file once. The decryption
-              key is in the <code>#</code> fragment and never leaves your
-              device.
+              key is in the # fragment and never leaves your device.
             </p>
             <div class="share-url-row">
               <input
@@ -260,18 +336,24 @@
                 type="text"
                 readonly
                 aria-label="Share URL"
+                data-i18n-aria-label="send.success.url_aria"
               />
               <button
                 id="copy-url-btn"
                 type="button"
                 class="btn btn--primary btn--tiny"
                 aria-label="Copy share URL"
+                data-i18n="send.success.copy"
+                data-i18n-aria-label="send.success.copy_aria"
               >
                 Copy
               </button>
             </div>
             <div class="send-password-warning hidden" id="send-password-warning" role="note">
-              <p class="send-password-warning__text">
+              <p
+                class="send-password-warning__text"
+                data-i18n="send.success.password_warning"
+              >
                 Password-protected link. Share the password separately (not via
                 the same URL/QR channel if possible). If lost, the file cannot
                 be decrypted.
@@ -280,6 +362,7 @@
                 class="btn btn--tiny"
                 id="send-copy-password-btn"
                 type="button"
+                data-i18n="send.success.copy_password"
               >
                 Copy password
               </button>
@@ -291,6 +374,8 @@
                 type="button"
                 class="btn btn--ghost"
                 aria-label="Download QR code as SVG"
+                data-i18n="send.success.download_qr"
+                data-i18n-aria-label="send.success.download_qr_aria"
               >
                 Download QR (SVG)
               </button>
@@ -298,6 +383,7 @@
                 id="send-another-btn"
                 type="button"
                 class="btn btn--ghost"
+                data-i18n="send.success.send_another"
               >
                 Send another file
               </button>
@@ -307,44 +393,75 @@
           <div class="send-warning" id="send-warning" hidden role="note">
             <div class="send-warning__icon" aria-hidden="true">⚠</div>
             <div class="send-warning__body">
-              <p class="send-warning__title">
+              <p class="send-warning__title" data-i18n="send.warning.title">
                 This link only works while the relay is running
               </p>
-              <p class="send-warning__text">
+              <p class="send-warning__text" data-i18n="send.warning.text">
                 If you close this terminal or the relay stops, the link becomes
                 unreachable until you start it again — and only if the drop has
                 not expired yet.
               </p>
               <p class="send-warning__expiry">
-                Drop expires: <strong id="send-warning-expiry"></strong>
+                <span data-i18n="send.warning.expiry_prefix">Drop expires: </span
+                ><strong id="send-warning-expiry"></strong>
               </p>
               <div class="send-warning__options" id="send-warning-options">
-                <p class="send-warning__options-title">
+                <p
+                  class="send-warning__options-title"
+                  data-i18n="send.warning.options_title"
+                >
                   To keep the link available after closing this window:
                 </p>
                 <div class="send-warning__option">
-                  <span class="send-warning__label">Background:</span>
+                  <span
+                    class="send-warning__label"
+                    data-i18n="send.warning.label_bg"
+                    >Background:</span
+                  >
                   <code class="send-warning__cmd">nulldrop start --background</code>
-                  <button class="btn btn--tiny" id="copy-bg-cmd" type="button">
+                  <button
+                    class="btn btn--tiny"
+                    id="copy-bg-cmd"
+                    type="button"
+                    data-i18n="send.success.copy"
+                  >
                     Copy
                   </button>
                 </div>
                 <div class="send-warning__option send-warning__option--recommended">
-                  <span class="send-warning__label">Recommended (survives reboot):</span>
+                  <span
+                    class="send-warning__label"
+                    data-i18n="send.warning.label_docker"
+                    >Recommended (survives reboot):</span
+                  >
                   <code class="send-warning__cmd">docker compose up -d relay</code>
-                  <button class="btn btn--tiny" id="copy-docker-cmd" type="button">
+                  <button
+                    class="btn btn--tiny"
+                    id="copy-docker-cmd"
+                    type="button"
+                    data-i18n="send.success.copy"
+                  >
                     Copy
                   </button>
                 </div>
                 <p class="send-warning__more">
-                  Full setup: <a href="/docs/INSTALL.md">docs/INSTALL.md</a>
+                  <span data-i18n="send.warning.more_prefix">Full setup: </span
+                  ><a
+                    href="https://github.com/tongue-twister/NullDrop/blob/main/docs/INSTALL.md"
+                    rel="noopener noreferrer"
+                    >docs/INSTALL.md</a
+                  >
                 </p>
               </div>
             </div>
           </div>
         </div>
 
-        <div class="trust-bar" aria-label="Security guarantees">
+        <div
+          class="trust-bar"
+          aria-label="Security guarantees"
+          data-i18n-aria-label="trust.aria"
+        >
           <span class="badge badge--e2ee">
             <svg
               class="badge__icon"
@@ -356,6 +473,7 @@
               stroke-linejoin="round"
               role="img"
               aria-label="End-to-end encrypted"
+              data-i18n-aria-label="trust.e2ee_aria"
             >
               <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
               <path d="M7 11V7a5 5 0 0 1 10 0v4" />
@@ -373,6 +491,7 @@
               stroke-linejoin="round"
               role="img"
               aria-label="Blind relay"
+              data-i18n-aria-label="trust.relay"
             >
               <path
                 d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"
@@ -382,7 +501,7 @@
               />
               <line x1="1" y1="1" x2="23" y2="23" />
             </svg>
-            <span>Blind relay</span>
+            <span data-i18n="trust.relay">Blind relay</span>
           </span>
           <span class="badge badge--onetime">
             <svg
@@ -395,11 +514,12 @@
               stroke-linejoin="round"
               role="img"
               aria-label="One-time drop"
+              data-i18n-aria-label="trust.onetime_aria"
             >
               <circle cx="12" cy="12" r="10" />
               <polyline points="12 6 12 12 16 14" />
             </svg>
-            <span>One-time</span>
+            <span data-i18n="trust.onetime">One-time</span>
           </span>
         </div>
       </section>
@@ -408,18 +528,21 @@
         id="receive-info-view"
         class="receive-card hidden"
         aria-label="Receive instructions"
+        data-i18n-aria-label="receive_info.aria"
       >
-        <h2 class="receive-card__title">Receive a file</h2>
-        <p class="receive-card__subtitle">
+        <h2 class="receive-card__title" data-i18n="receive_info.title">
+          Receive a file
+        </h2>
+        <p class="receive-card__subtitle" data-i18n="receive_info.text">
           Open a NullDrop link to receive a file. Share links carry the drop
-          path and the decryption key in the URL fragment
-          (<code>/d/&lt;id&gt;#&lt;key&gt;</code>) and are decrypted locally in
-          your browser.
+          path and the decryption key in the URL fragment (/d/&lt;id&gt;#&lt;key&gt;)
+          and are decrypted locally in your browser.
         </p>
         <button
           id="back-to-send-btn"
           type="button"
           class="btn btn--ghost"
+          data-i18n="receive_info.back"
         >
           Back to Send
         </button>
@@ -429,21 +552,38 @@
         id="receive-view"
         class="receive-card hidden"
         aria-label="Receive a file"
+        data-i18n-aria-label="receive.section_aria"
       >
-        <h1 id="receive-title" class="receive-card__title">
+        <h1
+          id="receive-title"
+          class="receive-card__title"
+          data-i18n="receive.title"
+        >
           Encrypted file drop
         </h1>
-        <p id="receive-subtitle" class="receive-card__subtitle">
+        <p
+          id="receive-subtitle"
+          class="receive-card__subtitle"
+          data-i18n="receive.subtitle"
+        >
           This is a one-time encrypted drop. Clicking below claims the link,
           decrypts in your browser, and burns the drop on the relay.
         </p>
 
         <div class="receive-password-prompt hidden" id="receive-password-prompt">
-          <p class="receive-password-prompt__title">
+          <p
+            class="receive-password-prompt__title"
+            data-i18n="receive.password_prompt"
+          >
             This link is password-protected.
           </p>
           <div class="form-row">
-            <label class="form-row__label" for="receive-password">Password</label>
+            <label
+              class="form-row__label"
+              for="receive-password"
+              data-i18n="receive.password.label"
+              >Password</label
+            >
             <input
               class="input input--mono"
               id="receive-password"
@@ -456,6 +596,7 @@
             class="btn btn--primary btn--full"
             id="receive-unlock-btn"
             type="button"
+            data-i18n="receive.button.unlock"
           >
             Unlock
           </button>
@@ -463,6 +604,7 @@
             class="receive-password-status hidden"
             id="receive-password-status"
             role="status"
+            data-i18n="receive.password.status"
           >
             Verifying...
           </p>
@@ -475,7 +617,12 @@
 
         <div id="receive-controls">
           <div class="form-row">
-            <label class="form-row__label" for="save-as">Save as</label>
+            <label
+              class="form-row__label"
+              for="save-as"
+              data-i18n="receive.saveas.label"
+              >Save as</label
+            >
             <input
               id="save-as"
               class="input input--mono"
@@ -483,7 +630,7 @@
               autocomplete="off"
               spellcheck="false"
             />
-            <p class="form-row__hint">
+            <p class="form-row__hint" data-i18n="receive.saveas.hint">
               Local filename only — never sent to the relay.
             </p>
           </div>
@@ -491,10 +638,15 @@
             id="claim-btn"
             type="button"
             class="btn btn--primary btn--full"
+            data-i18n="receive.button.claim"
           >
             Download &amp; decrypt
           </button>
-          <p id="receive-warning" class="notice-warn hidden">
+          <p
+            id="receive-warning"
+            class="notice-warn hidden"
+            data-i18n="receive.warning.claimed"
+          >
             Drop claimed. Do not reload this tab until the download finishes.
           </p>
         </div>
@@ -520,6 +672,8 @@
               type="button"
               class="btn btn--ghost btn--tiny"
               aria-label="Copy SHA-256 hash"
+              data-i18n="send.success.copy"
+              data-i18n-aria-label="receive.success.copy_hash_aria"
             >
               Copy
             </button>
@@ -677,22 +831,29 @@
     <footer class="app-footer">
       <div class="app-footer__inner">
         <p class="app-footer__a3">
-          <strong>Threat model notice (A3):</strong> A global passive observer
-          watching both sender and receiver can correlate traffic timing. Tor
-          raises the cost of traffic correlation, but does not solve it.
+          <strong data-i18n="footer.a3_label">Threat model notice (A3):</strong
+          ><span data-i18n="footer.a3_text">
+            A global passive observer watching both sender and receiver can
+            correlate traffic timing. Tor raises the cost of traffic
+            correlation, but does not solve it.</span
+          >
         </p>
         <p class="app-footer__meta">
-          <span>NullDrop v1.9.0</span>
+          <span>NullDrop v1.10.0</span>
           <span>&middot;</span>
           <span>Apache-2.0</span>
           <span>&middot;</span>
-          <a href="/assets/fonts/OFL-Inter.txt" rel="noopener"
+          <a
+            href="/assets/fonts/OFL-Inter.txt"
+            rel="noopener"
+            data-i18n="footer.font_licenses"
             >Font licenses (SIL OFL 1.1)</a
           >
           <span>&middot;</span>
           <a
             href="https://github.com/nulldrop/nulldrop"
             rel="noopener noreferrer"
+            data-i18n="footer.docs_link"
             >Docs</a
           >
         </p>

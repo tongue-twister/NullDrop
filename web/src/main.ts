@@ -15,10 +15,18 @@ import {
   type AdminStatusData,
   type Capabilities,
   DEFAULT_CAPABILITIES,
-  mapErrorToUxMessage,
+  mapErrorToUx,
   RelayClient,
   RelayHttpError,
 } from "./api";
+import {
+  detectLang,
+  getLang,
+  hydrate,
+  type Lang,
+  setLang,
+  t,
+} from "./i18n";
 import {
   buildApiUrl,
   buildProtectedShareUrl,
@@ -60,6 +68,8 @@ let wasmReadyPromise: Promise<void> | null = null;
 let currentDropExpiresAt: string | null = null;
 // Admin bearer token held in JS memory only (cleared on reload; never persisted).
 let adminToken: string | null = null;
+// Callbacks invoked when the user switches EN <-> HU so dynamic text re-renders.
+const onLangChangeCallbacks: Array<() => void> = [];
 
 export function formatAdminDropId(dbKey: string): string {
   return dbKey.slice(0, 16);
@@ -178,7 +188,7 @@ async function copyWithFeedback(
   btn: HTMLButtonElement,
   fallbackInput?: HTMLInputElement
 ): Promise<void> {
-  const originalLabel = "Copy";
+  const originalI18nKey = btn.dataset.i18n;
   let copied = false;
   try {
     await navigator.clipboard.writeText(text);
@@ -190,9 +200,13 @@ async function copyWithFeedback(
     }
   }
   if (copied) {
-    btn.textContent = "Copied ✓";
+    btn.textContent = t("send.success.copied");
     setTimeout(() => {
-      btn.textContent = originalLabel;
+      if (originalI18nKey) {
+        btn.textContent = t(originalI18nKey as Parameters<typeof t>[0]);
+      } else {
+        btn.textContent = t("send.success.copy");
+      }
     }, COPY_FEEDBACK_MS);
   }
 }
@@ -407,7 +421,7 @@ async function createDropWithPow(
   opts?: { ttlSecs?: number; license?: string; licenseMaxDropBytes?: number }
 ): Promise<{ dropId: string; maxBatchChunks: number }> {
   for (let powAttempt = 0; powAttempt < 2; powAttempt++) {
-    onStatus("Requesting proof-of-work challenge...");
+    onStatus(t("progress.pow_request"));
     const challenge = await client.requestPowChallenge(onStatus, signal);
     if (opts?.license) {
       if (
@@ -432,14 +446,14 @@ async function createDropWithPow(
         `File too large (${totalWireBytes} > ${challenge.max_drop_bytes} bytes). The relay limit is ${challenge.max_drop_bytes}. Ask the operator to raise NULLDROP_MAX_DROP_BYTES or use a different relay.`
       );
     }
-    onStatus(`Solving proof-of-work (difficulty ${challenge.difficulty})...`);
+    onStatus(t("progress.pow_solving", { n: challenge.difficulty }));
     const counter = await solvePowInWorker(
       challenge.nonce,
       challenge.difficulty,
       signal
     );
     try {
-      onStatus("Creating drop...");
+      onStatus(t("progress.creating_drop"));
       const created = await client.createDrop(
         challenge.nonce,
         counter,
@@ -463,7 +477,7 @@ async function createDropWithPow(
         err instanceof RelayHttpError &&
         (err.code === "POW_EXPIRED" || err.code === "POW_INVALID");
       if (isPowErr && powAttempt === 0) {
-        onStatus("Proof-of-work expired, retrying once...");
+        onStatus(t("progress.pow_retrying"));
         continue;
       }
       throw err;
@@ -506,7 +520,7 @@ export async function sendFile(
   const progressFill = byId<HTMLElement>("upload-progress-fill");
   const progressLabel = byId<HTMLElement>("upload-progress-label");
 
-  setProgress(progressFill, progressLabel, 0, "Initializing encryption...");
+  setProgress(progressFill, progressLabel, 0, t("progress.initializing"));
 
   let keyBytes: Uint8Array | null = null;
   let sealer: StreamSealer | null = null;
@@ -558,7 +572,7 @@ export async function sendFile(
 
     let shareUrl: string;
     if (opts?.password && opts.password.length > 0) {
-      progressLabel.textContent = "Deriving password protection key...";
+      progressLabel.textContent = t("progress.deriving_pw");
       const { salt, wrapped } = await wrapDekInWorker(
         opts.password,
         keyBytes,
@@ -777,7 +791,7 @@ export async function receiveFile(
     }
 
     show(progressWrap);
-    setProgress(progressFill, progressLabel, 0, "Claiming drop...");
+    setProgress(progressFill, progressLabel, 0, t("progress.claiming"));
 
     await ensureWasm();
 
@@ -799,8 +813,7 @@ export async function receiveFile(
         totalCipherBytes - 16 * chunkCount - HEADER_LEN
       );
       if (estimatedPlaintext > LARGE_FILE_FALLBACK_WARN_BYTES) {
-        receiveWarning.textContent =
-          "This file is large. For best results, use the CLI (nulldrop receive) or Chrome/Edge. This browser will buffer the file in memory and may run out of RAM.";
+        receiveWarning.textContent = t("receive.warning.large_file");
         show(receiveWarning);
       }
     }
@@ -981,10 +994,10 @@ export async function receiveFile(
 
     hide(receiveWarning);
     if (deleteStatus === 200 || deleteStatus === 404) {
-      showSuccess("File saved. This link is now dead.", sha256Hex);
+      showSuccess(t("receive.success.saved"), sha256Hex);
     } else {
       showSuccess(
-        `File saved. Could not confirm immediate deletion; this link expires at ${claimed.expires_at}.`,
+        t("receive.success.saved_unconfirmed", { ts: claimed.expires_at }),
         sha256Hex
       );
     }
@@ -998,19 +1011,8 @@ export async function receiveFile(
       writable = null;
     }
     hide(receiveWarning);
-    if (err instanceof RelayHttpError) {
-      const msg = mapErrorToUxMessage(err, "receive");
-      const detail =
-        msg === "Link expired."
-          ? "This drop has already been claimed, deleted, or expired."
-          : "Verify your connection and try again if the drop has not expired.";
-      showError(msg, detail);
-    } else {
-      showError(
-        "Decryption failed",
-        "Invalid key or corrupted file."
-      );
-    }
+    const ux = mapErrorToUx(err, "receive");
+    showError(ux.title, ux.detail);
   } finally {
     if (sha) {
       sha.free();
@@ -1079,23 +1081,57 @@ function initSendView(client: RelayClient): void {
 
   const populateTtlOptions = (maxSecs: number) => {
     if (!ttlSelector) return;
+    const prevValue = ttlSelector.value;
     while (ttlSelector.options.length > 1) {
       ttlSelector.remove(1);
     }
-    const candidates: Array<[string, number]> = [
-      ["7 days", 604_800],
-      ["30 days", 2_592_000],
-      ["90 days", 7_776_000],
+    const candidates: Array<[number, number]> = [
+      [7, 604_800],
+      [30, 2_592_000],
+      [90, 7_776_000],
     ];
-    for (const [label, secs] of candidates) {
+    for (const [days, secs] of candidates) {
       if (secs <= maxSecs) {
         const opt = document.createElement("option");
         opt.value = String(secs);
-        opt.textContent = label;
+        opt.textContent = t("send.ttl.days", { n: days });
         ttlSelector.appendChild(opt);
       }
     }
+    ttlSelector.value = prevValue;
   };
+
+  const refreshLicensePlaceholders = () => {
+    const caps = currentCapabilities;
+    const showLicense =
+      caps.require_license || caps.licensed_max_ttl_secs > caps.free_max_ttl_secs;
+    if (showLicense && licenseInput) {
+      licenseInput.placeholder = caps.require_license
+        ? t("send.license.placeholder.required")
+        : t("send.license.placeholder.optional");
+      populateTtlOptions(caps.licensed_max_ttl_secs);
+    }
+  };
+
+  onLangChangeCallbacks.push(() => {
+    refreshLicensePlaceholders();
+    if (sendPasswordInput && sendPasswordToggle) {
+      const isText = sendPasswordInput.type === "text";
+      sendPasswordToggle.textContent = isText
+        ? t("send.password.toggle.hide")
+        : t("send.password.toggle.show");
+      sendPasswordToggle.setAttribute(
+        "aria-label",
+        isText
+          ? t("send.password.toggle.hide_aria")
+          : t("send.password.toggle.show_aria")
+      );
+    }
+    const sendWarnBox = document.getElementById("send-warning");
+    if (sendWarnBox && !sendWarnBox.hidden) {
+      showSendWarning(currentDropExpiresAt);
+    }
+  });
 
   if (licenseInput && ttlSection && ttlSelector) {
     licenseInput.addEventListener("input", () => {
@@ -1119,12 +1155,7 @@ function initSendView(client: RelayClient): void {
     if (licenseSection) {
       licenseSection.hidden = !showLicense;
     }
-    if (showLicense && licenseInput) {
-      licenseInput.placeholder = caps.require_license
-        ? "Required — paste your license blob"
-        : "Optional — paste a license blob for larger files or longer retention";
-      populateTtlOptions(caps.licensed_max_ttl_secs);
-    }
+    refreshLicensePlaceholders();
     if (tabAdmin) {
       if (caps.admin_enabled) {
         show(tabAdmin);
@@ -1134,6 +1165,7 @@ function initSendView(client: RelayClient): void {
     }
   });
 
+  // Admin panel is English-only (operator-facing).
   const showAdminError = (title: string, detail: string, showReenter = false) => {
     const errBox = document.getElementById("admin-error");
     const errTitle = document.getElementById("admin-error-title");
@@ -1509,10 +1541,14 @@ function initSendView(client: RelayClient): void {
     sendPasswordToggle.addEventListener("click", () => {
       const revealing = sendPasswordInput.type === "password";
       sendPasswordInput.type = revealing ? "text" : "password";
-      sendPasswordToggle.textContent = revealing ? "Hide" : "Show";
+      sendPasswordToggle.textContent = revealing
+        ? t("send.password.toggle.hide")
+        : t("send.password.toggle.show");
       sendPasswordToggle.setAttribute(
         "aria-label",
-        revealing ? "Hide password" : "Show password"
+        revealing
+          ? t("send.password.toggle.hide_aria")
+          : t("send.password.toggle.show_aria")
       );
     });
   }
@@ -1624,8 +1660,11 @@ function initSendView(client: RelayClient): void {
       sendPasswordInput.type = "password";
     }
     if (sendPasswordToggle) {
-      sendPasswordToggle.textContent = "Show";
-      sendPasswordToggle.setAttribute("aria-label", "Show password");
+      sendPasswordToggle.textContent = t("send.password.toggle.show");
+      sendPasswordToggle.setAttribute(
+        "aria-label",
+        t("send.password.toggle.show_aria")
+      );
     }
     setSelectedFile(null);
     hide(uploadResult);
@@ -1680,8 +1719,11 @@ function initSendView(client: RelayClient): void {
         sendPasswordInput.disabled = true;
       }
       if (sendPasswordToggle) {
-        sendPasswordToggle.textContent = "Show";
-        sendPasswordToggle.setAttribute("aria-label", "Show password");
+        sendPasswordToggle.textContent = t("send.password.toggle.show");
+        sendPasswordToggle.setAttribute(
+          "aria-label",
+          t("send.password.toggle.show_aria")
+        );
         sendPasswordToggle.disabled = true;
       }
       clearLastSentPassword();
@@ -1724,14 +1766,11 @@ function initSendView(client: RelayClient): void {
       show(uploadResult);
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
-        progressLabel.textContent = "Upload cancelled.";
+        progressLabel.textContent = t("progress.cancelled");
       } else {
-        sendErrorTitle.textContent = mapErrorToUxMessage(err, "send");
-        const isLicenseErr =
-          err instanceof RelayHttpError && err.code.startsWith("LICENSE_");
-        sendErrorDetail.textContent = isLicenseErr
-          ? "Check your license code and try again."
-          : "Please try again.";
+        const ux = mapErrorToUx(err, "send");
+        sendErrorTitle.textContent = ux.title;
+        sendErrorDetail.textContent = ux.detail;
         show(sendError);
       }
     } finally {
@@ -1778,10 +1817,7 @@ function initReceiveView(client: RelayClient): void {
 
   if (!parsed.ok) {
     hide(controlsEl);
-    showError(
-      parsed.error,
-      "Check that you opened the complete share link including the #key fragment."
-    );
+    showError(parsed.error, t("error.fragment_detail"));
     return;
   }
 
@@ -1817,7 +1853,7 @@ function initReceiveView(client: RelayClient): void {
       }
       if (!password) {
         if (pwError) {
-          pwError.textContent = "Invalid password or corrupted link";
+          pwError.textContent = t("receive.password.error");
           show(pwError);
         }
         return;
@@ -1843,7 +1879,7 @@ function initReceiveView(client: RelayClient): void {
       } catch {
         if (pwStatus) hide(pwStatus);
         if (pwError) {
-          pwError.textContent = "Invalid password or corrupted link";
+          pwError.textContent = t("receive.password.error");
           show(pwError);
         }
       } finally {
@@ -1874,10 +1910,7 @@ function initReceiveView(client: RelayClient): void {
   claimBtn.addEventListener("click", async () => {
     const activeKey = keyBytes;
     if (!activeKey) {
-      showError(
-        "Missing decryption key in link fragment.",
-        "Reload the original share link to retry."
-      );
+      showError(t("error.missing_key"), t("error.reload_link_detail"));
       return;
     }
     keyBytes = null;
@@ -1923,7 +1956,7 @@ export function formatExpiryRelative(
   title: string;
 } {
   if (!expiresAtIso) {
-    return { text: "in 48h 0m", title: "" };
+    return { text: t("send.expiry.hours_mins", { h: 48, m: 0 }), title: "" };
   }
   const expMs = Date.parse(expiresAtIso);
   if (!Number.isFinite(expMs)) {
@@ -1934,14 +1967,14 @@ export function formatExpiryRelative(
     const days = Math.floor(remSecs / 86_400);
     const hours = Math.floor((remSecs % 86_400) / 3600);
     return {
-      text: `in ${days}d ${hours}h`,
+      text: t("send.expiry.days_hours", { d: days, h: hours }),
       title: new Date(expMs).toUTCString(),
     };
   }
   const hours = Math.floor(remSecs / 3600);
   const mins = Math.floor((remSecs % 3600) / 60);
   return {
-    text: `in ${hours}h ${mins}m`,
+    text: t("send.expiry.hours_mins", { h: hours, m: mins }),
     title: new Date(expMs).toUTCString(),
   };
 }
@@ -1987,7 +2020,44 @@ export function shouldShowClearnetBanner(hostname: string): boolean {
   return true;
 }
 
+function updateLangToggleUI(): void {
+  const active = getLang();
+  const enBtn = document.getElementById("lang-en");
+  const huBtn = document.getElementById("lang-hu");
+  if (enBtn) {
+    enBtn.classList.toggle("lang-toggle__btn--active", active === "en");
+    enBtn.setAttribute("aria-pressed", String(active === "en"));
+  }
+  if (huBtn) {
+    huBtn.classList.toggle("lang-toggle__btn--active", active === "hu");
+    huBtn.setAttribute("aria-pressed", String(active === "hu"));
+  }
+}
+
+function switchLang(lang: Lang): void {
+  setLang(lang);
+  hydrate();
+  updateLangToggleUI();
+  for (const cb of onLangChangeCallbacks) {
+    cb();
+  }
+}
+
 export function bootstrap(): void {
+  const initialLang = detectLang();
+  setLang(initialLang);
+  hydrate();
+  updateLangToggleUI();
+
+  const enBtn = document.getElementById("lang-en");
+  const huBtn = document.getElementById("lang-hu");
+  if (enBtn) {
+    enBtn.addEventListener("click", () => switchLang("en"));
+  }
+  if (huBtn) {
+    huBtn.addEventListener("click", () => switchLang("hu"));
+  }
+
   const banner = document.getElementById("clearnet-banner");
   if (banner) {
     banner.hidden = !shouldShowClearnetBanner(location.hostname);

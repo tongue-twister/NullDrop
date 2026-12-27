@@ -9,5 +9,6 @@ export default defineConfig({
     browserName: "chromium",
     headless: true,
     acceptDownloads: true,
+    locale: "en-US",
   },
 });

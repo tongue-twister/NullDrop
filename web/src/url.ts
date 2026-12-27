@@ -1,6 +1,8 @@
 // URL fragment handling, canonical base64url DEK encoding/decoding,
 // and fragment-stripping API URL builder (docs/FORMAT.md §8).
 
+import { t } from "./i18n";
+
 export const DEK_BYTES = 32;
 export const DEK_BASE64URL_LEN = 43;
 export const PW_SALT_BYTES = 16;
@@ -99,19 +101,19 @@ export type ReceiveParseResult =
  */
 export function parseFragmentKey(part: string): ParsedFragment {
   if (part.length === 0) {
-    throw new Error("Missing decryption key in link fragment.");
+    throw new Error(t("error.missing_key"));
   }
   if (part.startsWith("p1.")) {
     const segs = part.split(".");
     if (segs.length !== 3) {
-      throw new Error("Malformed decryption key in link fragment.");
+      throw new Error(t("error.malformed_key"));
     }
     const [, saltB64, wrappedB64] = segs;
     if (
       saltB64.length !== PW_SALT_BASE64URL_LEN ||
       wrappedB64.length !== WRAPPED_DEK_BASE64URL_LEN
     ) {
-      throw new Error("Malformed decryption key in link fragment.");
+      throw new Error(t("error.malformed_key"));
     }
     const salt = base64UrlDecode(saltB64);
     const wrappedDek = base64UrlDecode(wrappedB64);
@@ -121,19 +123,19 @@ export function parseFragmentKey(part: string): ParsedFragment {
       !wrappedDek ||
       wrappedDek.length !== WRAPPED_DEK_BYTES
     ) {
-      throw new Error("Malformed decryption key in link fragment.");
+      throw new Error(t("error.malformed_key"));
     }
     return { kind: "protected", salt, wrappedDek };
   }
   if (/^p\d+\./.test(part)) {
-    throw new Error("Unsupported link version.");
+    throw new Error(t("error.unsupported_version"));
   }
   if (part.length !== DEK_BASE64URL_LEN) {
-    throw new Error("Malformed decryption key in link fragment.");
+    throw new Error(t("error.malformed_key"));
   }
   const dek = base64UrlDecode(part);
   if (!dek || dek.length !== DEK_BYTES) {
-    throw new Error("Malformed decryption key in link fragment.");
+    throw new Error(t("error.malformed_key"));
   }
   return { kind: "unprotected", dek };
 }
@@ -230,14 +232,14 @@ export function parseReceiveLocation(
 ): ReceiveParseResult {
   const match = /^\/d\/([A-Za-z0-9_-]{22})$/.exec(pathname);
   if (!match) {
-    return { ok: false, error: "Invalid drop link." };
+    return { ok: false, error: t("error.invalid_link") };
   }
   const dropId = match[1];
   const rawFrag = hash.startsWith("#") ? hash.slice(1) : hash;
   if (rawFrag.length === 0) {
     return {
       ok: false,
-      error: "Missing decryption key in link fragment.",
+      error: t("error.missing_key"),
     };
   }
 
@@ -252,7 +254,7 @@ export function parseReceiveLocation(
       error:
         err instanceof Error
           ? err.message
-          : "Malformed decryption key in link fragment.",
+          : t("error.malformed_key"),
     };
   }
 

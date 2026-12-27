@@ -14,6 +14,9 @@ let urlMod;
 let shaMod;
 let apiMod;
 let mainMod;
+let i18nMod;
+let enDict;
+let huDict;
 
 before(async () => {
   tmpDir = mkdtempSync(join(tmpdir(), "nulldrop-web-unit-"));
@@ -21,6 +24,9 @@ before(async () => {
   const shaOut = join(tmpDir, "sha256.mjs");
   const apiOut = join(tmpDir, "api.mjs");
   const mainOut = join(tmpDir, "main.mjs");
+  const i18nOut = join(tmpDir, "i18n.mjs");
+  const enOut = join(tmpDir, "en.mjs");
+  const huOut = join(tmpDir, "hu.mjs");
 
   await build({
     entryPoints: [resolve(webRoot, "src", "url.ts")],
@@ -70,10 +76,37 @@ before(async () => {
     ],
   });
 
+  await build({
+    entryPoints: [resolve(webRoot, "src", "i18n", "index.ts")],
+    outfile: i18nOut,
+    bundle: true,
+    format: "esm",
+    target: "es2022",
+  });
+
+  await build({
+    entryPoints: [resolve(webRoot, "src", "i18n", "en.ts")],
+    outfile: enOut,
+    bundle: true,
+    format: "esm",
+    target: "es2022",
+  });
+
+  await build({
+    entryPoints: [resolve(webRoot, "src", "i18n", "hu.ts")],
+    outfile: huOut,
+    bundle: true,
+    format: "esm",
+    target: "es2022",
+  });
+
   urlMod = await import(pathToFileURL(urlOut).href);
   shaMod = await import(pathToFileURL(shaOut).href);
   apiMod = await import(pathToFileURL(apiOut).href);
   mainMod = await import(pathToFileURL(mainOut).href);
+  i18nMod = await import(pathToFileURL(i18nOut).href);
+  enDict = (await import(pathToFileURL(enOut).href)).en;
+  huDict = (await import(pathToFileURL(huOut).href)).hu;
 });
 
 after(() => {
@@ -300,7 +333,7 @@ describe("Design Contract v1.3.0 static invariants", () => {
     }
     assert.ok(html.includes("One-time encrypted drop"));
     assert.ok(html.includes("global passive observer"));
-    assert.ok(html.includes('<label class="form-row__label" for="save-as">Save as</label>'));
+    assert.ok(html.includes('class="form-row__label"') && html.includes('for="save-as"') && html.includes("Save as"));
   });
 
   it("includes self-hosted @font-face rules and design tokens in styles.css", () => {
@@ -756,5 +789,86 @@ describe("Password-protected fragment parsing (v1.9.0)", () => {
     assert.throws(() =>
       urlMod.parseFragmentKey(`p1.${validSalt}.${validWrapped}.extra`)
     );
+  });
+});
+
+describe("Web i18n (v1.10.0)", () => {
+  it("en.ts and hu.ts have identical key sets", () => {
+    const enKeys = Object.keys(enDict).sort();
+    const huKeys = Object.keys(huDict).sort();
+    assert.deepEqual(huKeys, enKeys);
+  });
+
+  it("t_returns_english_by_default", () => {
+    i18nMod.setLang("en");
+    assert.equal(i18nMod.getLang(), "en");
+    assert.equal(i18nMod.t("header.tab.send"), "Send");
+    assert.equal(i18nMod.t("error.expired"), "Link expired.");
+  });
+
+  it("t_returns_hungarian_after_setlang_hu", () => {
+    i18nMod.setLang("hu");
+    assert.equal(i18nMod.getLang(), "hu");
+    assert.equal(i18nMod.t("header.tab.send"), "Küldés");
+    assert.equal(i18nMod.t("error.expired"), "A link lejárt.");
+    i18nMod.setLang("en");
+  });
+
+  it("t_substitutes_params", () => {
+    i18nMod.setLang("en");
+    assert.equal(
+      i18nMod.t("error.rate_limited_secs", { seconds: 42 }),
+      "Rate limited. Please wait 42 seconds and try again."
+    );
+    i18nMod.setLang("hu");
+    assert.equal(
+      i18nMod.t("error.rate_limited_secs", { seconds: 42 }),
+      "Túl sok kérés. Kérlek, várj 42 másodpercet és próbáld újra."
+    );
+    i18nMod.setLang("en");
+  });
+
+  it("detectLang_returns_hu_for_hu_HU", () => {
+    assert.equal(i18nMod.detectLang("hu-HU"), "hu");
+    assert.equal(i18nMod.detectLang("hu"), "hu");
+  });
+
+  it("detectLang_returns_en_for_en_US", () => {
+    assert.equal(i18nMod.detectLang("en-US"), "en");
+  });
+
+  it("detectLang_returns_en_for_de_DE", () => {
+    assert.equal(i18nMod.detectLang("de-DE"), "en");
+    assert.equal(i18nMod.detectLang(""), "en");
+  });
+
+  it("hydrate_updates_text_placeholder_aria", () => {
+    const textEl = { dataset: { i18n: "header.tab.send" }, textContent: "" };
+    const phEl = {
+      dataset: { i18nPlaceholder: "send.password.placeholder" },
+      placeholder: "",
+    };
+    const ariaAttrs = {};
+    const ariaEl = {
+      dataset: { i18nAriaLabel: "header.language.toggle" },
+      setAttribute(k, v) {
+        ariaAttrs[k] = v;
+      },
+    };
+    const fakeRoot = {
+      querySelectorAll(sel) {
+        if (sel === "[data-i18n]") return [textEl];
+        if (sel === "[data-i18n-placeholder]") return [phEl];
+        if (sel === "[data-i18n-aria-label]") return [ariaEl];
+        return [];
+      },
+    };
+
+    i18nMod.setLang("hu");
+    i18nMod.hydrate(fakeRoot);
+    assert.equal(textEl.textContent, "Küldés");
+    assert.equal(phEl.placeholder, "Hagyd üresen jelszó nélküli linkhez");
+    assert.equal(ariaAttrs["aria-label"], "Nyelv");
+    i18nMod.setLang("en");
   });
 });

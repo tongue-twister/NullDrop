@@ -584,7 +584,7 @@ test("admin_panel_full_flow_keygen_issue_config_and_drops", async ({
   // Open Admin panel
   await page.click("#tab-admin");
   await expect(page.locator("#admin-view")).toBeVisible();
-  await expect(page.locator("#admin-status-grid")).toContainText("1.9.0");
+  await expect(page.locator("#admin-status-grid")).toContainText("1.10.0");
 
   // Drops list shows the uploaded entry (16-char hex prefix)
   await expect(page.locator("#admin-drops-tbody tr").first()).toContainText(
@@ -910,5 +910,64 @@ test("v1.9.0 send without password still produces legacy 43-char #DEK fragment",
     /^http:\/\/127\.0\.0\.1:\d+\/d\/[A-Za-z0-9_-]{22}#[A-Za-z0-9_-]{43}(&n=[A-Za-z0-9_-]+)?$/
   );
   await expect(page.locator("#send-password-warning")).toBeHidden();
+  await ctx.close();
+});
+
+test("v1.10.0 language_toggle_switches_ui and reload re-detects without storage", async ({
+  browser,
+}) => {
+  const ctx = await browser.newContext({ locale: "en-US" });
+  const page = await ctx.newPage();
+  await page.goto(`${baseUrl}/`);
+
+  await expect(page.locator("html")).toHaveAttribute("lang", "en");
+  await expect(page.locator("#tab-send")).toHaveText("Send");
+  await expect(page.locator("#tab-receive")).toHaveText("Receive");
+  await expect(page.locator("#send-btn")).toHaveText("Encrypt & upload");
+
+  // Click HU toggle -> UI switches to Hungarian
+  await page.click("#lang-hu");
+  await expect(page.locator("html")).toHaveAttribute("lang", "hu");
+  await expect(page.locator("#tab-send")).toHaveText("Küldés");
+  await expect(page.locator("#tab-receive")).toHaveText("Fogadás");
+  await expect(page.locator("#send-btn")).toHaveText("Titkosítás és feltöltés");
+
+  // Zero browser storage invariant
+  const storageState = await page.evaluate(() => ({
+    localStorageLen: window.localStorage.length,
+    sessionStorageLen: window.sessionStorage.length,
+    cookie: document.cookie,
+  }));
+  expect(storageState.localStorageLen).toBe(0);
+  expect(storageState.sessionStorageLen).toBe(0);
+  expect(storageState.cookie).toBe("");
+
+  // Reload -> re-detects from en-US locale (back to English)
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("lang", "en");
+  await expect(page.locator("#tab-send")).toHaveText("Send");
+
+  await ctx.close();
+});
+
+test("v1.10.0 hungarian_locale_auto_detect opens directly in Hungarian", async ({
+  browser,
+}) => {
+  const ctx = await browser.newContext({ locale: "hu-HU" });
+  const page = await ctx.newPage();
+  await page.goto(`${baseUrl}/`);
+
+  await expect(page.locator("html")).toHaveAttribute("lang", "hu");
+  await expect(page.locator("#tab-send")).toHaveText("Küldés");
+  await expect(page.locator("#tab-receive")).toHaveText("Fogadás");
+  await expect(page.locator("h1").first()).toHaveText(
+    "Egyszeri titkosított fájlküldés"
+  );
+
+  // Switch to EN manually
+  await page.click("#lang-en");
+  await expect(page.locator("html")).toHaveAttribute("lang", "en");
+  await expect(page.locator("#tab-send")).toHaveText("Send");
+
   await ctx.close();
 });

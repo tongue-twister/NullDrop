@@ -165,6 +165,44 @@ code {
   flex-shrink: 0;
 }
 
+.app-header__controls {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.lang-toggle {
+  display: inline-flex;
+  gap: 2px;
+  margin-left: var(--space-1);
+}
+
+.lang-toggle__btn {
+  appearance: none;
+  padding: var(--space-1) var(--space-2);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-family: var(--font-body);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast),
+    border-color var(--transition-fast);
+}
+
+.lang-toggle__btn--active {
+  background: var(--accent);
+  color: var(--text-on-accent);
+  border-color: var(--accent);
+}
+
+.lang-toggle__btn:hover:not(.lang-toggle__btn--active) {
+  background: var(--bg-surface-2);
+  color: var(--text-primary);
+}
+
 .app-header__tabs {
   display: inline-flex;
   align-items: center;

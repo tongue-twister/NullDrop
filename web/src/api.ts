@@ -1,6 +1,7 @@
 // Typed relay HTTP client with retry/backoff and exact error UX mapping.
 // Every URL passes through buildApiUrl() so fragments can never be emitted.
 
+import { t } from "./i18n";
 import { buildApiUrl } from "./url";
 
 export interface ApiErrorBody {
@@ -294,11 +295,13 @@ async function fetchWithRetry(
       attempt++;
       if (resp.status === 429) {
         for (let s = waitSecs; s > 0; s--) {
-          opts.onStatus?.(`Rate limited. Retrying in ${s}s...`);
+          opts.onStatus?.(t("progress.rate_limited_retry", { s }));
           await sleepMs(1000, opts.signal);
         }
       } else {
-        opts.onStatus?.(`Transient relay error (${resp.status}). Retrying...`);
+        opts.onStatus?.(
+          t("progress.transient_retry", { status: resp.status })
+        );
         await sleepMs(waitSecs * 1000, opts.signal);
       }
     } catch (err) {
@@ -316,7 +319,7 @@ async function fetchWithRetry(
         throw new RelayHttpError(0, "NETWORK_ERROR", "Network error.");
       }
       attempt++;
-      opts.onStatus?.("Network error. Retrying...");
+      opts.onStatus?.(t("progress.network_retry"));
       await sleepMs(waitMs, opts.signal);
     }
   }
@@ -655,62 +658,128 @@ export class RelayClient {
   }
 }
 
-export function mapErrorToUxMessage(
+export interface ErrorUx {
+  title: string;
+  detail: string;
+}
+
+export function mapErrorToUx(
   err: unknown,
   context: "send" | "receive"
-): string {
+): ErrorUx {
   if (err instanceof RelayHttpError) {
     if (context === "receive") {
       if (
         err.status === 410 ||
         err.code === "DROP_GONE" ||
-        err.status === 404 && err.code === "DROP_NOT_FOUND"
+        (err.status === 404 && err.code === "DROP_NOT_FOUND")
       ) {
-        return "Link expired.";
+        return {
+          title: t("error.expired"),
+          detail: t("error.expired_detail"),
+        };
       }
       if (err.status === 409 && err.code === "DROP_NOT_READY") {
-        return "Upload is still in progress.";
+        return {
+          title: t("error.not_ready"),
+          detail: t("error.not_ready_detail"),
+        };
       }
     }
 
     switch (err.code) {
       case "RATE_LIMITED":
-        return err.retryAfterSecs
-          ? `Rate limited. Please wait ${err.retryAfterSecs} seconds and try again.`
-          : "Rate limited. Please wait and try again.";
+        return {
+          title: err.retryAfterSecs
+            ? t("error.rate_limited_secs", { seconds: err.retryAfterSecs })
+            : t("error.rate_limited"),
+          detail: t("error.rate_limited_detail"),
+        };
       case "CHUNK_TOO_LARGE":
       case "DROP_TOO_LARGE":
-        return err.message.startsWith("File too large")
-          ? err.message
-          : "File exceeds the relay size limit.";
+        return {
+          title: err.message.startsWith("File too large")
+            ? err.message
+            : t("error.too_large"),
+          detail: t("error.too_large_detail"),
+        };
       case "STORAGE_FULL":
-        return "Relay storage is full. Try again later or use a different relay.";
+        return {
+          title: t("error.storage_full"),
+          detail: t("error.storage_full_detail"),
+        };
       case "DROP_FINALIZED":
       case "CHUNK_OUT_OF_ORDER":
-        return "Upload interrupted. Start a new drop.";
+        return {
+          title: t("error.upload_interrupted"),
+          detail: t("error.upload_interrupted_detail"),
+        };
       case "POW_EXPIRED":
       case "POW_INVALID":
-        return "Proof-of-work verification failed. Please try again.";
+        return {
+          title: t("error.pow_failed"),
+          detail: t("error.pow_failed_detail"),
+        };
       case "LICENSE_REQUIRED":
-        return "This relay requires a license code. Enter your license above, or use a free relay.";
+        return {
+          title: t("error.license_required"),
+          detail: t("error.license_required_detail"),
+        };
       case "LICENSE_INVALID":
-        return "License code is invalid or malformed.";
+        return {
+          title: t("error.license_invalid"),
+          detail: t("error.license_invalid_detail"),
+        };
       case "LICENSE_EXPIRED":
-        return "License code has expired.";
+        return {
+          title: t("error.license_expired"),
+          detail: t("error.license_expired_detail"),
+        };
       case "LICENSE_NOT_YET_VALID":
-        return "License code is not yet valid.";
+        return {
+          title: t("error.license_not_yet_valid"),
+          detail: t("error.license_not_yet_valid_detail"),
+        };
       case "LICENSE_USED":
-        return "This license code has already been used.";
+        return {
+          title: t("error.license_used"),
+          detail: t("error.license_used_detail"),
+        };
       case "CHUNK_NOT_FOUND":
       case "INTERNAL_ERROR":
-        return "Relay error. Try again.";
+        return {
+          title: t("error.relay"),
+          detail:
+            context === "receive" ? t("error.relay_detail") : t("error.retry"),
+        };
       case "NETWORK_ERROR":
-        return "Network error. Check your connection and try again.";
+        return {
+          title: t("error.network"),
+          detail: t("error.network_detail"),
+        };
       default:
-        return context === "receive" && (err.status === 404 || err.status === 410)
-          ? "Link expired."
-          : "Relay error. Try again.";
+        if (context === "receive" && (err.status === 404 || err.status === 410)) {
+          return {
+            title: t("error.expired"),
+            detail: t("error.expired_detail"),
+          };
+        }
+        return {
+          title: t("error.relay"),
+          detail:
+            context === "receive" ? t("error.relay_detail") : t("error.retry"),
+        };
     }
   }
-  return "Decryption failed: invalid key or corrupted file.";
+  return {
+    title: t("error.decryption_failed"),
+    detail: t("error.decryption_failed_detail"),
+  };
+}
+
+export function mapErrorToUxMessage(
+  err: unknown,
+  context: "send" | "receive"
+): string {
+  return mapErrorToUx(err, context).title;
 }
