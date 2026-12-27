@@ -134,6 +134,29 @@
 
         <div class="send-panel">
           <div id="send-form">
+            <div class="send-mode-tabs" role="tablist">
+              <button
+                id="mode-file"
+                class="tab tab--active"
+                type="button"
+                role="tab"
+                aria-selected="true"
+                data-i18n="send.mode.file"
+              >
+                File
+              </button>
+              <button
+                id="mode-text"
+                class="tab"
+                type="button"
+                role="tab"
+                aria-selected="false"
+                data-i18n="send.mode.text"
+              >
+                Text
+              </button>
+            </div>
+
             <div
               id="drop-zone"
               class="drop-zone"
@@ -154,6 +177,41 @@
                 No files staged. Drop files or select.
               </p>
             </div>
+
+            <section id="text-mode-section" class="text-mode-section hidden">
+              <label
+                class="form-row__label"
+                for="secret-textarea"
+                data-i18n="send.text.label"
+              >
+                Secret content
+              </label>
+              <textarea
+                id="secret-textarea"
+                class="input input--mono text-mode-textarea"
+                rows="8"
+                spellcheck="false"
+                placeholder="Paste the secret here. It is encrypted in your browser before upload."
+                data-i18n-placeholder="send.text.placeholder"
+              ></textarea>
+              <div class="text-mode-name-row">
+                <label
+                  class="form-row__label"
+                  for="text-name-input"
+                  data-i18n="send.text.name_label"
+                >
+                  Filename (shown to receiver in the link)
+                </label>
+                <input
+                  id="text-name-input"
+                  class="input input--mono"
+                  type="text"
+                  value="note.txt"
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+              </div>
+            </section>
 
             <div id="file-chip" class="file-chip hidden">
               <div class="file-chip__info">
@@ -240,6 +298,46 @@
                   >
                     Show
                   </button>
+                </div>
+                <div class="diceware-controls">
+                  <label
+                    class="diceware-words-label"
+                    for="diceware-words-select"
+                    data-i18n="send.diceware.words_label"
+                  >
+                    Words:
+                  </label>
+                  <select
+                    id="diceware-words-select"
+                    class="input input--mono diceware-words-select"
+                  >
+                    <option value="4">4</option>
+                    <option value="5" selected>5</option>
+                    <option value="6">6</option>
+                  </select>
+                  <button
+                    id="diceware-generate-btn"
+                    class="btn btn--ghost btn--tiny"
+                    type="button"
+                    data-i18n="send.diceware.button"
+                  >
+                    Generate strong passphrase
+                  </button>
+                </div>
+                <div id="diceware-output" class="diceware-output hidden">
+                  <code
+                    id="diceware-passphrase"
+                    class="diceware-passphrase"
+                  ></code>
+                  <button
+                    id="diceware-copy-btn"
+                    class="btn btn--ghost btn--tiny"
+                    type="button"
+                    data-i18n="send.success.copy_password"
+                  >
+                    Copy password
+                  </button>
+                  <span id="diceware-entropy" class="diceware-entropy"></span>
                 </div>
               </div>
 
@@ -793,6 +891,33 @@
                 Copy
               </button>
             </div>
+            <div class="text-preview-actions">
+              <button
+                id="view-as-text-btn"
+                class="btn btn--ghost btn--tiny hidden"
+                type="button"
+                data-i18n="receive.view_as_text"
+              >
+                View as text
+              </button>
+            </div>
+            <div id="text-preview" class="text-preview hidden">
+              <textarea
+                id="text-preview-content"
+                class="input input--mono text-preview__textarea"
+                readonly
+                rows="10"
+                spellcheck="false"
+              ></textarea>
+              <button
+                id="text-preview-copy-btn"
+                class="btn btn--ghost btn--tiny"
+                type="button"
+                data-i18n="receive.text_preview.copy"
+              >
+                Copy text
+              </button>
+            </div>
           </div>
 
           <div id="result-error" class="result-error hidden" role="alert">
@@ -1011,7 +1136,7 @@
           >
         </p>
         <p class="app-footer__meta">
-          <span>NullDrop v1.13.0</span>
+          <span>NullDrop v1.14.0</span>
           <span>Apache-2.0</span>
           <a
             href="/assets/fonts/OFL-IBMPlexSans.txt"

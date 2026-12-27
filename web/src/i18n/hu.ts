@@ -24,6 +24,15 @@ export const hu: Record<MessageKey, string> = {
   "send.title": "Küldés",
   "send.subtitle":
     "A fájlok ebben a böngészőben titkosítódnak. A relay csak titkosított adatot tárol.",
+  "send.mode.file": "Fájl",
+  "send.mode.text": "Szöveg",
+  "send.text.label": "Titkos tartalom",
+  "send.text.placeholder":
+    "Illeszd be ide a titkos szöveget. A böngésződben titkosítódik feltöltés előtt.",
+  "send.text.name_label": "Fájlnév (a címzett látja a linkben)",
+  "send.diceware.button": "Erős jelmondat generálása",
+  "send.diceware.entropy": "{bits} bit entrópia",
+  "send.diceware.words_label": "Szavak:",
   "send.dropzone.aria":
     "Válassz ki vagy húzz ide fájlokat titkosításhoz és feltöltéshez",
   "send.dropzone.input_aria": "Fájlok kiválasztása",
@@ -147,6 +156,8 @@ export const hu: Record<MessageKey, string> = {
   "receive.success.saved_unconfirmed":
     "Fájl mentve. Az azonnali törlés nem erősíthető meg; a link lejár: {ts}.",
   "receive.success.copy_hash_aria": "SHA-256 hash másolása",
+  "receive.view_as_text": "Megtekintés szövegként",
+  "receive.text_preview.copy": "Szöveg másolása",
 
   "progress.initializing": "Titkosítás előkészítése...",
   "progress.pow_request": "Proof-of-work kihívás lekérése...",
@@ -213,6 +224,9 @@ export const hu: Record<MessageKey, string> = {
   "error.decryption_failed": "Sikertelen visszafejtés.",
   "error.decryption_failed_detail":
     "Ellenőrizd a jelszót és hogy a teljes link (#p1. vagy a kulcs töredék) sértetlen-e.",
+  "error.text_empty": "Először írj be szöveget a titkosításhoz.",
+  "error.text_too_large":
+    "A szöveg túl nagy ({size}). Használj fájlt helyette, vagy emeld a relay méretkorlátját.",
 
   "footer.a3_label": "Fenyegetési modell figyelmeztetés (A3):",
   "footer.a3_text":

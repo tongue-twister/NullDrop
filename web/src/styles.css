@@ -1323,6 +1323,95 @@ a:hover {
   color: var(--ink);
 }
 
+/* Send mode tabs & text secret mode (v1.14.0) */
+.send-mode-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 16px;
+}
+
+.text-mode-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.text-mode-textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 160px;
+}
+
+.text-mode-name-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* Diceware passphrase generator (v1.14.0) */
+.diceware-controls {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.diceware-words-label {
+  font-size: 13px;
+  font-family: var(--font-mono);
+  color: var(--ink-muted);
+}
+
+.diceware-words-select {
+  width: auto;
+  padding: 4px 8px;
+}
+
+.diceware-output {
+  margin-top: 8px;
+  padding: 8px 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.diceware-passphrase {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--ink);
+  word-break: break-all;
+}
+
+.diceware-entropy {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+/* Receive text preview (v1.14.0) */
+.text-preview-actions {
+  margin-top: 12px;
+}
+
+.text-preview {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.text-preview__textarea {
+  width: 100%;
+  resize: vertical;
+}
+
 /* Responsive (down to 320px without horizontal overflow) */
 @media (max-width: 600px) {
   .app-header__inner {

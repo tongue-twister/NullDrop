@@ -22,6 +22,15 @@ export const en = {
   "send.title": "Send",
   "send.subtitle":
     "Files are encrypted in this browser. The relay stores ciphertext only.",
+  "send.mode.file": "File",
+  "send.mode.text": "Text",
+  "send.text.label": "Secret content",
+  "send.text.placeholder":
+    "Paste the secret here. It is encrypted in your browser before upload.",
+  "send.text.name_label": "Filename (shown to receiver in the link)",
+  "send.diceware.button": "Generate strong passphrase",
+  "send.diceware.entropy": "{bits} bits of entropy",
+  "send.diceware.words_label": "Words:",
   "send.dropzone.aria": "Choose or drop files to encrypt and upload",
   "send.dropzone.input_aria": "Choose files",
   "send.dropzone.title": "No files staged. Drop files or select.",
@@ -145,6 +154,8 @@ export const en = {
   "receive.success.saved_unconfirmed":
     "File saved. Could not confirm immediate deletion; this link expires at {ts}.",
   "receive.success.copy_hash_aria": "Copy SHA-256 hash",
+  "receive.view_as_text": "View as text",
+  "receive.text_preview.copy": "Copy text",
 
   "progress.initializing": "Initializing encryption...",
   "progress.pow_request": "Requesting proof-of-work challenge...",
@@ -213,6 +224,9 @@ export const en = {
   "error.decryption_failed": "Decryption failed.",
   "error.decryption_failed_detail":
     "Check the password and that the full link including #p1. or the key fragment is intact.",
+  "error.text_empty": "Enter some text to encrypt first.",
+  "error.text_too_large":
+    "Text content is too large ({size}). Use a file instead, or raise the relay size limit.",
 
   "footer.a3_label": "Threat model notice (A3):",
   "footer.a3_text":

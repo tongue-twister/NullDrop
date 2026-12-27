@@ -9,6 +9,7 @@ import initWasm, {
   StreamSealer,
 } from "../../crates/crypto/pkg/nulldrop_crypto.js";
 import { QrCode } from "../vendor/qrcodegen/qrcodegen";
+import { EFF_LARGE_WORDLIST } from "./assets/eff_wordlist";
 import {
   type AdminDropItem,
   type AdminLicenseConfig,
@@ -41,7 +42,7 @@ import {
   zeroize,
 } from "./url";
 
-export { buildApiUrl, sanitizeFilename };
+export { buildApiUrl, EFF_LARGE_WORDLIST, sanitizeFilename };
 
 const HEADER_LEN = 40;
 const THROUGHPUT_INTERVAL_MS = 500;
@@ -49,6 +50,45 @@ const PROGRESS_THROTTLE_MS = 150;
 const LARGE_FILE_FALLBACK_WARN_BYTES = 500 * 1024 * 1024;
 const COPY_FEEDBACK_MS = 2000;
 export const MAX_WEB_MULTI_FILES = 20;
+export const TEXT_PREVIEW_MAX_BYTES = 1024 * 1024;
+
+export function generatePassphrase(words: 4 | 5 | 6 = 5): {
+  passphrase: string;
+  entropyBits: number;
+} {
+  const listLen = EFF_LARGE_WORDLIST.length;
+  const maxUnbiased = Math.floor(0x1_0000_0000 / listLen) * listLen;
+  const chosen: string[] = [];
+  const buf = new Uint32Array(1);
+  while (chosen.length < words) {
+    crypto.getRandomValues(buf);
+    if (buf[0] < maxUnbiased) {
+      chosen.push(EFF_LARGE_WORDLIST[buf[0] % listLen]);
+    }
+  }
+  return {
+    passphrase: chosen.join("-"),
+    entropyBits: Math.round(words * Math.log2(listLen)),
+  };
+}
+
+export function decodeTextPreview(bytes: Uint8Array): string | null {
+  if (bytes.byteLength >= TEXT_PREVIEW_MAX_BYTES) {
+    return null;
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+export function buildTextModeFile(text: string, rawName: string): File {
+  const trimmedName = rawName.trim();
+  const filename = trimmedName.length > 0 ? trimmedName : "note.txt";
+  const utf8Bytes = new TextEncoder().encode(text);
+  return new File([utf8Bytes], filename, { type: "text/plain" });
+}
 
 export interface FileSelectionResult {
   files: File[];
@@ -328,7 +368,7 @@ function createThroughputTracker(): {
 async function copyWithFeedback(
   text: string,
   btn: HTMLButtonElement,
-  fallbackInput?: HTMLInputElement
+  fallbackInput?: HTMLInputElement | HTMLTextAreaElement
 ): Promise<void> {
   const originalI18nKey = btn.dataset.i18n;
   let copied = false;
@@ -1087,7 +1127,8 @@ export async function receiveFile(
   client: RelayClient,
   dropId: string,
   initialKey: Uint8Array,
-  chosenFilenameRaw: string
+  chosenFilenameRaw: string,
+  onTextPreview?: (text: string) => void
 ): Promise<"completed" | "cancelled"> {
   const receiveWarning = byId<HTMLElement>("receive-warning");
   const progressWrap = byId<HTMLElement>("download-progress");
@@ -1158,6 +1199,9 @@ export async function receiveFile(
 
     const tracker = createThroughputTracker();
     const plaintextParts: BlobPart[] = [];
+    const previewChunks: Uint8Array[] = [];
+    let previewBytes = 0;
+    let previewOverflow = false;
     let receivedCipherBytes = 0;
     sha = new Sha256Stream();
     const maxBatchChunks =
@@ -1203,6 +1247,15 @@ export async function receiveFile(
       const pt = nextOpener.openChunk(idx, frame, isFinal);
       if (pt.length > 0) {
         sha!.update(pt);
+        if (!previewOverflow) {
+          if (previewBytes + pt.length < TEXT_PREVIEW_MAX_BYTES) {
+            previewChunks.push(new Uint8Array(pt));
+            previewBytes += pt.length;
+          } else {
+            previewOverflow = true;
+            previewChunks.length = 0;
+          }
+        }
         if (writable) {
           await writable.write(new Uint8Array(pt));
           zeroize(pt);
@@ -1339,6 +1392,19 @@ export async function receiveFile(
         sha256Hex
       );
     }
+
+    if (onTextPreview && !previewOverflow) {
+      const merged = new Uint8Array(previewBytes);
+      let off = 0;
+      for (const c of previewChunks) {
+        merged.set(c, off);
+        off += c.length;
+      }
+      const decoded = decodeTextPreview(merged);
+      if (decoded !== null) {
+        onTextPreview(decoded);
+      }
+    }
   } catch (err) {
     if (writable) {
       try {
@@ -1376,6 +1442,32 @@ function initSendView(client: RelayClient): void {
   const tabReceive = byId<HTMLButtonElement>("tab-receive");
   const tabAdmin = document.getElementById("tab-admin") as HTMLButtonElement | null;
   const backToSendBtn = byId<HTMLButtonElement>("back-to-send-btn");
+
+  const modeFileBtn = document.getElementById(
+    "mode-file"
+  ) as HTMLButtonElement | null;
+  const modeTextBtn = document.getElementById(
+    "mode-text"
+  ) as HTMLButtonElement | null;
+  const textModeSection = document.getElementById("text-mode-section");
+  const secretTextarea = document.getElementById(
+    "secret-textarea"
+  ) as HTMLTextAreaElement | null;
+  const textNameInput = document.getElementById(
+    "text-name-input"
+  ) as HTMLInputElement | null;
+  const dicewareWordsSelect = document.getElementById(
+    "diceware-words-select"
+  ) as HTMLSelectElement | null;
+  const dicewareGenerateBtn = document.getElementById(
+    "diceware-generate-btn"
+  ) as HTMLButtonElement | null;
+  const dicewareOutput = document.getElementById("diceware-output");
+  const dicewarePassphraseEl = document.getElementById("diceware-passphrase");
+  const dicewareCopyBtn = document.getElementById(
+    "diceware-copy-btn"
+  ) as HTMLButtonElement | null;
+  const dicewareEntropyEl = document.getElementById("diceware-entropy");
 
   const dropZone = byId<HTMLElement>("drop-zone");
   const fileInput = byId<HTMLInputElement>("file-input");
@@ -1456,6 +1548,8 @@ function initSendView(client: RelayClient): void {
   let currentTtlSecs: number | undefined;
   let lastDropExpiresAt: string | null = null;
   let lastReceiptFileName: string | null = null;
+  let lastDicewareEntropyBits: number | null = null;
+  let sendMode: "file" | "text" = "file";
   let activeMultiFileNotice: "license" | "cap" | null = null;
 
   const showSendError = (title: string, detail: string, code?: string) => {
@@ -1509,7 +1603,67 @@ function initSendView(client: RelayClient): void {
 
   onLangChangeCallbacks.push(() => {
     refreshLicensePlaceholders();
-    if (sendPasswordInput && sendPasswordToggle) {
+    const setSendMode = (mode: "file" | "text") => {
+    sendMode = mode;
+    hide(sendError);
+    const isText = mode === "text";
+    if (modeFileBtn) {
+      modeFileBtn.classList.toggle("tab--active", !isText);
+      modeFileBtn.setAttribute("aria-selected", String(!isText));
+    }
+    if (modeTextBtn) {
+      modeTextBtn.classList.toggle("tab--active", isText);
+      modeTextBtn.setAttribute("aria-selected", String(isText));
+    }
+    if (isText) {
+      hide(dropZone);
+      hide(fileChip);
+      if (fileListEl) hide(fileListEl);
+      if (textModeSection) show(textModeSection);
+      sendBtn.disabled = false;
+    } else {
+      if (textModeSection) hide(textModeSection);
+      show(dropZone);
+      renderSelectedFiles();
+    }
+  };
+
+  if (modeFileBtn) {
+    modeFileBtn.addEventListener("click", () => setSendMode("file"));
+  }
+  if (modeTextBtn) {
+    modeTextBtn.addEventListener("click", () => setSendMode("text"));
+  }
+
+  if (dicewareGenerateBtn && dicewareOutput && dicewarePassphraseEl) {
+    dicewareGenerateBtn.addEventListener("click", () => {
+      const rawCount = Number.parseInt(dicewareWordsSelect?.value ?? "5", 10);
+      const count: 4 | 5 | 6 =
+        rawCount === 4 || rawCount === 6 ? rawCount : 5;
+      const { passphrase, entropyBits } = generatePassphrase(count);
+      lastDicewareEntropyBits = entropyBits;
+      dicewarePassphraseEl.textContent = passphrase;
+      if (sendPasswordInput) {
+        sendPasswordInput.value = passphrase;
+      }
+      if (dicewareEntropyEl) {
+        dicewareEntropyEl.textContent = t("send.diceware.entropy", {
+          bits: entropyBits,
+        });
+      }
+      show(dicewareOutput);
+    });
+  }
+
+  if (dicewareCopyBtn && dicewarePassphraseEl) {
+    dicewareCopyBtn.addEventListener("click", () => {
+      const phrase = dicewarePassphraseEl.textContent ?? "";
+      if (!phrase) return;
+      void copyWithFeedback(phrase, dicewareCopyBtn);
+    });
+  }
+
+  if (sendPasswordInput && sendPasswordToggle) {
       const isText = sendPasswordInput.type === "text";
       sendPasswordToggle.textContent = isText
         ? t("send.password.toggle.hide")
@@ -1539,6 +1693,11 @@ function initSendView(client: RelayClient): void {
       toggleQrBtn.textContent = t(
         qrHidden ? "send.success.show_qr" : "send.success.hide_qr"
       );
+    }
+    if (dicewareEntropyEl && lastDicewareEntropyBits !== null) {
+      dicewareEntropyEl.textContent = t("send.diceware.entropy", {
+        bits: lastDicewareEntropyBits,
+      });
     }
     if (selectedFiles.length > 1) {
       renderSelectedFiles();
@@ -2001,11 +2160,18 @@ function initSendView(client: RelayClient): void {
   };
 
   const setFormLocked = (locked: boolean) => {
-    sendBtn.disabled = locked || selectedFiles.length === 0;
+    sendBtn.disabled =
+      locked || (sendMode === "file" && selectedFiles.length === 0);
     fileInput.disabled = locked;
     fileRemoveBtn.disabled = locked;
+    if (modeFileBtn) modeFileBtn.disabled = locked;
+    if (modeTextBtn) modeTextBtn.disabled = locked;
+    if (secretTextarea) secretTextarea.disabled = locked;
+    if (textNameInput) textNameInput.disabled = locked;
     if (sendPasswordInput) sendPasswordInput.disabled = locked;
     if (sendPasswordToggle) sendPasswordToggle.disabled = locked;
+    if (dicewareWordsSelect) dicewareWordsSelect.disabled = locked;
+    if (dicewareGenerateBtn) dicewareGenerateBtn.disabled = locked;
     if (omitFilenameCheckbox) omitFilenameCheckbox.disabled = locked;
     if (locked) {
       dropZone.classList.add("drop-zone--disabled");
@@ -2022,6 +2188,66 @@ function initSendView(client: RelayClient): void {
       onlineResumeHandler = null;
     }
   };
+
+  const setSendMode = (mode: "file" | "text") => {
+    sendMode = mode;
+    hide(sendError);
+    const isText = mode === "text";
+    if (modeFileBtn) {
+      modeFileBtn.classList.toggle("tab--active", !isText);
+      modeFileBtn.setAttribute("aria-selected", String(!isText));
+    }
+    if (modeTextBtn) {
+      modeTextBtn.classList.toggle("tab--active", isText);
+      modeTextBtn.setAttribute("aria-selected", String(isText));
+    }
+    if (isText) {
+      hide(dropZone);
+      hide(fileChip);
+      if (fileListEl) hide(fileListEl);
+      if (textModeSection) show(textModeSection);
+      sendBtn.disabled = false;
+    } else {
+      if (textModeSection) hide(textModeSection);
+      show(dropZone);
+      renderSelectedFiles();
+    }
+  };
+
+  if (modeFileBtn) {
+    modeFileBtn.addEventListener("click", () => setSendMode("file"));
+  }
+  if (modeTextBtn) {
+    modeTextBtn.addEventListener("click", () => setSendMode("text"));
+  }
+
+  if (dicewareGenerateBtn && dicewareOutput && dicewarePassphraseEl) {
+    dicewareGenerateBtn.addEventListener("click", () => {
+      const rawCount = Number.parseInt(dicewareWordsSelect?.value ?? "5", 10);
+      const count: 4 | 5 | 6 =
+        rawCount === 4 || rawCount === 6 ? rawCount : 5;
+      const { passphrase, entropyBits } = generatePassphrase(count);
+      lastDicewareEntropyBits = entropyBits;
+      dicewarePassphraseEl.textContent = passphrase;
+      if (sendPasswordInput) {
+        sendPasswordInput.value = passphrase;
+      }
+      if (dicewareEntropyEl) {
+        dicewareEntropyEl.textContent = t("send.diceware.entropy", {
+          bits: entropyBits,
+        });
+      }
+      show(dicewareOutput);
+    });
+  }
+
+  if (dicewareCopyBtn && dicewarePassphraseEl) {
+    dicewareCopyBtn.addEventListener("click", () => {
+      const phrase = dicewarePassphraseEl.textContent ?? "";
+      if (!phrase) return;
+      void copyWithFeedback(phrase, dicewareCopyBtn);
+    });
+  }
 
   if (sendPasswordInput && sendPasswordToggle) {
     sendPasswordToggle.addEventListener("click", () => {
@@ -2278,6 +2504,12 @@ function initSendView(client: RelayClient): void {
     if (uploadResultList) hide(uploadResultList);
     clearLastSentPassword();
     lastDropExpiresAt = null;
+    lastDicewareEntropyBits = null;
+    if (secretTextarea) secretTextarea.value = "";
+    if (textNameInput) textNameInput.value = "note.txt";
+    if (dicewarePassphraseEl) dicewarePassphraseEl.textContent = "";
+    if (dicewareEntropyEl) dicewareEntropyEl.textContent = "";
+    if (dicewareOutput) hide(dicewareOutput);
     if (omitFilenameCheckbox) omitFilenameCheckbox.checked = false;
     if (sendPasswordInput) {
       sendPasswordInput.value = "";
@@ -2291,6 +2523,9 @@ function initSendView(client: RelayClient): void {
       );
     }
     setSelectedFiles([]);
+    if (sendMode === "text") {
+      setSendMode("text");
+    }
     hide(uploadResult);
     hideSendWarning();
     hide(progressWrap);
@@ -2606,8 +2841,18 @@ function initSendView(client: RelayClient): void {
   };
 
   sendBtn.addEventListener("click", async () => {
-    const files = selectedFiles.slice();
-    if (files.length === 0) return;
+    let files: File[];
+    if (sendMode === "text") {
+      const rawText = secretTextarea?.value ?? "";
+      if (rawText.length === 0) {
+        showSendError(t("error.text_empty"), "");
+        return;
+      }
+      files = [buildTextModeFile(rawText, textNameInput?.value ?? "")];
+    } else {
+      files = selectedFiles.slice();
+      if (files.length === 0) return;
+    }
 
     hide(sendError);
     hide(uploadResult);
@@ -2784,6 +3029,35 @@ function initReceiveView(client: RelayClient): void {
   const claimBtn = byId<HTMLButtonElement>("claim-btn");
   const copyHashBtn = byId<HTMLButtonElement>("copy-hash-btn");
   const hashEl = byId<HTMLElement>("result-hash");
+  const viewAsTextBtn = document.getElementById(
+    "view-as-text-btn"
+  ) as HTMLButtonElement | null;
+  const textPreviewWrap = document.getElementById("text-preview");
+  const textPreviewContent = document.getElementById(
+    "text-preview-content"
+  ) as HTMLTextAreaElement | null;
+  const textPreviewCopyBtn = document.getElementById(
+    "text-preview-copy-btn"
+  ) as HTMLButtonElement | null;
+  let decodedPreviewText: string | null = null;
+
+  if (viewAsTextBtn && textPreviewWrap && textPreviewContent) {
+    viewAsTextBtn.addEventListener("click", () => {
+      if (decodedPreviewText === null) return;
+      textPreviewContent.value = decodedPreviewText;
+      textPreviewWrap.classList.toggle("hidden");
+    });
+  }
+
+  if (textPreviewCopyBtn && textPreviewContent) {
+    textPreviewCopyBtn.addEventListener("click", () => {
+      void copyWithFeedback(
+        textPreviewContent.value,
+        textPreviewCopyBtn,
+        textPreviewContent
+      );
+    });
+  }
 
   setActiveTab("receive");
   show(receiveView);
@@ -2974,7 +3248,13 @@ function initReceiveView(client: RelayClient): void {
       client,
       dropId,
       activeKey,
-      saveAsInput.value
+      saveAsInput.value,
+      (decodedText) => {
+        decodedPreviewText = decodedText;
+        if (viewAsTextBtn) {
+          show(viewAsTextBtn);
+        }
+      }
     );
     if (outcome === "cancelled") {
       keyBytes = activeKey;

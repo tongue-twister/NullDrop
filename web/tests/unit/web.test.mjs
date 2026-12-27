@@ -942,3 +942,51 @@ describe("v1.11.0 multi-file selection and pause helpers", () => {
     );
   });
 });
+
+describe("v1.14.0 text mode, diceware generator, and text preview", () => {
+  it("EFF_LARGE_WORDLIST contains exactly 7776 words", () => {
+    assert.equal(mainMod.EFF_LARGE_WORDLIST.length, 7776);
+    assert.equal(mainMod.EFF_LARGE_WORDLIST[0], "abacus");
+    assert.equal(mainMod.EFF_LARGE_WORDLIST[7775], "zoom");
+  });
+
+  it("generatePassphrase returns 4/5/6 hyphen-separated words with expected entropy bits", () => {
+    for (const [count, expectedBits] of [
+      [4, 52],
+      [5, 65],
+      [6, 78],
+    ]) {
+      const res = mainMod.generatePassphrase(count);
+      const parts = res.passphrase.split("-");
+      assert.equal(parts.length, count);
+      for (const w of parts) {
+        assert.ok(mainMod.EFF_LARGE_WORDLIST.includes(w), `word ${w} not in wordlist`);
+      }
+      assert.equal(res.entropyBits, expectedBits);
+    }
+
+    const p1 = mainMod.generatePassphrase(5).passphrase;
+    const p2 = mainMod.generatePassphrase(5).passphrase;
+    assert.notEqual(p1, p2);
+  });
+
+  it("decodeTextPreview accepts valid UTF-8 < 1 MiB and rejects invalid UTF-8 or >= 1 MiB", () => {
+    const valid = new TextEncoder().encode("hello secret\nárvíztűrő");
+    assert.equal(mainMod.decodeTextPreview(valid), "hello secret\nárvíztűrő");
+
+    const invalidUtf8 = new Uint8Array([0xff, 0xfe, 0x00, 0x80]);
+    assert.equal(mainMod.decodeTextPreview(invalidUtf8), null);
+
+    const tooLarge = new Uint8Array(1024 * 1024);
+    assert.equal(mainMod.decodeTextPreview(tooLarge), null);
+  });
+
+  it("buildTextModeFile uses custom name or defaults to note.txt", () => {
+    const f1 = mainMod.buildTextModeFile("secret", "api.txt");
+    assert.equal(f1.name, "api.txt");
+    assert.equal(f1.size, 6);
+
+    const f2 = mainMod.buildTextModeFile("secret", "   ");
+    assert.equal(f2.name, "note.txt");
+  });
+});

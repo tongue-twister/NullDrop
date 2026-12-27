@@ -586,7 +586,7 @@ test("admin_panel_full_flow_keygen_issue_config_and_drops", async ({
   // Open Admin panel
   await page.click("#tab-admin");
   await expect(page.locator("#admin-view")).toBeVisible();
-  await expect(page.locator("#admin-status-grid")).toContainText("1.13.0");
+  await expect(page.locator("#admin-status-grid")).toContainText("1.14.0");
 
   // Drops list shows the uploaded entry (16-char hex prefix)
   await expect(page.locator("#admin-drops-tbody tr").first()).toContainText(
@@ -1223,4 +1223,135 @@ test("v1.11.0 multi_file_password_warning_shown and dynamic i18n toggle re-trans
   ).toHaveText("Jelszó másolása");
 
   await ctx.close();
+});
+
+test("v1.14.0 text_mode_send_and_receive shows View as text preview and copies text", async ({
+  browser,
+}) => {
+  const ctx = await browser.newContext({
+    acceptDownloads: true,
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
+  const page = await ctx.newPage();
+  await page.goto(`${baseUrl}/`);
+
+  await page.click("#mode-text");
+  await expect(page.locator("#text-mode-section")).toBeVisible();
+  await expect(page.locator("#drop-zone")).toBeHidden();
+
+  await page.fill("#secret-textarea", "hello secret <script>alert(1)</script>");
+  await page.click("#send-btn");
+  await expect(page.locator("#upload-result")).toBeVisible({ timeout: 30_000 });
+
+  const shareUrl = await page.locator("#share-url").inputValue();
+  // Default filename note.txt -> base64url("note.txt") === "bm90ZS50eHQ"
+  expect(shareUrl).toContain("&n=bm90ZS50eHQ");
+  await ctx.close();
+
+  const recvCtx = await browser.newContext({
+    acceptDownloads: true,
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
+  await recvCtx.addInitScript(() => {
+    delete (window as unknown as Record<string, unknown>).showSaveFilePicker;
+  });
+  const recvPage = await recvCtx.newPage();
+  await recvPage.goto(shareUrl);
+  await expect(recvPage.locator("#save-as")).toHaveValue("note.txt");
+
+  const dlPromise = recvPage.waitForEvent("download", { timeout: 30_000 });
+  await recvPage.click("#claim-btn");
+  await dlPromise;
+
+  await expect(recvPage.locator("#view-as-text-btn")).toBeVisible({
+    timeout: 15_000,
+  });
+  await recvPage.click("#view-as-text-btn");
+  await expect(recvPage.locator("#text-preview")).toBeVisible();
+  await expect(recvPage.locator("#text-preview-content")).toHaveValue(
+    "hello secret <script>alert(1)</script>"
+  );
+
+  await recvPage.click("#text-preview-copy-btn");
+  await expect(recvPage.locator("#text-preview-copy-btn")).toHaveText("Copied");
+  const clip = await recvPage.evaluate(() => navigator.clipboard.readText());
+  expect(clip).toBe("hello secret <script>alert(1)</script>");
+
+  await recvCtx.close();
+});
+
+test("v1.14.0 text_mode_empty_fails shows validation error", async ({
+  browser,
+}) => {
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  await page.goto(`${baseUrl}/`);
+
+  await page.click("#mode-text");
+  await page.click("#send-btn");
+  await expect(page.locator("#send-error")).toBeVisible();
+  await expect(page.locator("#send-error-title")).toContainText(
+    "Enter some text"
+  );
+
+  await ctx.close();
+});
+
+test("v1.14.0 diceware_generate populates password and unlocks protected text drop", async ({
+  browser,
+}) => {
+  const ctx = await browser.newContext({
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
+  const page = await ctx.newPage();
+  await page.goto(`${baseUrl}/`);
+
+  await page.click("#diceware-generate-btn");
+  await expect(page.locator("#diceware-output")).toBeVisible();
+  const phrase = (await page.locator("#diceware-passphrase").textContent()) ?? "";
+  expect(phrase.split("-").length).toBe(5);
+  await expect(page.locator("#send-password")).toHaveValue(phrase);
+  await expect(page.locator("#diceware-entropy")).toContainText("65 bits");
+
+  await page.click("#diceware-copy-btn");
+  await expect(page.locator("#diceware-copy-btn")).toHaveText("Copied");
+  const clip = await page.evaluate(() => navigator.clipboard.readText());
+  expect(clip).toBe(phrase);
+
+  // Send a text drop protected by the generated passphrase
+  await page.click("#mode-text");
+  await page.fill("#secret-textarea", "diceware protected note");
+  await page.click("#send-btn");
+  await expect(page.locator("#upload-result")).toBeVisible({ timeout: 45_000 });
+
+  const shareUrl = await page.locator("#share-url").inputValue();
+  expect(shareUrl).toMatch(/#p1\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{64}/);
+  await ctx.close();
+
+  // Receiver unlocks using the generated passphrase and views text
+  const recvCtx = await browser.newContext({ acceptDownloads: true });
+  await recvCtx.addInitScript(() => {
+    delete (window as unknown as Record<string, unknown>).showSaveFilePicker;
+  });
+  const recvPage = await recvCtx.newPage();
+  await recvPage.goto(shareUrl);
+  await expect(recvPage.locator("#receive-password-prompt")).toBeVisible();
+  await recvPage.fill("#receive-password", phrase);
+  await recvPage.click("#receive-unlock-btn");
+  await expect(recvPage.locator("#receive-controls")).toBeVisible({
+    timeout: 30_000,
+  });
+
+  const dlPromise = recvPage.waitForEvent("download", { timeout: 30_000 });
+  await recvPage.click("#claim-btn");
+  await dlPromise;
+
+  await expect(recvPage.locator("#view-as-text-btn")).toBeVisible({
+    timeout: 15_000,
+  });
+  await recvPage.click("#view-as-text-btn");
+  await expect(recvPage.locator("#text-preview-content")).toHaveValue(
+    "diceware protected note"
+  );
+  await recvCtx.close();
 });
