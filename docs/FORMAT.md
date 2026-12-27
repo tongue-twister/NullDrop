@@ -156,9 +156,11 @@ MUST assert this for every client.
   `POST /v1/drops/:id/claim`.
 - Unknown `p<N>.` prefixes MUST be rejected with a clear `"unsupported
   link version"` error.
-- `&n=<filename>` (if present) is NOT password-protected. Senders who
-  want the filename secret should use `--no-name-in-url` (CLI) so the
-  fragment omits `&n=`.
+- `&n=<filename>` (if present, v1 links only) is NOT password-protected.
+  v2 senders (v2.0.0+) MUST omit `&n=` from the fragment and instead
+  encrypt the filename inside the AEAD stream (§10). For v1 backward
+  compatibility (`--wire-format v1`), senders who want the filename
+  secret should use `--no-name-in-url` (CLI) so the fragment omits `&n=`.
 - Passwords are treated as raw UTF-8 bytes with no Unicode
   normalization. Visually identical strings with different Unicode
   normalization forms may not match.
@@ -169,9 +171,13 @@ MUST assert this for every client.
     43-char DEK length check rejects `p1....` without panicking, echoing
     the fragment, or making any network request.
 
-- `<base64url(filename)>` is optional unpadded base64url of the original
-  filename basename (UTF-8), at most 100 UTF-8 bytes. If the basename
-  exceeds 100 UTF-8 bytes or is invalid, the sender omits `&n=`.
+- `<base64url(filename)>` (v1 only, deprecated for v2 senders) is
+  optional unpadded base64url of the original filename basename (UTF-8),
+  at most 100 UTF-8 bytes. v2 senders (v2.0.0+) MUST NOT emit `&n=`;
+  filename and optional MIME type live inside the v2 AEAD stream (§10).
+  v2 receivers MUST continue to accept `&n=` on v1 streams for backward
+  compatibility. If the basename exceeds 100 UTF-8 bytes or is invalid,
+  a v1 sender omits `&n=`.
 - Because `&n=` lives strictly inside the URL fragment, the relay never
   sees the filename.
 - Backward compatibility: receivers MUST accept `#<base64url(DEK)>`
@@ -376,3 +382,76 @@ depend on:
 Any addition to §9.1, §9.2, §9.3, §9.4, §9.5, or §9.6 requires a human-approved
 change to this section, a `Cargo.lock` or `web/package-lock.json` diff
 review, and a `cargo audit --deny warnings` pass (for Rust changes).
+
+## 10. Wire format v2 (v2.0.0+)
+
+Wire format v2 changes the plaintext framing to carry encrypted metadata
+(filename and optional MIME type) inside the AEAD stream. The 40-byte
+preamble layout, 64 KiB chunking, nonce construction, and AAD are
+unchanged except for the version byte (`0x02`) and HKDF info string.
+
+### 10.1 Preamble and key derivation
+
+    offset  size  field
+    0       4     magic        = "NDRP" (0x4E 0x44 0x52 0x50)
+    4       1     version      = 0x02
+    5       3     chunk_size   = 0x010000 (65536, big-endian)
+    8       20    salt         (random per stream)
+    28      4     reserved     = 0x00000000
+    32      7     nonce_prefix (random per stream, non-zero)
+    39      1     reserved2    = 0x00
+    40      ...   chunk frames
+
+- `StreamKey = HKDF-SHA256(DEK, salt = header.salt, info = "nulldrop/v2/segment", len = 32)`
+- Domain separation: the version byte (`0x02`), HKDF info
+  (`"nulldrop/v2/segment"`), and 40-byte preamble AAD together prevent
+  cross-version confusion between v1 and v2 streams.
+
+### 10.2 Plaintext framing and metadata
+
+    uint64_be(original_len)
+    || uint32_be(metadata_len)
+    || metadata_json_bytes    (metadata_len bytes, 0..=4096)
+    || file_bytes             (original_len bytes)
+    || 0x00 * pad_len
+
+- `MAX_METADATA_BYTES = 4096` (4 KiB). Because `8 + 4 + 4096 = 4108 <= 65536`,
+  the length prefixes and metadata always fit entirely inside chunk 0.
+- `metadata_len == 0`: no metadata; receiver falls back to
+  `nulldrop-<first 8 chars of drop_id>.bin` (unless `-o` is specified).
+- `metadata_len > 0`: MUST be valid UTF-8 and `<= 4096` bytes.
+  `nulldrop-crypto` validates size (`FormatError::MetadataTooLarge`) and
+  UTF-8 (`FormatError::MetadataInvalidUtf8`) and treats the bytes as
+  opaque UTF-8; JSON parsing and filename sanitization happen in the CLI
+  (`serde_json`) and Web (`JSON.parse`) clients.
+- JSON schema:
+  ```json
+  {"filename": "<str>", "mime": "<str>"}
+  ```
+  Both fields are optional. Receivers MUST run `sanitize_filename` on
+  `filename` before saving or displaying it.
+- Receiver validation: `8 + 4 + metadata_len + original_len` MUST NOT
+  exceed the total decrypted plaintext length (else
+  `FormatError::LengthPrefixInvalid`).
+
+### 10.3 PURB padding
+
+Same bucket algorithm as §7 with:
+
+    unpadded_len = 8 + 4 + metadata_len + original_len
+
+Padding covers both the metadata and file payload.
+
+### 10.4 URL fragment and backward compatibility
+
+- v2 senders MUST omit `&n=` from the URL fragment:
+  - Unprotected: `https://<host>/d/<drop_id>#<base64url(DEK)>`
+  - Password-protected: `https://<host>/d/<drop_id>#p1.<base64url(salt)>.<base64url(wrapped_dek)>`
+- v2 receivers auto-detect the preamble version (`0x01` vs `0x02`):
+  - `0x01`: v1 HKDF info and framing; `&n=` from URL fragment used for
+    filename. v1 streams remain readable indefinitely.
+  - `0x02`: v2 HKDF info and framing; filename read from decrypted stream
+    metadata (ignoring any `&n=`).
+- v1 receivers on v2 streams fail at the preamble version check
+  (`FormatError::HeaderVersion`). v2.0+ clients map `HeaderVersion` to
+  an explicit update hint for future wire versions.

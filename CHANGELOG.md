@@ -5,6 +5,42 @@ All notable changes to NullDrop are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-27
+
+### Added
+- Wire format v2: encrypted metadata (filename + optional MIME) inside the
+  AEAD stream. `&n=` URL fragment parameter is deprecated for v2 senders
+  (still accepted by v2 receivers for v1 backward compatibility).
+- HKDF info v2 = `"nulldrop/v2/segment"` (domain separation from v1).
+- Crypto: `StreamSealerV2`, `StreamOpener` v1/v2 auto-detect with
+  `metadataJson()`, and `metadata` module (`seal_stream_v2`,
+  `open_stream_v2`, `open_stream_auto`).
+- CLI: `--wire-format <v1|v2>` flag on `send` (default `v2`).
+- KAT vectors `v05`–`v08` (v2 streams with encrypted metadata).
+- Password-protected v2 drops now protect the filename too.
+
+### Changed
+- `send` defaults to wire format v2 (no `&n=` in URL fragment).
+- `--no-name-in-url` in v2 omits filename from encrypted metadata (empty
+  metadata).
+- CLI `receive` resolves the target filename after chunk 0 decrypts v2
+  metadata; the file-exists check runs after claim with a clear message.
+- Web v2 downloads use Blob download (`a.download` from decrypted metadata;
+  FSA picker is unavailable for v2 since filename is unknown before claim).
+- CLI `UploadState` / `DownloadState` gain `wire_version` and metadata
+  fields for v2-aware resume.
+
+### Security
+- Wire format v2: filename and MIME type now live inside AEAD ciphertext,
+  closing the `&n=` URL-fragment filename leak (including on `#p1.`
+  password-protected links).
+- Decrypted metadata is treated as untrusted input: 4 KiB cap and UTF-8
+  validation in `nulldrop-crypto`, JSON parsing and `sanitize_filename` in
+  CLI and Web.
+- Backward compatibility: v1 streams remain readable indefinitely by v2
+  receivers; v1 receivers on v2 streams fail cleanly at the version check.
+- No new dependencies; `Cargo.lock` workspace version bump only.
+
 ## [1.14.1] - 2026-12-27
 
 ### Added
