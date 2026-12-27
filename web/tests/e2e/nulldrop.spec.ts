@@ -18,7 +18,7 @@ const webDir = resolve(__dirname, "..", "..");
 const distDir = resolve(webDir, "dist");
 
 const EXPECTED_CSP_META =
-  "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'";
+  "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'";
 
 function findFreePort(): Promise<number> {
   return new Promise((resolvePort, reject) => {

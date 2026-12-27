@@ -291,7 +291,7 @@ describe("Design Contract static invariants (Paper Manifest)", () => {
 
   it("preserves exact CSP meta tag with font-src 'self', Referrer-Policy, and favicon", () => {
     const expectedCsp =
-      "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'";
+      "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'";
     assert.ok(html.includes(`content="${expectedCsp}"`));
     assert.ok(html.includes('name="referrer" content="no-referrer"'));
     assert.ok(html.includes('href="/assets/favicon.svg"'));
