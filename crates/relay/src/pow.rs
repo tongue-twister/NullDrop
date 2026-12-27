@@ -49,11 +49,7 @@ pub fn verify_pow(nonce_bytes: &[u8; POW_NONCE_BYTES], counter: u64, difficulty:
 
 /// Computes adaptive difficulty over the sliding 60-second creation window.
 pub fn compute_adaptive_difficulty(base: u8, threshold: u64, max: u8, window_count: u64) -> u8 {
-    let bump = if threshold == 0 {
-        0
-    } else {
-        window_count / threshold
-    };
+    let bump = window_count.checked_div(threshold).unwrap_or(0);
     let raw = u64::from(base).saturating_add(bump);
     raw.min(u64::from(max)) as u8
 }

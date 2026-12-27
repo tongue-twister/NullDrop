@@ -192,7 +192,11 @@ impl RelayHttpClient {
         interrupted: &AtomicBool,
     ) -> Result<PowChallengeResponse, CliError> {
         let url = build_api_url(&self.base_host, "/v1/pow/challenge")?;
-        self.request_json_with_retry(|| self.agent.post(&url).call(), false, interrupted)
+        self.request_json_with_retry(
+            || self.agent.post(&url).call().map_err(Box::new),
+            false,
+            interrupted,
+        )
     }
 
     pub fn post_drops(
@@ -217,6 +221,7 @@ impl RelayHttpClient {
                     .post(&url)
                     .set("Content-Type", "application/json")
                     .send_string(&body_str)
+                    .map_err(Box::new)
             },
             false,
             interrupted,
@@ -423,7 +428,11 @@ impl RelayHttpClient {
     ) -> Result<ClaimDropResponse, CliError> {
         let path = format!("/v1/drops/{drop_id}/claim");
         let url = build_api_url(&self.base_host, &path)?;
-        self.request_json_with_retry(|| self.agent.post(&url).call(), false, interrupted)
+        self.request_json_with_retry(
+            || self.agent.post(&url).call().map_err(Box::new),
+            false,
+            interrupted,
+        )
     }
 
     pub fn get_chunk(
@@ -586,7 +595,11 @@ impl RelayHttpClient {
     ) -> Result<DeleteDropResponse, CliError> {
         let path = format!("/v1/drops/{drop_id}");
         let url = build_api_url(&self.base_host, &path)?;
-        self.request_json_with_retry(|| self.agent.delete(&url).call(), false, interrupted)
+        self.request_json_with_retry(
+            || self.agent.delete(&url).call().map_err(Box::new),
+            false,
+            interrupted,
+        )
     }
 
     fn request_json_with_retry<T, F>(
@@ -597,14 +610,14 @@ impl RelayHttpClient {
     ) -> Result<T, CliError>
     where
         T: DeserializeOwned,
-        F: FnMut() -> Result<ureq::Response, ureq::Error>,
+        F: FnMut() -> Result<ureq::Response, Box<ureq::Error>>,
     {
         let mut attempt = 0usize;
         loop {
             if interrupted.load(Ordering::SeqCst) {
                 return Err(CliError::Interrupted);
             }
-            match send_fn() {
+            match send_fn().map_err(|e| *e) {
                 Ok(resp) => {
                     if (300..=399).contains(&resp.status()) {
                         return Err(CliError::Network(format!(
