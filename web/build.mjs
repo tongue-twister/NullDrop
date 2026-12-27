@@ -38,6 +38,16 @@ await build({
   minify: true,
 });
 
+await build({
+  entryPoints: [resolve(__dirname, "src", "kdf-worker.ts")],
+  outfile: resolve(assetsDir, "kdf-worker.js"),
+  bundle: true,
+  format: "esm",
+  target: "es2022",
+  sourcemap: false,
+  minify: true,
+});
+
 if (existsSync(srcAssetsDir)) {
   cpSync(srcAssetsDir, assetsDir, { recursive: true });
 }

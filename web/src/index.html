@@ -183,6 +183,30 @@
               </div>
             </div>
 
+            <div class="form-row">
+              <label class="form-row__label" for="send-password">
+                Password (optional)
+              </label>
+              <div class="password-input-row">
+                <input
+                  class="input input--mono"
+                  id="send-password"
+                  type="password"
+                  autocomplete="new-password"
+                  spellcheck="false"
+                  placeholder="Leave empty for unprotected link"
+                />
+                <button
+                  class="btn btn--ghost btn--tiny"
+                  id="send-password-toggle"
+                  type="button"
+                  aria-label="Show password"
+                >
+                  Show
+                </button>
+              </div>
+            </div>
+
             <div class="actions">
               <button
                 id="send-btn"
@@ -244,6 +268,20 @@
                 aria-label="Copy share URL"
               >
                 Copy
+              </button>
+            </div>
+            <div class="send-password-warning hidden" id="send-password-warning" role="note">
+              <p class="send-password-warning__text">
+                Password-protected link. Share the password separately (not via
+                the same URL/QR channel if possible). If lost, the file cannot
+                be decrypted.
+              </p>
+              <button
+                class="btn btn--tiny"
+                id="send-copy-password-btn"
+                type="button"
+              >
+                Copy password
               </button>
             </div>
             <div id="qr-container" class="qr-container"></div>
@@ -399,6 +437,41 @@
           This is a one-time encrypted drop. Clicking below claims the link,
           decrypts in your browser, and burns the drop on the relay.
         </p>
+
+        <div class="receive-password-prompt hidden" id="receive-password-prompt">
+          <p class="receive-password-prompt__title">
+            This link is password-protected.
+          </p>
+          <div class="form-row">
+            <label class="form-row__label" for="receive-password">Password</label>
+            <input
+              class="input input--mono"
+              id="receive-password"
+              type="password"
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </div>
+          <button
+            class="btn btn--primary btn--full"
+            id="receive-unlock-btn"
+            type="button"
+          >
+            Unlock
+          </button>
+          <p
+            class="receive-password-status hidden"
+            id="receive-password-status"
+            role="status"
+          >
+            Verifying...
+          </p>
+          <p
+            class="receive-password-error hidden"
+            id="receive-password-error"
+            role="alert"
+          ></p>
+        </div>
 
         <div id="receive-controls">
           <div class="form-row">
@@ -609,7 +682,7 @@
           raises the cost of traffic correlation, but does not solve it.
         </p>
         <p class="app-footer__meta">
-          <span>NullDrop v1.8.0</span>
+          <span>NullDrop v1.9.0</span>
           <span>&middot;</span>
           <span>Apache-2.0</span>
           <span>&middot;</span>

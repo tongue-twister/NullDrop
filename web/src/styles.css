@@ -989,3 +989,62 @@ code {
   color: var(--text-primary);
   font-family: var(--font-mono);
 }
+
+/* Password-protected links (v1.9.0) */
+.password-input-row {
+  display: flex;
+  align-items: stretch;
+  gap: var(--space-2);
+}
+
+.password-input-row .input {
+  flex: 1 1 auto;
+}
+
+.send-password-warning {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  background: rgba(245, 158, 11, 0.08);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  border-radius: var(--radius-md);
+  font-size: var(--fs-xs);
+  color: var(--warning);
+  line-height: 1.5;
+}
+
+.send-password-warning__text {
+  margin: 0;
+}
+
+.receive-password-prompt {
+  margin-bottom: var(--space-4);
+  padding: var(--space-4);
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.receive-password-prompt__title {
+  margin: 0 0 var(--space-3);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+  color: var(--text-primary);
+}
+
+.receive-password-status {
+  margin: var(--space-3) 0 0;
+  font-size: var(--fs-xs);
+  font-style: italic;
+  color: var(--text-secondary);
+}
+
+.receive-password-error {
+  margin: var(--space-3) 0 0;
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+  color: var(--error);
+}

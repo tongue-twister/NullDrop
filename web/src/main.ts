@@ -21,9 +21,11 @@ import {
 } from "./api";
 import {
   buildApiUrl,
+  buildProtectedShareUrl,
   buildShareUrl,
   defaultFilename,
   parseReceiveLocation,
+  type ProtectedFragment,
   type ReceiveParseResult,
   sanitizeFilename,
   shouldStripReceiveFragment,
@@ -265,6 +267,82 @@ function solvePowInWorker(
   });
 }
 
+function wrapDekInWorker(
+  password: string,
+  dek: Uint8Array,
+  signal?: AbortSignal
+): Promise<{ salt: Uint8Array; wrapped: Uint8Array }> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const worker = new Worker("/assets/kdf-worker.js", { type: "module" });
+    const cleanup = () => {
+      signal?.removeEventListener("abort", onAbort);
+      worker.terminate();
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    worker.onmessage = (
+      ev: MessageEvent<{
+        ok: boolean;
+        salt?: Uint8Array;
+        wrapped?: Uint8Array;
+        error?: string;
+      }>
+    ) => {
+      cleanup();
+      if (
+        ev.data.ok &&
+        ev.data.salt instanceof Uint8Array &&
+        ev.data.wrapped instanceof Uint8Array
+      ) {
+        resolve({ salt: ev.data.salt, wrapped: ev.data.wrapped });
+      } else {
+        reject(new Error(ev.data.error ?? "Password wrapping failed"));
+      }
+    };
+    worker.onerror = () => {
+      cleanup();
+      reject(new Error("Password wrapping failed"));
+    };
+    worker.postMessage({ op: "wrap", password, dek });
+  });
+}
+
+function unwrapDekInWorker(
+  password: string,
+  salt: Uint8Array,
+  wrapped: Uint8Array
+): Promise<Uint8Array> {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker("/assets/kdf-worker.js", { type: "module" });
+    const cleanup = () => {
+      worker.terminate();
+    };
+    worker.onmessage = (
+      ev: MessageEvent<{ ok: boolean; dek?: Uint8Array; error?: string }>
+    ) => {
+      cleanup();
+      if (ev.data.ok && ev.data.dek instanceof Uint8Array) {
+        resolve(ev.data.dek);
+      } else {
+        reject(new Error("Invalid password or corrupted link"));
+      }
+    };
+    worker.onerror = () => {
+      cleanup();
+      reject(new Error("Invalid password or corrupted link"));
+    };
+    worker.postMessage({ op: "unwrap", password, salt, wrapped });
+  });
+}
+
 export interface UnverifiedLicensePayload {
   v: number;
   id: string;
@@ -418,7 +496,12 @@ export async function sendFile(
   file: File,
   signal: AbortSignal,
   onActiveDropId: (dropId: string | null) => void,
-  opts?: { ttlSecs?: number; license?: string; capabilities?: Capabilities }
+  opts?: {
+    ttlSecs?: number;
+    license?: string;
+    capabilities?: Capabilities;
+    password?: string;
+  }
 ): Promise<{ shareUrl: string; qrSvg: string }> {
   const progressFill = byId<HTMLElement>("upload-progress-fill");
   const progressLabel = byId<HTMLElement>("upload-progress-label");
@@ -473,7 +556,26 @@ export async function sendFile(
     );
     onActiveDropId(dropId);
 
-    const shareUrl = buildShareUrl(location.origin, dropId, keyBytes, file.name);
+    let shareUrl: string;
+    if (opts?.password && opts.password.length > 0) {
+      progressLabel.textContent = "Deriving password protection key...";
+      const { salt, wrapped } = await wrapDekInWorker(
+        opts.password,
+        keyBytes,
+        signal
+      );
+      shareUrl = buildProtectedShareUrl(
+        location.origin,
+        dropId,
+        salt,
+        wrapped,
+        file.name
+      );
+      zeroize(salt);
+      zeroize(wrapped);
+    } else {
+      shareUrl = buildShareUrl(location.origin, dropId, keyBytes, file.name);
+    }
     // Zeroize JS key buffer immediately after WASM init & share URL construction.
     zeroize(keyBytes);
     keyBytes = null;
@@ -943,6 +1045,16 @@ function initSendView(client: RelayClient): void {
 
   const sendBtn = byId<HTMLButtonElement>("send-btn");
   const cancelBtn = byId<HTMLButtonElement>("cancel-btn");
+  const sendPasswordInput = document.getElementById(
+    "send-password"
+  ) as HTMLInputElement | null;
+  const sendPasswordToggle = document.getElementById(
+    "send-password-toggle"
+  ) as HTMLButtonElement | null;
+  const sendPasswordWarning = document.getElementById("send-password-warning");
+  const sendCopyPasswordBtn = document.getElementById(
+    "send-copy-password-btn"
+  ) as HTMLButtonElement | null;
   const sendWarning = byId<HTMLElement>("upload-keep-open-warning");
   const progressWrap = byId<HTMLElement>("upload-progress");
   const progressLabel = byId<HTMLElement>("upload-progress-label");
@@ -1382,6 +1494,26 @@ function initSendView(client: RelayClient): void {
   let abortController: AbortController | null = null;
   let activeDropId: string | null = null;
   let lastQrSvg: string | null = null;
+  let lastSentPassword: string | null = null;
+
+  if (sendPasswordInput && sendPasswordToggle) {
+    sendPasswordToggle.addEventListener("click", () => {
+      const revealing = sendPasswordInput.type === "password";
+      sendPasswordInput.type = revealing ? "text" : "password";
+      sendPasswordToggle.textContent = revealing ? "Hide" : "Show";
+      sendPasswordToggle.setAttribute(
+        "aria-label",
+        revealing ? "Hide password" : "Show password"
+      );
+    });
+  }
+
+  if (sendCopyPasswordBtn) {
+    sendCopyPasswordBtn.addEventListener("click", () => {
+      if (!lastSentPassword) return;
+      void copyWithFeedback(lastSentPassword, sendCopyPasswordBtn);
+    });
+  }
 
   const setSelectedFile = (file: File | null) => {
     selectedFile = file;
@@ -1476,7 +1608,19 @@ function initSendView(client: RelayClient): void {
     shareUrlInput.value = "";
     qrContainer.textContent = "";
     lastQrSvg = null;
+    lastSentPassword = null;
     currentDropExpiresAt = null;
+    if (sendPasswordInput) {
+      sendPasswordInput.value = "";
+      sendPasswordInput.type = "password";
+    }
+    if (sendPasswordToggle) {
+      sendPasswordToggle.textContent = "Show";
+      sendPasswordToggle.setAttribute("aria-label", "Show password");
+    }
+    if (sendPasswordWarning) {
+      hide(sendPasswordWarning);
+    }
     setSelectedFile(null);
     hide(uploadResult);
     hideSendWarning();
@@ -1520,6 +1664,22 @@ function initSendView(client: RelayClient): void {
     activeDropId = null;
 
     try {
+      const activePassword =
+        sendPasswordInput && sendPasswordInput.value.length > 0
+          ? sendPasswordInput.value
+          : undefined;
+      if (sendPasswordInput) {
+        sendPasswordInput.value = "";
+        sendPasswordInput.disabled = true;
+      }
+      if (sendPasswordToggle) {
+        sendPasswordToggle.disabled = true;
+      }
+      lastSentPassword = null;
+      if (sendPasswordWarning) {
+        hide(sendPasswordWarning);
+      }
+
       const activeLicense =
         licenseSection && !licenseSection.hidden && licenseInput
           ? licenseInput.value.trim() || undefined
@@ -1539,11 +1699,16 @@ function initSendView(client: RelayClient): void {
           license: activeLicense,
           ttlSecs: activeTtl,
           capabilities: currentCapabilities,
+          password: activePassword,
         }
       );
 
       shareUrlInput.value = shareUrl;
       lastQrSvg = qrSvg;
+      if (activePassword && sendPasswordWarning) {
+        lastSentPassword = activePassword;
+        show(sendPasswordWarning);
+      }
 
       const parser = new DOMParser();
       const svgDoc = parser.parseFromString(qrSvg, "image/svg+xml");
@@ -1569,6 +1734,12 @@ function initSendView(client: RelayClient): void {
       hide(sendWarning);
       fileInput.disabled = false;
       fileRemoveBtn.disabled = false;
+      if (sendPasswordInput) {
+        sendPasswordInput.disabled = false;
+      }
+      if (sendPasswordToggle) {
+        sendPasswordToggle.disabled = false;
+      }
       dropZone.classList.remove("drop-zone--disabled");
       dropZone.removeAttribute("aria-disabled");
       sendBtn.disabled = !selectedFile;
@@ -1609,8 +1780,86 @@ function initReceiveView(client: RelayClient): void {
   }
 
   const dropId = parsed.dropId;
-  let keyBytes: Uint8Array | null = parsed.key;
+  let keyBytes: Uint8Array | null = null;
+  let protectedFragment: ProtectedFragment | null = null;
   saveAsInput.value = parsed.filename ?? defaultFilename(dropId);
+
+  const pwPrompt = document.getElementById("receive-password-prompt");
+  const pwInput = document.getElementById(
+    "receive-password"
+  ) as HTMLInputElement | null;
+  const unlockBtn = document.getElementById(
+    "receive-unlock-btn"
+  ) as HTMLButtonElement | null;
+  const pwStatus = document.getElementById("receive-password-status");
+  const pwError = document.getElementById("receive-password-error");
+
+  if (parsed.key.kind === "unprotected") {
+    keyBytes = parsed.key.dek;
+  } else {
+    protectedFragment = parsed.key;
+    hide(controlsEl);
+    if (pwPrompt) {
+      show(pwPrompt);
+    }
+    const attemptUnlock = async () => {
+      if (!protectedFragment || !pwInput || !unlockBtn) return;
+      const password = pwInput.value;
+      if (pwError) {
+        pwError.textContent = "";
+        hide(pwError);
+      }
+      if (!password) {
+        if (pwError) {
+          pwError.textContent = "Invalid password or corrupted link";
+          show(pwError);
+        }
+        return;
+      }
+      unlockBtn.disabled = true;
+      pwInput.disabled = true;
+      if (pwStatus) show(pwStatus);
+
+      try {
+        const unwrapped = await unwrapDekInWorker(
+          password,
+          protectedFragment.salt,
+          protectedFragment.wrappedDek
+        );
+        keyBytes = unwrapped;
+        zeroize(protectedFragment.salt);
+        zeroize(protectedFragment.wrappedDek);
+        protectedFragment = null;
+        pwInput.value = "";
+        if (pwStatus) hide(pwStatus);
+        if (pwPrompt) hide(pwPrompt);
+        show(controlsEl);
+      } catch {
+        if (pwStatus) hide(pwStatus);
+        if (pwError) {
+          pwError.textContent = "Invalid password or corrupted link";
+          show(pwError);
+        }
+      } finally {
+        unlockBtn.disabled = false;
+        pwInput.disabled = false;
+      }
+    };
+
+    if (unlockBtn) {
+      unlockBtn.addEventListener("click", () => {
+        void attemptUnlock();
+      });
+    }
+    if (pwInput) {
+      pwInput.addEventListener("keydown", (ev: KeyboardEvent) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          void attemptUnlock();
+        }
+      });
+    }
+  }
 
   copyHashBtn.addEventListener("click", () => {
     void copyWithFeedback(hashEl.textContent ?? "", copyHashBtn);

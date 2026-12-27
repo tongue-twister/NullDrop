@@ -584,7 +584,7 @@ test("admin_panel_full_flow_keygen_issue_config_and_drops", async ({
   // Open Admin panel
   await page.click("#tab-admin");
   await expect(page.locator("#admin-view")).toBeVisible();
-  await expect(page.locator("#admin-status-grid")).toContainText("1.8.0");
+  await expect(page.locator("#admin-status-grid")).toContainText("1.9.0");
 
   // Drops list shows the uploaded entry (16-char hex prefix)
   await expect(page.locator("#admin-drops-tbody tr").first()).toContainText(
@@ -798,5 +798,117 @@ test("admin_token_cleared_on_401", async ({ browser }) => {
   await page.click("#tab-admin");
   expect(promptCount).toBe(2);
 
+  await ctx.close();
+});
+
+test("v1.9.0 password-protected send creates #p1. fragment and receive rejects wrong password without burning drop", async ({
+  browser,
+}) => {
+  const payload = Buffer.from("password-protected-e2e-payload-v1.9.0");
+  const expectedSha256 = createHash("sha256").update(payload).digest("hex");
+  const inputPath = join(workDir, "pw-secret.txt");
+  writeFileSync(inputPath, payload);
+
+  // 1. Send with password
+  const senderCtx = await browser.newContext({
+    acceptDownloads: true,
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
+  const senderPage = await senderCtx.newPage();
+  await senderPage.goto(`${baseUrl}/`);
+  await senderPage.setInputFiles("#file-input", inputPath);
+  await senderPage.fill("#send-password", "e2e-strong-passphrase");
+  await senderPage.click("#send-btn");
+
+  await expect(senderPage.locator("#upload-result")).toBeVisible({
+    timeout: 45_000,
+  });
+  const shareUrl = await senderPage.locator("#share-url").inputValue();
+  expect(shareUrl).toMatch(
+    /^http:\/\/127\.0\.0\.1:\d+\/d\/[A-Za-z0-9_-]{22}#p1\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{64}(&n=[A-Za-z0-9_-]+)?$/
+  );
+  await expect(senderPage.locator("#send-password-warning")).toBeVisible();
+  await expect(senderPage.locator("#send-password")).toHaveValue("");
+  await senderCtx.close();
+
+  // 2. Receive: wrong password -> generic error, drop NOT claimed
+  const recvCtx = await browser.newContext({
+    acceptDownloads: true,
+  });
+  await recvCtx.addInitScript(() => {
+    delete (window as unknown as Record<string, unknown>).showSaveFilePicker;
+  });
+  const recvPage = await recvCtx.newPage();
+  let claimCalls = 0;
+  recvPage.on("request", (req) => {
+    if (req.url().includes("/claim")) {
+      claimCalls += 1;
+    }
+  });
+
+  await recvPage.goto(shareUrl);
+  await expect(recvPage.locator("#receive-password-prompt")).toBeVisible();
+  await expect(recvPage.locator("#receive-controls")).toBeHidden();
+
+  await recvPage.fill("#receive-password", "wrong-passphrase");
+  await recvPage.click("#receive-unlock-btn");
+  await expect(recvPage.locator("#receive-password-error")).toContainText(
+    "Invalid password or corrupted link",
+    { timeout: 30_000 }
+  );
+  expect(claimCalls).toBe(0);
+  await expect(recvPage.locator("#receive-controls")).toBeHidden();
+
+  // 3. Re-opening the same URL still shows the password prompt (drop untouched),
+  //    and entering the right password unlocks + downloads + matches SHA-256.
+  await recvPage.goto(shareUrl);
+  await expect(recvPage.locator("#receive-password-prompt")).toBeVisible();
+  await recvPage.fill("#receive-password", "e2e-strong-passphrase");
+  await recvPage.click("#receive-unlock-btn");
+
+  await expect(recvPage.locator("#receive-controls")).toBeVisible({
+    timeout: 30_000,
+  });
+  await expect(recvPage.locator("#receive-password-prompt")).toBeHidden();
+  await expect(recvPage.locator("#save-as")).toHaveValue("pw-secret.txt");
+
+  const downloadPromise = recvPage.waitForEvent("download", {
+    timeout: 30_000,
+  });
+  await recvPage.click("#claim-btn");
+  const download = await downloadPromise;
+  const savedPath = join(workDir, "pw-secret-out.txt");
+  await download.saveAs(savedPath);
+
+  await expect(recvPage.locator("#result-success")).toContainText(
+    "File saved.",
+    { timeout: 15_000 }
+  );
+  await expect(recvPage.locator("#result-hash")).toHaveText(expectedSha256);
+  expect(readFileSync(savedPath)).toEqual(payload);
+  expect(claimCalls).toBeGreaterThanOrEqual(1);
+  await recvCtx.close();
+});
+
+test("v1.9.0 send without password still produces legacy 43-char #DEK fragment", async ({
+  browser,
+}) => {
+  const inputPath = join(workDir, "legacy-plain.txt");
+  writeFileSync(inputPath, Buffer.from("legacy-unprotected"));
+
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  await page.goto(`${baseUrl}/`);
+  await page.setInputFiles("#file-input", inputPath);
+  await page.click("#send-btn");
+
+  await expect(page.locator("#upload-result")).toBeVisible({
+    timeout: 45_000,
+  });
+  const shareUrl = await page.locator("#share-url").inputValue();
+  expect(shareUrl).toMatch(
+    /^http:\/\/127\.0\.0\.1:\d+\/d\/[A-Za-z0-9_-]{22}#[A-Za-z0-9_-]{43}(&n=[A-Za-z0-9_-]+)?$/
+  );
+  await expect(page.locator("#send-password-warning")).toBeHidden();
   await ctx.close();
 });

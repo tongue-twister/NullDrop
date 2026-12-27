@@ -3,6 +3,10 @@
 
 export const DEK_BYTES = 32;
 export const DEK_BASE64URL_LEN = 43;
+export const PW_SALT_BYTES = 16;
+export const PW_SALT_BASE64URL_LEN = 22;
+export const WRAPPED_DEK_BYTES = 48;
+export const WRAPPED_DEK_BASE64URL_LEN = 64;
 export const MAX_FILENAME_BYTES = 100;
 export const DROP_ID_RE = /^[A-Za-z0-9_-]{22}$/;
 
@@ -70,9 +74,69 @@ export function base64UrlDecode(input: string): Uint8Array | null {
   return out;
 }
 
+export interface FragmentKey {
+  kind: "unprotected";
+  dek: Uint8Array;
+}
+
+export interface ProtectedFragment {
+  kind: "protected";
+  salt: Uint8Array;
+  wrappedDek: Uint8Array;
+}
+
+export type ParsedFragment = FragmentKey | ProtectedFragment;
+
 export type ReceiveParseResult =
-  | { ok: true; dropId: string; key: Uint8Array; filename: string | null }
+  | { ok: true; dropId: string; key: ParsedFragment; filename: string | null }
   | { ok: false; error: string };
+
+/**
+ * Strictly parses the key part of a URL fragment as either:
+ * - Unprotected 43-char canonical base64url DEK (32 bytes), or
+ * - Password-protected `p1.<salt(22)>.<wrapped_dek(64)>`.
+ * Throws on unknown `p<N>.` versions or malformed encodings.
+ */
+export function parseFragmentKey(part: string): ParsedFragment {
+  if (part.length === 0) {
+    throw new Error("Missing decryption key in link fragment.");
+  }
+  if (part.startsWith("p1.")) {
+    const segs = part.split(".");
+    if (segs.length !== 3) {
+      throw new Error("Malformed decryption key in link fragment.");
+    }
+    const [, saltB64, wrappedB64] = segs;
+    if (
+      saltB64.length !== PW_SALT_BASE64URL_LEN ||
+      wrappedB64.length !== WRAPPED_DEK_BASE64URL_LEN
+    ) {
+      throw new Error("Malformed decryption key in link fragment.");
+    }
+    const salt = base64UrlDecode(saltB64);
+    const wrappedDek = base64UrlDecode(wrappedB64);
+    if (
+      !salt ||
+      salt.length !== PW_SALT_BYTES ||
+      !wrappedDek ||
+      wrappedDek.length !== WRAPPED_DEK_BYTES
+    ) {
+      throw new Error("Malformed decryption key in link fragment.");
+    }
+    return { kind: "protected", salt, wrappedDek };
+  }
+  if (/^p\d+\./.test(part)) {
+    throw new Error("Unsupported link version.");
+  }
+  if (part.length !== DEK_BASE64URL_LEN) {
+    throw new Error("Malformed decryption key in link fragment.");
+  }
+  const dek = base64UrlDecode(part);
+  if (!dek || dek.length !== DEK_BYTES) {
+    throw new Error("Malformed decryption key in link fragment.");
+  }
+  return { kind: "unprotected", dek };
+}
 
 /**
  * Sanitizes an untrusted filename to a safe basename (<= 100 UTF-8 bytes),
@@ -179,17 +243,16 @@ export function parseReceiveLocation(
 
   const parts = rawFrag.split("&");
   const keyPart = parts[0];
-  if (keyPart.length !== DEK_BASE64URL_LEN) {
+  let key: ParsedFragment;
+  try {
+    key = parseFragmentKey(keyPart);
+  } catch (err) {
     return {
       ok: false,
-      error: "Malformed decryption key in link fragment.",
-    };
-  }
-  const key = base64UrlDecode(keyPart);
-  if (!key || key.length !== DEK_BYTES) {
-    return {
-      ok: false,
-      error: "Malformed decryption key in link fragment.",
+      error:
+        err instanceof Error
+          ? err.message
+          : "Malformed decryption key in link fragment.",
     };
   }
 
@@ -224,6 +287,24 @@ export function buildShareUrl(
 ): string {
   const cleanOrigin = origin.split("#")[0].replace(/\/+$/, "");
   const base = `${cleanOrigin}/d/${dropId}#${base64UrlEncode(keyBytes)}`;
+  if (filename) {
+    const encodedName = encodeFilenameParam(filename);
+    if (encodedName) {
+      return `${base}&n=${encodedName}`;
+    }
+  }
+  return base;
+}
+
+export function buildProtectedShareUrl(
+  origin: string,
+  dropId: string,
+  salt: Uint8Array,
+  wrappedDek: Uint8Array,
+  filename?: string
+): string {
+  const cleanOrigin = origin.split("#")[0].replace(/\/+$/, "");
+  const base = `${cleanOrigin}/d/${dropId}#p1.${base64UrlEncode(salt)}.${base64UrlEncode(wrappedDek)}`;
   if (filename) {
     const encodedName = encodeFilenameParam(filename);
     if (encodedName) {

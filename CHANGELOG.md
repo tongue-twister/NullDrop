@@ -5,6 +5,54 @@ All notable changes to NullDrop are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.0] - 2026-12-27
+
+### Added
+- Password-protected links: optional password layer for share URLs.
+  Sender wraps DEK with password-derived key (Argon2id `m=64MiB`
+  `t=3` `p=4`, AES-256-GCM). Fragment format extended with `#p1.`
+  prefix. Wire format and relay unchanged.
+- CLI: `--password`, `--password-file`, `--password-stdin` flags on `send`
+  and `receive`. `rpassword` crate for TTY no-echo prompt.
+- CLI `--json` output adds `password_protected: bool` field.
+- Web: optional password field on send form; two-step unlock flow
+  on receive (Argon2id in ephemeral Web Worker, then Save-as + download).
+- New `crates/crypto/src/password.rs` module: `derive_wrapping_key`,
+  `wrap_dek_with_password`, `unwrap_dek_with_password`. WASM exports
+  added (`wrap_dek_with_password_wasm`, `unwrap_dek_with_password_wasm`).
+- `argon2 = "0.5"` added to `docs/FORMAT.md §9.1` crypto allowlist.
+- `rpassword = "7"` added to `docs/FORMAT.md §9.4` CLI allowlist.
+- `docs/FORMAT.md §8` fragment format extended.
+- `docs/THREAT_MODEL.md §1.6` password-protection threat analysis.
+- `AGENTS.md` rule 8 updated (allow both `#<DEK>` and `#p1.` forms);
+  new rule 12 (password wrap security properties).
+
+### Changed
+- Fragment parsing on send/receive now supports both formats.
+  Unprotected `#<DEK>` continues to work identically.
+- Web receive flow: for password-protected links, password prompt
+  appears first; Save-as and Download buttons appear only after
+  successful unlock.
+- CLI send/upload resume: password is not persisted in `UploadState`;
+  resumed uploads require re-entering password. Fresh salt is
+  generated on resume (fragment may differ from earlier run).
+- Web footer version updated to `1.9.0`.
+
+### Security
+- Wire format unchanged. Crypto core (chunks, DEK, HKDF, PURB) unchanged.
+- Relay unchanged — password layer is client-side only. Relay never
+  sees the fragment.
+- Argon2id (`m=64MiB`, `t=3`, `p=4`) resists offline brute-force on leaked
+  URLs. Error messages are generic (`"invalid password or corrupted
+  link"`) — no oracle.
+- Wrong password NEVER claims the drop. Receiver unwraps BEFORE
+  claiming; failed unwrap leaves the drop intact.
+- Password never sent to relay, never logged, never persisted in
+  browser storage, never in CLI state.
+- Private `&n=<filename>` caveat documented: filename is not
+  password-protected. Users who want filename secret use
+  `--no-name-in-url`.
+
 ## [1.8.0] - 2026-12-26
 
 ### Added

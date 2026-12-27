@@ -95,7 +95,8 @@ describe("URL fragment parsing and stripping", () => {
     );
     assert.equal(parsed.ok, true);
     assert.equal(parsed.dropId, "AAAAAAAAAAAAAAAAAAAAAA");
-    assert.deepEqual(parsed.key, key);
+    assert.equal(parsed.key.kind, "unprotected");
+    assert.deepEqual(parsed.key.dek, key);
     assert.equal(parsed.filename, null);
   });
 
@@ -698,5 +699,62 @@ describe("License helpers and multi-day expiry display (v1.7.0)", () => {
     const thirtySixHours = new Date(baseMs + 36 * 3600 * 1000).toISOString();
     const res36 = mainMod.formatExpiryRelative(thirtySixHours, baseMs);
     assert.equal(res36.text, "in 36h 0m");
+  });
+});
+
+describe("Password-protected fragment parsing (v1.9.0)", () => {
+  it("parseFragmentKey_unprotected parses 43-char base64url DEK", () => {
+    const dek = new Uint8Array(32).fill(0x5a);
+    const b64 = urlMod.base64UrlEncode(dek);
+    const parsed = urlMod.parseFragmentKey(b64);
+    assert.equal(parsed.kind, "unprotected");
+    assert.deepEqual(parsed.dek, dek);
+  });
+
+  it("parseFragmentKey_protected parses p1.<salt>.<wrapped>", () => {
+    const salt = new Uint8Array(16).fill(0x11);
+    const wrapped = new Uint8Array(48).fill(0x22);
+    const url = urlMod.buildProtectedShareUrl(
+      "https://relay.example",
+      "AAAAAAAAAAAAAAAAAAAAAA",
+      salt,
+      wrapped,
+      "secret.pdf"
+    );
+    const frag = url.split("#")[1];
+    const parsedLoc = urlMod.parseReceiveLocation(
+      "/d/AAAAAAAAAAAAAAAAAAAAAA",
+      `#${frag}`
+    );
+    assert.equal(parsedLoc.ok, true);
+    assert.equal(parsedLoc.key.kind, "protected");
+    assert.deepEqual(parsedLoc.key.salt, salt);
+    assert.deepEqual(parsedLoc.key.wrappedDek, wrapped);
+    assert.equal(parsedLoc.filename, "secret.pdf");
+  });
+
+  it("parseFragmentKey_unknown_version throws on p2.", () => {
+    assert.throws(
+      () => urlMod.parseFragmentKey("p2.AAAAAAAAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
+      /Unsupported link version/
+    );
+  });
+
+  it("parseFragmentKey_malformed throws on bad p1. fragments", () => {
+    const validSalt = urlMod.base64UrlEncode(new Uint8Array(16).fill(0x01));
+    const validWrapped = urlMod.base64UrlEncode(new Uint8Array(48).fill(0x02));
+    assert.throws(() => urlMod.parseFragmentKey("p1.only-two"));
+    assert.throws(() =>
+      urlMod.parseFragmentKey(`p1.${"!".repeat(22)}.${validWrapped}`)
+    );
+    assert.throws(() =>
+      urlMod.parseFragmentKey(`p1.AAAA.${validWrapped}`)
+    );
+    assert.throws(() =>
+      urlMod.parseFragmentKey(`p1.${validSalt}.AAAA`)
+    );
+    assert.throws(() =>
+      urlMod.parseFragmentKey(`p1.${validSalt}.${validWrapped}.extra`)
+    );
   });
 });
