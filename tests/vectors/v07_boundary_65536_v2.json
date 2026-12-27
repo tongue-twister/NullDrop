@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "key_hex": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "salt_hex": "cccccccccccccccccccccccccccccccccccccccc",
+  "nonce_prefix_hex": "dddddddddddddd",
+  "original_len": 65536,
+  "metadata_len": 61,
+  "metadata_json": "{\"filename\":\"boundary.bin\",\"mime\":\"application/octet-stream\"}",
+  "expected_total_len": 66048
+}

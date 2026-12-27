@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "key_hex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+  "salt_hex": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3",
+  "nonce_prefix_hex": "02030405060708",
+  "original_len": 0,
+  "metadata_len": 47,
+  "metadata_json": "{\"filename\":\"empty_v2.txt\",\"mime\":\"text/plain\"}",
+  "expected_total_len": 115
+}

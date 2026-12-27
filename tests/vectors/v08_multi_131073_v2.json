@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "key_hex": "6666666666666666666666666666666666666666666666666666666666666666",
+  "salt_hex": "abcdef1234567890abcdef1234567890abcdef12",
+  "nonce_prefix_hex": "0123456789abcd",
+  "original_len": 131073,
+  "metadata_len": 24,
+  "metadata_json": "{\"filename\":\"multi.bin\"}",
+  "expected_total_len": 132096
+}
