@@ -33,6 +33,9 @@ pub enum CliError {
     },
     #[error("interrupted")]
     Interrupted,
+    /// Multi-file batch finished with one or more per-file failures already reported.
+    #[error("batch completed with errors")]
+    BatchFailed(u8),
 }
 
 impl CliError {
@@ -61,6 +64,7 @@ impl CliError {
             Self::Network(_) => EXIT_NETWORK,
             Self::Crypto(_) => EXIT_CRYPTO,
             Self::Interrupted => EXIT_SIGINT,
+            Self::BatchFailed(code) => *code,
             Self::Relay { status, code, .. } => map_relay_exit_code(*status, code),
         }
     }
@@ -72,6 +76,7 @@ impl CliError {
             Self::Network(_) => "NETWORK_ERROR",
             Self::Crypto(_) => "CRYPTO_ERROR",
             Self::Interrupted => "INTERRUPTED",
+            Self::BatchFailed(_) => "BATCH_FAILED",
             Self::Relay { code, .. } => code.as_str(),
         }
     }
@@ -80,6 +85,7 @@ impl CliError {
         match self {
             Self::General(m) | Self::Usage(m) | Self::Network(m) | Self::Crypto(m) => m.clone(),
             Self::Interrupted => "interrupted by SIGINT".to_string(),
+            Self::BatchFailed(_) => "one or more files failed to upload".to_string(),
             Self::Relay { code, message, .. } => format!("{code}: {message}"),
         }
     }
@@ -98,7 +104,7 @@ impl CliError {
                     .to_string(),
             ),
             Self::General(msg) => general_error_hint(msg).map(str::to_string),
-            Self::Interrupted => None,
+            Self::Interrupted | Self::BatchFailed(_) => None,
         }
     }
 }

@@ -55,6 +55,31 @@ struct SendJsonOut {
 }
 
 #[derive(Debug, Serialize)]
+struct MultiSendJsonOut {
+    ok: bool,
+    drops: Vec<MultiSendDropEntry>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum MultiSendDropEntry {
+    Ok(SendJsonOut),
+    Err {
+        ok: bool,
+        file: String,
+        error: MultiSendJsonError,
+    },
+}
+
+#[derive(Debug, Serialize)]
+struct MultiSendJsonError {
+    code: String,
+    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hint: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
 struct ReceiveJsonOut {
     ok: bool,
     drop_id: String,
@@ -72,7 +97,7 @@ struct CancelJsonOut {
 }
 
 pub struct SendOptions {
-    pub file: PathBuf,
+    pub files: Vec<PathBuf>,
     pub host: Option<String>,
     pub tor_mode: TorMode,
     pub json: bool,
@@ -115,13 +140,21 @@ pub fn run_send(mut opts: SendOptions, interrupted: &AtomicBool) -> Result<(), C
     if opts.batch_size == Some(0) {
         return Err(CliError::Usage("--batch-size must be >= 1".to_string()));
     }
-    if opts.file.as_os_str() == "-" {
+    if opts.files.is_empty() {
         return Err(CliError::Usage(
-            "stdin ('-') is not supported for send; pass a regular file path".to_string(),
+            "send requires at least one regular file path".to_string(),
         ));
     }
 
-    // Resolve optional password locally BEFORE any network call.
+    let is_multi = opts.files.len() > 1;
+    if is_multi && opts.license.is_some() {
+        return Err(CliError::Usage(
+            "Multi-file sends require one license per file. Send files one at a time with --license, or use a relay without license enforcement.".to_string(),
+        ));
+    }
+
+    // Resolve optional password locally ONCE BEFORE any network call or loop.
+    // (--password-stdin must consume stdin exactly once.)
     let password = resolve_explicit_password(
         &mut opts.password,
         opts.password_file.as_deref(),
@@ -146,24 +179,6 @@ pub fn run_send(mut opts: SendOptions, interrupted: &AtomicBool) -> Result<(), C
         None => None,
     };
 
-    let meta = fs::metadata(&opts.file)
-        .map_err(|e| CliError::General(format!("cannot stat input file: {e}")))?;
-    if !meta.is_file() {
-        return Err(CliError::Usage(
-            "send requires a regular file (directories and special files are unsupported)"
-                .to_string(),
-        ));
-    }
-
-    let canonical_path = fs::canonicalize(&opts.file)
-        .map_err(|e| CliError::General(format!("cannot canonicalize input file: {e}")))?;
-    let file_size = meta.len();
-    let file_sha256 = if opts.no_resume {
-        String::new()
-    } else {
-        sha256_file(&canonical_path, interrupted)?
-    };
-
     let host = resolve_host(opts.host.as_deref())?;
     let tor_resolution = resolve_tor_for_host(&opts.tor_mode, &host)?;
     warn_if_cleartext_http(&host, opts.json);
@@ -174,14 +189,274 @@ pub fn run_send(mut opts: SendOptions, interrupted: &AtomicBool) -> Result<(), C
     } else {
         None
     };
-    let state_key = derive_state_key("upload", &host, &canonical_path.to_string_lossy());
-    let _lock = match &state_dir {
+
+    let files = std::mem::take(&mut opts.files);
+    if !is_multi {
+        let out = send_one_file(
+            &files[0],
+            &client,
+            &host,
+            state_dir.as_deref(),
+            password.as_deref().map(|s| s.as_str()),
+            parsed_license
+                .as_ref()
+                .map(|(b, p)| (b.as_str(), p.max_drop_bytes)),
+            ttl_secs,
+            &opts,
+            false,
+            interrupted,
+        )?;
+        drop(password);
+        emit_single_send_output(&out, opts.json, opts.no_qr)?;
+        return Ok(());
+    }
+
+    let total = files.len();
+    let mut json_entries: Vec<MultiSendDropEntry> = Vec::with_capacity(total);
+    let mut succeeded = 0usize;
+    let mut failures: Vec<(String, String)> = Vec::new();
+    let mut worst_exit: Option<u8> = None;
+
+    for (idx, file_path) in files.iter().enumerate() {
+        if interrupted.load(Ordering::SeqCst) {
+            drop(password);
+            return Err(CliError::Interrupted);
+        }
+        let display_name = file_path.display().to_string();
+        if !opts.json {
+            let _ = writeln!(
+                io::stderr(),
+                "Uploading [{}/{}]: {}",
+                idx + 1,
+                total,
+                display_name
+            );
+        }
+        match send_one_file(
+            file_path,
+            &client,
+            &host,
+            state_dir.as_deref(),
+            password.as_deref().map(|s| s.as_str()),
+            None,
+            ttl_secs,
+            &opts,
+            true,
+            interrupted,
+        ) {
+            Ok(out) => {
+                succeeded += 1;
+                if opts.json {
+                    json_entries.push(MultiSendDropEntry::Ok(out.into_json_out()));
+                } else {
+                    println!("{}", out.share_url.as_str());
+                    if out.password_protected {
+                        let _ = writeln!(
+                            io::stderr(),
+                            "Password-protected link — share the password separately. If lost, the file cannot be decrypted."
+                        );
+                    }
+                    if out.licensed == Some(true) {
+                        if let Some(ref tier) = out.tier {
+                            let _ = writeln!(io::stderr(), "Licensed drop (tier: {tier}).");
+                        } else {
+                            let _ = writeln!(io::stderr(), "Licensed drop.");
+                        }
+                    }
+                    if let Some(ref exp) = out.expires_at {
+                        let _ = writeln!(io::stderr(), "{}", format_expires_human(exp));
+                    }
+                    if idx + 1 < total {
+                        let _ = writeln!(io::stderr());
+                    }
+                }
+            }
+            Err(CliError::Interrupted) => {
+                drop(password);
+                return Err(CliError::Interrupted);
+            }
+            Err(err) => {
+                let code = err.exit_code();
+                worst_exit = Some(worst_exit.map_or(code, |prev| prev.max(code)));
+                failures.push((display_name.clone(), err.error_code_str().to_string()));
+                if opts.json {
+                    json_entries.push(MultiSendDropEntry::Err {
+                        ok: false,
+                        file: display_name,
+                        error: MultiSendJsonError {
+                            code: err.error_code_str().to_string(),
+                            message: err.user_message(),
+                            hint: err.hint(),
+                        },
+                    });
+                } else {
+                    let _ = writeln!(
+                        io::stderr(),
+                        "error ({}): {}",
+                        display_name,
+                        err.user_message()
+                    );
+                    if let Some(hint) = err.hint() {
+                        let _ = writeln!(io::stderr(), "hint: {hint}");
+                    }
+                    if idx + 1 < total {
+                        let _ = writeln!(io::stderr());
+                    }
+                }
+            }
+        }
+    }
+
+    drop(password);
+
+    if opts.json {
+        let combined = MultiSendJsonOut {
+            ok: failures.is_empty(),
+            drops: json_entries,
+        };
+        let line = serde_json::to_string(&combined)
+            .map_err(|e| CliError::General(format!("failed to serialize output: {e}")))?;
+        println!("{line}");
+    } else {
+        let _ = writeln!(
+            io::stderr(),
+            "Completed: {succeeded}/{total} files uploaded"
+        );
+        if !failures.is_empty() {
+            for (name, code) in &failures {
+                let _ = writeln!(io::stderr(), "  failed: {name} ({code})");
+            }
+        }
+    }
+
+    if let Some(code) = worst_exit {
+        return Err(CliError::BatchFailed(code));
+    }
+    Ok(())
+}
+
+struct SendOneOutcome {
+    drop_id: String,
+    share_url: Zeroizing<String>,
+    bytes: u64,
+    ciphertext_bytes: u64,
+    chunks: u32,
+    password_protected: bool,
+    expires_at: Option<String>,
+    licensed: Option<bool>,
+    tier: Option<String>,
+}
+
+impl SendOneOutcome {
+    fn into_json_out(self) -> SendJsonOut {
+        SendJsonOut {
+            ok: true,
+            drop_id: self.drop_id,
+            url: self.share_url.to_string(),
+            bytes: self.bytes,
+            ciphertext_bytes: self.ciphertext_bytes,
+            chunks: self.chunks,
+            password_protected: self.password_protected,
+            expires_at: self.expires_at,
+            licensed: self.licensed,
+            tier: self.tier,
+        }
+    }
+}
+
+fn emit_single_send_output(
+    out: &SendOneOutcome,
+    json_mode: bool,
+    no_qr: bool,
+) -> Result<(), CliError> {
+    if json_mode {
+        let json_out = SendJsonOut {
+            ok: true,
+            drop_id: out.drop_id.clone(),
+            url: out.share_url.to_string(),
+            bytes: out.bytes,
+            ciphertext_bytes: out.ciphertext_bytes,
+            chunks: out.chunks,
+            password_protected: out.password_protected,
+            expires_at: out.expires_at.clone(),
+            licensed: out.licensed,
+            tier: out.tier.clone(),
+        };
+        let line = serde_json::to_string(&json_out)
+            .map_err(|e| CliError::General(format!("failed to serialize output: {e}")))?;
+        println!("{line}");
+    } else {
+        if !no_qr && io::stderr().is_terminal() {
+            if let Some(qr) = render_qr_unicode(&out.share_url) {
+                let _ = write!(io::stderr(), "\n{qr}\n");
+            }
+        }
+        println!("{}", out.share_url.as_str());
+        if out.password_protected {
+            let _ = writeln!(
+                io::stderr(),
+                "Password-protected link — share the password separately. If lost, the file cannot be decrypted."
+            );
+        }
+        if out.licensed == Some(true) {
+            if let Some(ref tier) = out.tier {
+                let _ = writeln!(io::stderr(), "Licensed drop (tier: {tier}).");
+            } else {
+                let _ = writeln!(io::stderr(), "Licensed drop.");
+            }
+        }
+        if let Some(ref exp) = out.expires_at {
+            let _ = writeln!(io::stderr(), "{}", format_expires_human(exp));
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn send_one_file(
+    file_path: &Path,
+    client: &RelayHttpClient,
+    host: &str,
+    state_dir: Option<&Path>,
+    password: Option<&str>,
+    parsed_license: Option<(&str, u64)>,
+    ttl_secs: Option<u64>,
+    opts: &SendOptions,
+    _is_multi: bool,
+    interrupted: &AtomicBool,
+) -> Result<SendOneOutcome, CliError> {
+    if file_path.as_os_str() == "-" {
+        return Err(CliError::Usage(
+            "stdin ('-') is not supported for send; pass a regular file path".to_string(),
+        ));
+    }
+
+    let meta = fs::metadata(file_path)
+        .map_err(|e| CliError::General(format!("cannot stat input file: {e}")))?;
+    if !meta.is_file() {
+        return Err(CliError::Usage(
+            "send requires a regular file (directories and special files are unsupported)"
+                .to_string(),
+        ));
+    }
+
+    let canonical_path = fs::canonicalize(file_path)
+        .map_err(|e| CliError::General(format!("cannot canonicalize input file: {e}")))?;
+    let file_size = meta.len();
+    let file_sha256 = if opts.no_resume {
+        String::new()
+    } else {
+        sha256_file(&canonical_path, interrupted)?
+    };
+
+    let state_key = derive_state_key("upload", host, &canonical_path.to_string_lossy());
+    let _lock = match state_dir {
         Some(dir) => Some(StateLock::acquire(dir, &state_key)?),
         None => None,
     };
 
     let mut resumed_from_state = false;
-    let existing_state: Option<UploadState> = match &state_dir {
+    let existing_state: Option<UploadState> = match state_dir {
         Some(dir) => read_state(dir, &state_key)?,
         None => None,
     };
@@ -189,7 +464,7 @@ pub fn run_send(mut opts: SendOptions, interrupted: &AtomicBool) -> Result<(), C
     if opts.fresh {
         if let Some(old) = &existing_state {
             let _ = client.delete_drop(&old.drop_id, interrupted);
-            if let Some(dir) = &state_dir {
+            if let Some(dir) = state_dir {
                 remove_state(dir, &state_key);
             }
         }
@@ -246,33 +521,29 @@ pub fn run_send(mut opts: SendOptions, interrupted: &AtomicBool) -> Result<(), C
             }
         } else {
             init_fresh_upload(&FreshUploadParams {
-                client: &client,
-                host: &host,
+                client,
+                host,
                 file_size,
                 file_sha256: &file_sha256,
-                state_dir: state_dir.as_deref(),
+                state_dir,
                 state_key: &state_key,
                 json_mode: opts.json,
                 ttl_secs,
-                license: parsed_license
-                    .as_ref()
-                    .map(|(b, p)| (b.as_str(), p.max_drop_bytes)),
+                license: parsed_license,
                 interrupted,
             })?
         }
     } else {
         init_fresh_upload(&FreshUploadParams {
-            client: &client,
-            host: &host,
+            client,
+            host,
             file_size,
             file_sha256: &file_sha256,
-            state_dir: state_dir.as_deref(),
+            state_dir,
             state_key: &state_key,
             json_mode: opts.json,
             ttl_secs,
-            license: parsed_license
-                .as_ref()
-                .map(|(b, p)| (b.as_str(), p.max_drop_bytes)),
+            license: parsed_license,
             interrupted,
         })?
     };
@@ -594,14 +865,14 @@ pub fn run_send(mut opts: SendOptions, interrupted: &AtomicBool) -> Result<(), C
     progress.finish();
 
     // Delete upload resume state immediately on completion.
-    if let Some(dir) = &state_dir {
+    if let Some(dir) = state_dir {
         remove_state(dir, &state_key);
     }
 
     let name_opt = if opts.no_name_in_url {
         None
     } else {
-        opts.file
+        file_path
             .file_name()
             .and_then(|s| s.to_str())
             .or_else(|| canonical_path.file_name().and_then(|s| s.to_str()))
@@ -610,53 +881,22 @@ pub fn run_send(mut opts: SendOptions, interrupted: &AtomicBool) -> Result<(), C
     let share_url = Zeroizing::new(if let Some(pw) = password {
         let (pw_salt, wrapped_dek) = wrap_dek_with_password(pw.as_bytes(), &dek)
             .map_err(|e| CliError::Crypto(e.to_string()))?;
-        drop(pw);
-        build_protected_share_url(&host, &drop_id, &pw_salt, &wrapped_dek, name_opt)
+        build_protected_share_url(host, &drop_id, &pw_salt, &wrapped_dek, name_opt)
     } else {
-        build_share_url(&host, &drop_id, &dek, name_opt)
+        build_share_url(host, &drop_id, &dek, name_opt)
     });
-    if opts.json {
-        let out = SendJsonOut {
-            ok: true,
-            drop_id,
-            url: share_url.to_string(),
-            bytes: file_size,
-            ciphertext_bytes: total_wire_bytes,
-            chunks: total_chunks,
-            password_protected,
-            expires_at: drop_expires_at,
-            licensed: drop_licensed,
-            tier: drop_tier,
-        };
-        let line = serde_json::to_string(&out)
-            .map_err(|e| CliError::General(format!("failed to serialize output: {e}")))?;
-        println!("{line}");
-    } else {
-        if !opts.no_qr && io::stderr().is_terminal() {
-            if let Some(qr) = render_qr_unicode(&share_url) {
-                let _ = write!(io::stderr(), "\n{qr}\n");
-            }
-        }
-        println!("{}", share_url.as_str());
-        if password_protected {
-            let _ = writeln!(
-                io::stderr(),
-                "Password-protected link — share the password separately. If lost, the file cannot be decrypted."
-            );
-        }
-        if drop_licensed == Some(true) {
-            if let Some(ref tier) = drop_tier {
-                let _ = writeln!(io::stderr(), "Licensed drop (tier: {tier}).");
-            } else {
-                let _ = writeln!(io::stderr(), "Licensed drop.");
-            }
-        }
-        if let Some(ref exp) = drop_expires_at {
-            let _ = writeln!(io::stderr(), "{}", format_expires_human(exp));
-        }
-    }
 
-    Ok(())
+    Ok(SendOneOutcome {
+        drop_id,
+        share_url,
+        bytes: file_size,
+        ciphertext_bytes: total_wire_bytes,
+        chunks: total_chunks,
+        password_protected,
+        expires_at: drop_expires_at,
+        licensed: drop_licensed,
+        tier: drop_tier,
+    })
 }
 
 struct FreshUploadParams<'a> {

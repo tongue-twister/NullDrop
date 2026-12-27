@@ -196,11 +196,12 @@ enum Command {
         #[command(subcommand)]
         command: RelayCommand,
     },
-    /// Encrypt and upload a regular file to a NullDrop relay
+    /// Encrypt and upload one or more regular files to a NullDrop relay
     #[command(after_help = SEND_AFTER_HELP)]
     Send {
-        /// Path to the regular file to send
-        file: PathBuf,
+        /// Path(s) to the regular file(s) to send
+        #[arg(required = true, num_args = 1.., value_name = "FILE")]
+        files: Vec<PathBuf>,
         /// Suppress terminal QR code output
         #[arg(long)]
         no_qr: bool,
@@ -497,7 +498,7 @@ fn main() -> ExitCode {
         Err(err) => Err(err),
         Ok(tor_mode) => match command {
             Command::Send {
-                file,
+                files,
                 no_qr,
                 no_resume,
                 fresh,
@@ -511,7 +512,7 @@ fn main() -> ExitCode {
                 password_stdin,
             } => run_send(
                 SendOptions {
-                    file,
+                    files,
                     host: cli.host,
                     tor_mode,
                     json: json_mode,
@@ -580,6 +581,9 @@ fn main() -> ExitCode {
 }
 
 fn report_cli_error(err: &CliError, json_mode: bool) -> ExitCode {
+    if let CliError::BatchFailed(code) = err {
+        return ExitCode::from(*code);
+    }
     if json_mode {
         eprintln!("{}", format_json_error(err));
     } else {
