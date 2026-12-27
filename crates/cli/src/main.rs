@@ -51,7 +51,13 @@ EXAMPLES:
 
   Send using a paid license (larger files, 90-day retention):
     nulldrop send big.bin --host https://nulldrop.com \\
-      --license @license.txt --ttl 90d";
+      --license @license.txt --ttl 90d
+
+  Pipe content as a secret (no file on disk; buffered in memory up to relay limit):
+    echo 'api_key_here' | nulldrop send --stdin --host https://nulldrop.com
+
+  Custom filename in the link fragment:
+    cat backup.sql | nulldrop send --stdin --name backup.sql";
 
 const RECEIVE_AFTER_HELP: &str = "\
 EXAMPLES:
@@ -65,6 +71,10 @@ EXAMPLES:
   Receive with URL from stdin (avoids shell history):
     # Read URL from stdin (pipe from a file, clipboard, or password manager)
     printf '%s\\n' \"$URL\" | nulldrop receive -
+
+  Output to stdout (pipe-friendly; no .part file or resume):
+    nulldrop receive '<url>' -o - | jq
+    nulldrop receive '<url>' -o - | gpg --decrypt
 
   Force overwrite an existing output file:
     nulldrop receive <url> -o out.bin --force";
@@ -196,12 +206,18 @@ enum Command {
         #[command(subcommand)]
         command: RelayCommand,
     },
-    /// Encrypt and upload one or more regular files to a NullDrop relay
+    /// Encrypt and upload one or more regular files (or stdin) to a NullDrop relay
     #[command(after_help = SEND_AFTER_HELP)]
     Send {
-        /// Path(s) to the regular file(s) to send
-        #[arg(required = true, num_args = 1.., value_name = "FILE")]
+        /// Path(s) to the regular file(s) to send (omit when using --stdin)
+        #[arg(num_args = 1.., value_name = "FILE", required_unless_present = "stdin")]
         files: Vec<PathBuf>,
+        /// Read payload bytes from stdin into memory (mutually exclusive with FILE)
+        #[arg(long, conflicts_with_all = ["files", "password_stdin"])]
+        stdin: bool,
+        /// Filename to embed in the &n= URL fragment when using --stdin (default: stdin.txt)
+        #[arg(long, value_name = "NAME", conflicts_with = "files")]
+        name: Option<String>,
         /// Suppress terminal QR code output
         #[arg(long)]
         no_qr: bool,
@@ -241,7 +257,7 @@ enum Command {
     Receive {
         /// Share URL (omit or pass '-' to read from stdin / TTY prompt)
         url: Option<String>,
-        /// Output file path (default: nulldrop-<first 8 chars of drop_id>.bin in cwd)
+        /// Output file path (use '-' to write decrypted plaintext to stdout; default: original filename or nulldrop-<id8>.bin)
         #[arg(short = 'o', long = "output")]
         output: Option<PathBuf>,
         /// Overwrite output file if it already exists
@@ -499,6 +515,8 @@ fn main() -> ExitCode {
         Ok(tor_mode) => match command {
             Command::Send {
                 files,
+                stdin,
+                name,
                 no_qr,
                 no_resume,
                 fresh,
@@ -513,6 +531,8 @@ fn main() -> ExitCode {
             } => run_send(
                 SendOptions {
                     files,
+                    stdin,
+                    name,
                     host: cli.host,
                     tor_mode,
                     json: json_mode,

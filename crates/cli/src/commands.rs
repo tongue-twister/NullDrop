@@ -98,6 +98,8 @@ struct CancelJsonOut {
 
 pub struct SendOptions {
     pub files: Vec<PathBuf>,
+    pub stdin: bool,
+    pub name: Option<String>,
     pub host: Option<String>,
     pub tor_mode: TorMode,
     pub json: bool,
@@ -140,13 +142,28 @@ pub fn run_send(mut opts: SendOptions, interrupted: &AtomicBool) -> Result<(), C
     if opts.batch_size == Some(0) {
         return Err(CliError::Usage("--batch-size must be >= 1".to_string()));
     }
-    if opts.files.is_empty() {
+    if opts.stdin && !opts.files.is_empty() {
         return Err(CliError::Usage(
-            "send requires at least one regular file path".to_string(),
+            "--stdin cannot be combined with positional FILE arguments".to_string(),
+        ));
+    }
+    if !opts.stdin && opts.files.is_empty() {
+        return Err(CliError::Usage(
+            "send requires at least one regular file path or --stdin".to_string(),
+        ));
+    }
+    if opts.stdin && opts.password_stdin {
+        return Err(CliError::Usage(
+            "cannot read both payload (--stdin) and password (--password-stdin) from stdin; use --password-file or --password".to_string(),
+        ));
+    }
+    if !opts.stdin && opts.name.is_some() {
+        return Err(CliError::Usage(
+            "--name is only valid with --stdin".to_string(),
         ));
     }
 
-    let is_multi = opts.files.len() > 1;
+    let is_multi = !opts.stdin && opts.files.len() > 1;
     if is_multi && opts.license.is_some() {
         return Err(CliError::Usage(
             "Multi-file sends require one license per file. Send files one at a time with --license, or use a relay without license enforcement.".to_string(),
@@ -184,6 +201,31 @@ pub fn run_send(mut opts: SendOptions, interrupted: &AtomicBool) -> Result<(), C
     warn_if_cleartext_http(&host, opts.json);
 
     let client = RelayHttpClient::new(host.clone(), tor_resolution)?;
+
+    if opts.stdin {
+        let mut buf = Zeroizing::new(Vec::new());
+        io::stdin()
+            .read_to_end(&mut buf)
+            .map_err(|e| CliError::General(format!("failed to read stdin: {e}")))?;
+        let out = send_from_bytes(&StdinSendParams {
+            data: &buf,
+            custom_name: opts.name.as_deref(),
+            client: &client,
+            host: &host,
+            password: password.as_deref().map(|s| s.as_str()),
+            license: parsed_license
+                .as_ref()
+                .map(|(b, p)| (b.as_str(), p.max_drop_bytes)),
+            ttl_secs,
+            opts: &opts,
+            interrupted,
+        })?;
+        drop(buf);
+        drop(password);
+        emit_single_send_output(&out, opts.json, opts.no_qr)?;
+        return Ok(());
+    }
+
     let state_dir = if !opts.no_resume {
         Some(resolve_state_dir()?)
     } else {
@@ -899,6 +941,206 @@ fn send_one_file(
     })
 }
 
+struct StdinSendParams<'a> {
+    data: &'a [u8],
+    custom_name: Option<&'a str>,
+    client: &'a RelayHttpClient,
+    host: &'a str,
+    password: Option<&'a str>,
+    license: Option<(&'a str, u64)>,
+    ttl_secs: Option<u64>,
+    opts: &'a SendOptions,
+    interrupted: &'a AtomicBool,
+}
+
+fn send_from_bytes(p: &StdinSendParams<'_>) -> Result<SendOneOutcome, CliError> {
+    let data = p.data;
+    let custom_name = p.custom_name;
+    let client = p.client;
+    let host = p.host;
+    let password = p.password;
+    let license = p.license;
+    let ttl_secs = p.ttl_secs;
+    let opts = p.opts;
+    let interrupted = p.interrupted;
+    let payload_size = data.len() as u64;
+    let dek = Zeroizing::new(generate_file_key());
+    let mut sealer = StreamSealer::new(&dek, payload_size).map_err(CliError::from_format_error)?;
+    let total_wire_bytes = sealer.total_wire_bytes();
+    let total_chunks = sealer.total_chunks();
+
+    let created = create_drop_with_pow(
+        client,
+        total_wire_bytes,
+        opts.json,
+        ttl_secs,
+        license,
+        interrupted,
+    )?;
+    let drop_id = created.drop_id;
+    let mut drop_expires_at = created.expires_at;
+    let drop_licensed = created.licensed;
+    let drop_tier = created.tier;
+
+    let progress = ProgressBar::new("Uploading", total_wire_bytes, opts.json);
+    let mut acked_wire_bytes: u64 = 0;
+    let mut cursor: usize = 0;
+    let batch_size = compute_batch_size(
+        created.max_batch_chunks,
+        opts.batch_size,
+        opts.no_batch,
+        client.is_tor_active(),
+    );
+
+    if batch_size <= 1 {
+        while !sealer.is_done() {
+            if interrupted.load(Ordering::SeqCst) {
+                progress.finish();
+                return Err(CliError::Interrupted);
+            }
+            let idx = sealer.current_chunk_index();
+            let need = sealer.next_plaintext_needed();
+            let end = cursor.saturating_add(need).min(data.len());
+            let slice = &data[cursor..end];
+            cursor = end;
+
+            let (wire_chunk, is_final) = sealer
+                .seal_next_chunk(slice)
+                .map_err(CliError::from_format_error)?;
+            let wire_len = wire_chunk.len() as u64;
+
+            match client.put_chunk(&drop_id, idx, &wire_chunk, is_final, interrupted) {
+                Ok(PutChunkOutcome::Ok(resp)) => {
+                    if let Some(exp) = resp.expires_at {
+                        drop_expires_at = Some(exp);
+                    }
+                    acked_wire_bytes = acked_wire_bytes.saturating_add(wire_len);
+                    progress.update(acked_wire_bytes);
+                }
+                Ok(PutChunkOutcome::OutOfOrder { expected_index })
+                    if expected_index == Some(idx + 1) =>
+                {
+                    acked_wire_bytes = acked_wire_bytes.saturating_add(wire_len);
+                    progress.update(acked_wire_bytes);
+                }
+                Ok(_) => {
+                    progress.finish();
+                    return Err(CliError::from_relay_status(
+                        409,
+                        "CHUNK_OUT_OF_ORDER".to_string(),
+                        "unexpected upload conflict".to_string(),
+                    ));
+                }
+                Err(err) => {
+                    progress.finish();
+                    return Err(err);
+                }
+            }
+        }
+    } else {
+        while !sealer.is_done() {
+            if interrupted.load(Ordering::SeqCst) {
+                progress.finish();
+                return Err(CliError::Interrupted);
+            }
+            let start_idx = sealer.current_chunk_index();
+            let mut batch_chunks: Vec<Vec<u8>> = Vec::with_capacity(batch_size as usize);
+            let mut batch_wire_bytes: u64 = 0;
+            let mut is_final = false;
+
+            while !sealer.is_done() && batch_chunks.len() < batch_size as usize {
+                let need = sealer.next_plaintext_needed();
+                let end = cursor.saturating_add(need).min(data.len());
+                let slice = &data[cursor..end];
+                cursor = end;
+
+                let (wire_chunk, chunk_final) = sealer
+                    .seal_next_chunk(slice)
+                    .map_err(CliError::from_format_error)?;
+                batch_wire_bytes = batch_wire_bytes.saturating_add(wire_chunk.len() as u64);
+                is_final = chunk_final;
+                batch_chunks.push(wire_chunk);
+            }
+
+            let count = batch_chunks.len() as u32;
+            let mut body = Vec::with_capacity((batch_wire_bytes as usize) + (count as usize) * 4);
+            for c in &batch_chunks {
+                body.extend_from_slice(&(c.len() as u32).to_be_bytes());
+                body.extend_from_slice(c);
+            }
+
+            match client.batch_put_chunks(&drop_id, start_idx, count, &body, is_final, interrupted)
+            {
+                Ok(PutChunkBatchOutcome::Ok(resp)) => {
+                    if let Some(exp) = resp.expires_at {
+                        drop_expires_at = Some(exp);
+                    }
+                    acked_wire_bytes = acked_wire_bytes.saturating_add(batch_wire_bytes);
+                    progress.update(acked_wire_bytes);
+                }
+                Ok(PutChunkBatchOutcome::DropFinalized {
+                    expires_at,
+                    retried: true,
+                }) if is_final => {
+                    if let Some(exp) = expires_at {
+                        drop_expires_at = Some(exp);
+                    }
+                    acked_wire_bytes = acked_wire_bytes.saturating_add(batch_wire_bytes);
+                    progress.update(acked_wire_bytes);
+                    break;
+                }
+                Ok(PutChunkBatchOutcome::OutOfOrder {
+                    expected_index,
+                    retried: true,
+                }) if expected_index == Some(start_idx + count) => {
+                    acked_wire_bytes = acked_wire_bytes.saturating_add(batch_wire_bytes);
+                    progress.update(acked_wire_bytes);
+                }
+                Ok(_) => {
+                    progress.finish();
+                    return Err(CliError::from_relay_status(
+                        409,
+                        "CHUNK_OUT_OF_ORDER".to_string(),
+                        "unexpected upload conflict".to_string(),
+                    ));
+                }
+                Err(err) => {
+                    progress.finish();
+                    return Err(err);
+                }
+            }
+        }
+    }
+
+    progress.finish();
+
+    let name_opt = if opts.no_name_in_url {
+        None
+    } else {
+        Some(custom_name.unwrap_or("stdin.txt"))
+    };
+    let password_protected = password.is_some();
+    let share_url = Zeroizing::new(if let Some(pw) = password {
+        let (pw_salt, wrapped_dek) = wrap_dek_with_password(pw.as_bytes(), &dek)
+            .map_err(|e| CliError::Crypto(e.to_string()))?;
+        build_protected_share_url(host, &drop_id, &pw_salt, &wrapped_dek, name_opt)
+    } else {
+        build_share_url(host, &drop_id, &dek, name_opt)
+    });
+
+    Ok(SendOneOutcome {
+        drop_id,
+        share_url,
+        bytes: payload_size,
+        ciphertext_bytes: total_wire_bytes,
+        chunks: total_chunks,
+        password_protected,
+        expires_at: drop_expires_at,
+        licensed: drop_licensed,
+        tier: drop_tier,
+    })
+}
+
 struct FreshUploadParams<'a> {
     client: &'a RelayHttpClient,
     host: &'a str,
@@ -1145,8 +1387,21 @@ pub fn run_receive(mut opts: ReceiveOptions, interrupted: &AtomicBool) -> Result
         }
     };
 
+    let to_stdout = opts.output.as_deref() == Some(Path::new("-"));
+    if to_stdout && opts.json {
+        return Err(CliError::Usage(
+            "cannot combine --json with -o - (stdout); both write to stdout".to_string(),
+        ));
+    }
+
     let tor_resolution = resolve_tor_for_host(&opts.tor_mode, &parsed.host)?;
     warn_if_cleartext_http(&parsed.host, opts.json);
+
+    let client = RelayHttpClient::new(parsed.host.clone(), tor_resolution)?;
+
+    if to_stdout {
+        return receive_to_stdout(&client, &parsed.drop_id, &dek, &opts, interrupted);
+    }
 
     let target_path = match opts.output {
         Some(p) => p,
@@ -1164,7 +1419,6 @@ pub fn run_receive(mut opts: ReceiveOptions, interrupted: &AtomicBool) -> Result
     }
     let part_path = part_path_for_target(&target_path);
 
-    let client = RelayHttpClient::new(parsed.host.clone(), tor_resolution)?;
     let state_dir = if !opts.no_resume {
         Some(resolve_state_dir()?)
     } else {
@@ -1712,6 +1966,185 @@ pub fn run_receive(mut opts: ReceiveOptions, interrupted: &AtomicBool) -> Result
         );
     }
 
+    Ok(())
+}
+
+fn receive_to_stdout(
+    client: &RelayHttpClient,
+    drop_id: &str,
+    dek: &[u8; 32],
+    opts: &ReceiveOptions,
+    interrupted: &AtomicBool,
+) -> Result<(), CliError> {
+    let claimed = client.post_claim(drop_id, interrupted)?;
+    if claimed.chunk_count == 0 {
+        return Err(CliError::Crypto(
+            crate::error::NON_ORACLE_CRYPTO_MSG.to_string(),
+        ));
+    }
+
+    let progress = ProgressBar::new("Downloading", claimed.total_ciphertext_bytes, opts.json);
+    let mut downloaded_cipher_bytes: u64 = 0;
+    let mut opener_opt: Option<StreamOpener> = None;
+    let mut stdout = io::stdout().lock();
+
+    let batch_size = compute_batch_size(
+        claimed.max_batch_chunks,
+        opts.batch_size,
+        opts.no_batch,
+        client.is_tor_active(),
+    );
+
+    if batch_size <= 1 {
+        for idx_u64 in 0..claimed.chunk_count {
+            if interrupted.load(Ordering::SeqCst) {
+                let _ = stdout.flush();
+                progress.finish();
+                return Err(CliError::Interrupted);
+            }
+            let idx = idx_u64 as u32;
+            let is_final = idx_u64 + 1 == claimed.chunk_count;
+            let chunk_resp = client.get_chunk(drop_id, idx, interrupted)?;
+            let raw_chunk = chunk_resp.bytes;
+
+            let frame: &[u8] = if idx == 0 {
+                if raw_chunk.len() < HEADER_LEN {
+                    progress.finish();
+                    return Err(CliError::Crypto(
+                        crate::error::NON_ORACLE_CRYPTO_MSG.to_string(),
+                    ));
+                }
+                let (preamble, frame0) = raw_chunk.split_at(HEADER_LEN);
+                opener_opt = Some(StreamOpener::new(dek, preamble).map_err(|e| {
+                    progress.finish();
+                    CliError::from_format_error(e)
+                })?);
+                frame0
+            } else {
+                &raw_chunk
+            };
+
+            let opener = opener_opt
+                .as_mut()
+                .ok_or_else(|| CliError::Crypto(crate::error::NON_ORACLE_CRYPTO_MSG.to_string()))?;
+            let plaintext =
+                Zeroizing::new(opener.open_chunk(idx, frame, is_final).map_err(|e| {
+                    progress.finish();
+                    CliError::from_format_error(e)
+                })?);
+
+            if !plaintext.is_empty() {
+                stdout
+                    .write_all(&plaintext)
+                    .map_err(|e| CliError::General(format!("failed to write stdout: {e}")))?;
+            }
+            downloaded_cipher_bytes =
+                downloaded_cipher_bytes.saturating_add(raw_chunk.len() as u64);
+            progress.update(downloaded_cipher_bytes);
+        }
+    } else {
+        let mut next_idx: u32 = 0;
+        while u64::from(next_idx) < claimed.chunk_count {
+            if interrupted.load(Ordering::SeqCst) {
+                let _ = stdout.flush();
+                progress.finish();
+                return Err(CliError::Interrupted);
+            }
+            let remaining = claimed.chunk_count - u64::from(next_idx);
+            let count = u64::from(batch_size).min(remaining) as u32;
+            let batch_resp = client.batch_get_chunks(drop_id, next_idx, count, interrupted)?;
+            let raw_body = batch_resp.bytes;
+            let mut cursor = 0usize;
+
+            for i in 0..count {
+                if raw_body.len().saturating_sub(cursor) < 4 {
+                    progress.finish();
+                    return Err(CliError::Crypto(
+                        crate::error::NON_ORACLE_CRYPTO_MSG.to_string(),
+                    ));
+                }
+                let chunk_len = u32::from_be_bytes([
+                    raw_body[cursor],
+                    raw_body[cursor + 1],
+                    raw_body[cursor + 2],
+                    raw_body[cursor + 3],
+                ]) as usize;
+                cursor += 4;
+                if chunk_len == 0 || raw_body.len().saturating_sub(cursor) < chunk_len {
+                    progress.finish();
+                    return Err(CliError::Crypto(
+                        crate::error::NON_ORACLE_CRYPTO_MSG.to_string(),
+                    ));
+                }
+                let raw_chunk = &raw_body[cursor..cursor + chunk_len];
+                cursor += chunk_len;
+
+                let idx = next_idx + i;
+                let is_final = u64::from(idx) + 1 == claimed.chunk_count;
+                let frame: &[u8] = if idx == 0 {
+                    if raw_chunk.len() < HEADER_LEN {
+                        progress.finish();
+                        return Err(CliError::Crypto(
+                            crate::error::NON_ORACLE_CRYPTO_MSG.to_string(),
+                        ));
+                    }
+                    let (preamble, frame0) = raw_chunk.split_at(HEADER_LEN);
+                    opener_opt = Some(StreamOpener::new(dek, preamble).map_err(|e| {
+                        progress.finish();
+                        CliError::from_format_error(e)
+                    })?);
+                    frame0
+                } else {
+                    raw_chunk
+                };
+
+                let opener = opener_opt.as_mut().ok_or_else(|| {
+                    CliError::Crypto(crate::error::NON_ORACLE_CRYPTO_MSG.to_string())
+                })?;
+                let plaintext =
+                    Zeroizing::new(opener.open_chunk(idx, frame, is_final).map_err(|e| {
+                        progress.finish();
+                        CliError::from_format_error(e)
+                    })?);
+
+                if !plaintext.is_empty() {
+                    stdout
+                        .write_all(&plaintext)
+                        .map_err(|e| CliError::General(format!("failed to write stdout: {e}")))?;
+                }
+                downloaded_cipher_bytes = downloaded_cipher_bytes.saturating_add(chunk_len as u64);
+            }
+
+            if cursor != raw_body.len() {
+                progress.finish();
+                return Err(CliError::Crypto(
+                    crate::error::NON_ORACLE_CRYPTO_MSG.to_string(),
+                ));
+            }
+            next_idx += count;
+            progress.update(downloaded_cipher_bytes);
+        }
+    }
+
+    progress.finish();
+
+    let Some(opener) = opener_opt else {
+        return Err(CliError::Crypto(
+            crate::error::NON_ORACLE_CRYPTO_MSG.to_string(),
+        ));
+    };
+    if !opener.is_done() {
+        return Err(CliError::Crypto(
+            crate::error::NON_ORACLE_CRYPTO_MSG.to_string(),
+        ));
+    }
+
+    stdout
+        .flush()
+        .map_err(|e| CliError::General(format!("failed to flush stdout: {e}")))?;
+    drop(stdout);
+
+    let _ = client.delete_drop(drop_id, interrupted);
     Ok(())
 }
 
