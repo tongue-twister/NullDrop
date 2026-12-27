@@ -125,11 +125,49 @@ Receiver does not need the bucket rule; it reads the length prefix.
     https://<host>/d/<drop_id>#<base64url(DEK)>
     or
     https://<host>/d/<drop_id>#<base64url(DEK)>&n=<base64url(filename)>
+    or (v1.9.0+, password-protected)
+    https://<host>/d/<drop_id>#p1.<base64url(salt)>.<base64url(wrapped_dek)>
+    or
+    https://<host>/d/<drop_id>#p1.<base64url(salt)>.<base64url(wrapped_dek)>&n=<base64url(filename)>
 
 The fragment is never sent in HTTP requests. It is the only place the
-key (and optional filename) is stored. Clients MUST strip the fragment
-before building any HTTP request. A unit test MUST assert this for every
-client.
+key (or password-wrapped key) and optional filename are stored. Clients
+MUST strip the fragment before building any HTTP request. A unit test
+MUST assert this for every client.
+
+### Password-protected `#p1.` format (v1.9.0+)
+
+- `salt`: 16 random bytes (128 bits, OS CSPRNG), encoded as 22-char
+  unpadded base64url.
+- `wrapped_dek`: 48 bytes = AES-256-GCM ciphertext of the 32-byte DEK
+  followed by the 16-byte authentication tag, encoded as 64-char
+  unpadded base64url.
+- Key & nonce derivation:
+  `Argon2id(password = password_utf8, salt = salt, m = 65536 KiB, t = 3, p = 4, len = 44)`
+  - `wrapping_key = out[0..32]` (32 bytes)
+  - `nonce        = out[32..44]` (12 bytes)
+- AEAD AAD: `b"nulldrop/v1/pw-wrap\0" || salt` (36 bytes).
+- Verification order on receive: split fragment key part on `.` → check
+  `"p1"` prefix → decode `salt` (16 bytes) and `wrapped_dek` (48 bytes)
+  as canonical unpadded base64url → derive `wrapping_key` + `nonce` via
+  Argon2id → AES-256-GCM decrypt with AAD → 32-byte DEK. Wrong password
+  or tampered `salt`/`wrapped_dek` → generic `"invalid password or
+  corrupted link"` (no oracle). Receiver MUST unwrap BEFORE calling
+  `POST /v1/drops/:id/claim`.
+- Unknown `p<N>.` prefixes MUST be rejected with a clear `"unsupported
+  link version"` error.
+- `&n=<filename>` (if present) is NOT password-protected. Senders who
+  want the filename secret should use `--no-name-in-url` (CLI) so the
+  fragment omits `&n=`.
+- Passwords are treated as raw UTF-8 bytes with no Unicode
+  normalization. Visually identical strings with different Unicode
+  normalization forms may not match.
+- Backward compatibility:
+  - New clients accept both `#<43-char-b64url>` (unprotected) and
+    `#p1.<salt>.<wrapped_dek>` (password-protected).
+  - Old clients (v1.8.0 and earlier) fail cleanly on `#p1.` because the
+    43-char DEK length check rejects `p1....` without panicking, echoing
+    the fragment, or making any network request.
 
 - `<base64url(filename)>` is optional unpadded base64url of the original
   filename basename (UTF-8), at most 100 UTF-8 bytes. If the basename
@@ -172,6 +210,7 @@ human mode / JSON success) and QR.
 The crypto crate may depend on exactly these crates (workspace-pinned):
 
     aes-gcm  0.10.x
+    argon2   0.5.x (default-features = false, features = ["alloc", "zeroize"])
     hkdf     0.12.x
     sha2     0.10.x
     getrandom 0.2.x
@@ -263,6 +302,7 @@ Runtime:
 
     ureq             = { version = "2", default-features = false, features = ["tls", "socks-proxy"] }
     qrcodegen        = "1.8"
+    rpassword        = "7"
     ctrlc            = "3"
     nulldrop-crypto  (path)
     clap             (workspace, features: derive)

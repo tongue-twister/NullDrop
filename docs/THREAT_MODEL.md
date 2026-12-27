@@ -15,6 +15,15 @@
   - **On-relay signing key (optional):** For hosted relay operators, the license signing key MAY be stored on the relay host at `{data_dir}/privkey.pem` (`0600`) for convenient keygen/issue via the admin panel. Self-hosters are recommended to keep it offline. The threat model is unchanged: file content, filename, and DEK remain invisible; A4 sees the same drop metadata as before.
   - **Admin panel scope:** Admin panel access (bearer token or loopback) does not reveal file content or DEK — it can only see drop metadata (`db_key` hash, state, sizes, timestamps) which the operator already has via direct SQLite access.
 
+### 1.6 Password-protected links (v1.9.0+)
+Optional client-side password layer wraps the 32-byte DEK with a key and nonce derived from a user-chosen password via Argon2id (`m = 64 MiB`, `t = 3`, `p = 4`, 44-byte output) and AES-256-GCM. The 16-byte random salt and 48-byte wrapped DEK live in the URL fragment (`#p1.<salt>.<wrapped_dek>`); the relay never sees the fragment or password.
+- **A1 / A2 / A3 / A4 unchanged:** The password layer is strictly client-side; the wire format and relay are unchanged.
+- **Attacker with URL fragment but NOT password:** Cannot unwrap the DEK and therefore cannot decrypt the file. Offline brute-force cost is bounded by Argon2id (`m = 64 MiB`, `t = 3`, `p = 4`; ~1000 guesses/sec on a fast GPU farm). A 12+ character high-entropy passphrase resists offline cracking.
+- **Attacker with BOTH URL fragment AND password:** Can unwrap the DEK and decrypt the file (same as the unprotected case). The password acts as a second factor if the URL leaks.
+- **Unwrap before claim:** Receivers unwrap the DEK locally before calling `POST /v1/drops/:id/claim`. A wrong password returns a generic `"invalid password or corrupted link"` error (no oracle) and does not burn the one-time drop.
+- **Filename caveat (`&n=`):** The optional `&n=<filename>` fragment parameter is NOT password-protected; anyone holding the URL without the password can still read the filename. Senders who require filename secrecy should pass `--no-name-in-url` (CLI).
+- **No persistence or logging:** The password is never sent to the relay, never logged, never stored in browser storage, and never persisted in CLI state files. On resumed CLI uploads, the user must re-supply the password on the completing invocation (a fresh salt is generated, so the `#p1.` fragment may differ from an earlier partial run).
+
 ### Post-quantum security of file content
 NullDrop v1 encrypts file content with AES-256-GCM keyed by a 32-byte random DEK delivered out-of-band via the URL fragment. Under Grover's algorithm a 256-bit symmetric key retains about 128 bits of security, which is PQ-safe for the file content under the current threat model. There is no key-exchange handshake in v1; PQXDH and ML-KEM-768 from Signal-style messaging protocols do not apply to a one-shot symmetric drop. If a future version adds receiver-addressed drops or interactive key exchange, that is a v2 wire-format change and out of scope for the v1 MVP. PQ crypto is therefore deferred out of Phase 05.
 

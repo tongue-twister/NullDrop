@@ -98,6 +98,31 @@ docker compose up -d relay
 
 ---
 
+## Password-protected links
+
+Optional password layer for extra security — useful when the share URL might leak (shoulder surfing, browser history, chat logs, or link-preview bots). The sender sets a password on send; the receiver is prompted to enter it before claiming the drop.
+
+```sh
+# CLI: send with a password (or use --password-file / --password-stdin)
+nulldrop send photo.png --host http://127.0.0.1:8080 \
+  --password "my strong passphrase"
+
+# CLI: receive (omit --password on a TTY for a hidden prompt)
+nulldrop receive "http://127.0.0.1:8080/d/<id>#p1.<salt>.<wrapped>" \
+  --password "my strong passphrase"
+```
+
+**Web:** enter an optional password in the **Password (optional)** field on the Send form.
+
+**Notes:**
+- The password is **not** included in the share URL or QR code. Share it separately (a different channel is best).
+- If the password is lost, the file cannot be decrypted.
+- Argon2id (`m = 64 MiB`, `t = 3`, `p = 4`) intentionally takes ~1–2 seconds per check in the browser to resist offline brute-force attacks.
+- A wrong password does **not** burn the one-time link; you can retry.
+- The original filename (if included via `&n=`) is **not** password-protected. Pass `--no-name-in-url` (CLI) if the filename must also stay secret.
+
+---
+
 ## Privacy and Tor
 
 NullDrop has two deployment models:

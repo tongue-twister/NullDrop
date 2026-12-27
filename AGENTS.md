@@ -59,14 +59,18 @@ A file is claimed once, with a short grace period, then deleted.
    logging of keys, fragments, or plaintext. No analytics, telemetry,
    or CDN. POST /v1/drops/:id/claim happens only on an explicit user
    click.
-8. The CLI MUST strictly parse the fragment as unpadded base64url
-   decoding to exactly 32 bytes, MUST never include the fragment in any
-   HTTP request URL, MUST NOT have a --verbose flag, and MUST NOT echo
-   the fragment or full URL with fragment in errors or logs (except
-   the intentional sender share URL output/QR). Download resume state
-   MUST never contain the DEK. Partial decrypted output MUST go only to
-   an owner-only (0600) .part file and be unlinked immediately on any
-   FormatError.
+8. The CLI MUST strictly parse the fragment as either:
+   a) unpadded base64url decoding to exactly 32 bytes (unprotected), or
+   b) the `#p1.<b64url(salt)>.<b64url(wrapped_dek)>[&n=<filename>]` form
+      per `docs/FORMAT.md §8` (password-protected).
+   Unknown `p<N>.` prefixes MUST be rejected with a clear `"unsupported
+   link version"` error. The CLI MUST never include the fragment in any
+   HTTP request URL, MUST NOT have a `--verbose` flag, and MUST NOT echo
+   the fragment or full URL with fragment in errors or logs (except the
+   intentional sender share URL output/QR). Download resume state MUST
+   never contain the DEK or password. Partial decrypted output MUST go
+   only to an owner-only (0600) `.part` file and be unlinked immediately
+   on any `FormatError`.
 9. When the CLI is invoked in Tor mode (--tor, --tor-proxy, or
    NULLDROP_TOR_PROXY set), all HTTP requests MUST go through the
    configured SOCKS5h proxy. No silent fallback to direct connection;
@@ -82,6 +86,12 @@ A file is claimed once, with a short grace period, then deleted.
     AND trust_proxy=false AND socket peer is loopback AND no proxy headers
     present). Origin header must match Host header. Never set CORS allow
     headers on /admin/*.
+12. Password-protected drops: the sender MUST optionally wrap the DEK
+    with Argon2id(password, salt) + AES-256-GCM per `docs/FORMAT.md §8`.
+    The receiver MUST unwrap before any claim request. Wrong password
+    MUST NOT burn the drop (no claim on unwrap failure). Error message
+    MUST be generic (`"invalid password or corrupted link"`) — no oracle
+    distinguishing wrong password from tampered ciphertext.
 
 ## Testing standards
 - Crypto and relay modules: >= 80% line coverage, known-answer vectors.
