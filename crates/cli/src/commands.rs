@@ -111,7 +111,7 @@ pub struct CancelOptions {
     pub json: bool,
 }
 
-pub fn run_send(opts: SendOptions, interrupted: &AtomicBool) -> Result<(), CliError> {
+pub fn run_send(mut opts: SendOptions, interrupted: &AtomicBool) -> Result<(), CliError> {
     if opts.batch_size == Some(0) {
         return Err(CliError::Usage("--batch-size must be >= 1".to_string()));
     }
@@ -123,7 +123,7 @@ pub fn run_send(opts: SendOptions, interrupted: &AtomicBool) -> Result<(), CliEr
 
     // Resolve optional password locally BEFORE any network call.
     let password = resolve_explicit_password(
-        opts.password.as_deref(),
+        &mut opts.password,
         opts.password_file.as_deref(),
         opts.password_stdin,
     )?;
@@ -857,7 +857,7 @@ fn read_value_or_file(arg: &str) -> Result<String, CliError> {
     }
 }
 
-pub fn run_receive(opts: ReceiveOptions, interrupted: &AtomicBool) -> Result<(), CliError> {
+pub fn run_receive(mut opts: ReceiveOptions, interrupted: &AtomicBool) -> Result<(), CliError> {
     if opts.batch_size == Some(0) {
         return Err(CliError::Usage("--batch-size must be >= 1".to_string()));
     }
@@ -877,7 +877,7 @@ pub fn run_receive(opts: ReceiveOptions, interrupted: &AtomicBool) -> Result<(),
         FragmentKey::Unprotected(d) => d,
         FragmentKey::Protected { salt, wrapped_dek } => {
             let pw = if let Some(explicit) = resolve_explicit_password(
-                opts.password.as_deref(),
+                &mut opts.password,
                 opts.password_file.as_deref(),
                 opts.password_stdin,
             )? {
@@ -1533,15 +1533,16 @@ fn strip_one_trailing_newline(s: &mut String) {
 }
 
 fn resolve_explicit_password(
-    password: Option<&str>,
+    password: &mut Option<String>,
     password_file: Option<&Path>,
     password_stdin: bool,
 ) -> Result<Option<Zeroizing<String>>, CliError> {
-    if let Some(pw) = password {
+    if let Some(pw) = password.take() {
+        let pw = Zeroizing::new(pw);
         if pw.is_empty() {
             return Err(CliError::Usage("password must not be empty".to_string()));
         }
-        return Ok(Some(Zeroizing::new(pw.to_string())));
+        return Ok(Some(pw));
     }
     if let Some(path) = password_file {
         let mut raw = Zeroizing::new(

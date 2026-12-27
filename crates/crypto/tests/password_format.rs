@@ -7,6 +7,7 @@ use nulldrop_crypto::password::{
     wrap_dek_with_password_and_salt, PasswordError, ARGON2_M_COST_KIB, ARGON2_P_COST,
     ARGON2_T_COST, SALT_LEN, WRAPPED_DEK_LEN,
 };
+use zeroize::Zeroizing;
 
 #[test]
 fn kat_argon2id_rfc9106() {
@@ -47,11 +48,27 @@ fn kat_argon2id_rfc9106() {
 #[test]
 fn derive_wrapping_key_is_deterministic() {
     let salt = [0x42u8; SALT_LEN];
-    let (k1, n1) = derive_wrapping_key(b"correct horse battery staple", &salt).unwrap();
-    let (k2, n2) = derive_wrapping_key(b"correct horse battery staple", &salt).unwrap();
+    let (k1, n1): (Zeroizing<[u8; 32]>, Zeroizing<[u8; 12]>) =
+        derive_wrapping_key(b"correct horse battery staple", &salt).unwrap();
+    let (k2, n2): (Zeroizing<[u8; 32]>, Zeroizing<[u8; 12]>) =
+        derive_wrapping_key(b"correct horse battery staple", &salt).unwrap();
     assert_eq!(*k1, *k2);
-    assert_eq!(n1, n2);
+    assert_eq!(*n1, *n2);
+    assert_eq!(n1.len(), 12);
     assert_ne!(*k1, [0u8; 32]);
+}
+
+#[test]
+fn derive_wrapping_key_zeroizing_nonce_differs_across_salts() {
+    let salt1 = [0x01u8; SALT_LEN];
+    let salt2 = [0x02u8; SALT_LEN];
+    let (_k1, n1): (Zeroizing<[u8; 32]>, Zeroizing<[u8; 12]>) =
+        derive_wrapping_key(b"same-password", &salt1).unwrap();
+    let (_k2, n2): (Zeroizing<[u8; 32]>, Zeroizing<[u8; 12]>) =
+        derive_wrapping_key(b"same-password", &salt2).unwrap();
+    assert_eq!(n1.len(), 12);
+    assert_eq!(n2.len(), 12);
+    assert_ne!(*n1, *n2);
 }
 
 #[test]

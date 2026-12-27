@@ -1312,6 +1312,14 @@ function initSendView(client: RelayClient): void {
     }
   };
 
+  let lastSentPassword: string | null = null;
+  const clearLastSentPassword = () => {
+    lastSentPassword = null;
+    if (sendPasswordWarning) {
+      hide(sendPasswordWarning);
+    }
+  };
+
   if (tabAdmin && adminView) {
     tabAdmin.addEventListener("click", async () => {
       if (currentCapabilities.admin_auth_required && adminToken === null) {
@@ -1321,6 +1329,7 @@ function initSendView(client: RelayClient): void {
         }
         adminToken = entered.trim();
       }
+      clearLastSentPassword();
       setActiveTab("admin");
       hide(sendView);
       hide(receiveInfoView);
@@ -1477,6 +1486,7 @@ function initSendView(client: RelayClient): void {
   });
 
   tabReceive.addEventListener("click", () => {
+    clearLastSentPassword();
     setActiveTab("receive");
     hide(sendView);
     if (adminView) hide(adminView);
@@ -1494,7 +1504,6 @@ function initSendView(client: RelayClient): void {
   let abortController: AbortController | null = null;
   let activeDropId: string | null = null;
   let lastQrSvg: string | null = null;
-  let lastSentPassword: string | null = null;
 
   if (sendPasswordInput && sendPasswordToggle) {
     sendPasswordToggle.addEventListener("click", () => {
@@ -1608,7 +1617,7 @@ function initSendView(client: RelayClient): void {
     shareUrlInput.value = "";
     qrContainer.textContent = "";
     lastQrSvg = null;
-    lastSentPassword = null;
+    clearLastSentPassword();
     currentDropExpiresAt = null;
     if (sendPasswordInput) {
       sendPasswordInput.value = "";
@@ -1617,9 +1626,6 @@ function initSendView(client: RelayClient): void {
     if (sendPasswordToggle) {
       sendPasswordToggle.textContent = "Show";
       sendPasswordToggle.setAttribute("aria-label", "Show password");
-    }
-    if (sendPasswordWarning) {
-      hide(sendPasswordWarning);
     }
     setSelectedFile(null);
     hide(uploadResult);
@@ -1670,15 +1676,15 @@ function initSendView(client: RelayClient): void {
           : undefined;
       if (sendPasswordInput) {
         sendPasswordInput.value = "";
+        sendPasswordInput.type = "password";
         sendPasswordInput.disabled = true;
       }
       if (sendPasswordToggle) {
+        sendPasswordToggle.textContent = "Show";
+        sendPasswordToggle.setAttribute("aria-label", "Show password");
         sendPasswordToggle.disabled = true;
       }
-      lastSentPassword = null;
-      if (sendPasswordWarning) {
-        hide(sendPasswordWarning);
-      }
+      clearLastSentPassword();
 
       const activeLicense =
         licenseSection && !licenseSection.hidden && licenseInput

@@ -39,12 +39,16 @@ fn build_aad(salt: &[u8; SALT_LEN]) -> [u8; AAD_LEN] {
     aad
 }
 
+/// Derived AES-256-GCM wrapping key (32 bytes) and nonce (12 bytes), both
+/// zeroized on drop.
+pub type WrappingKeyAndNonce = (Zeroizing<[u8; 32]>, Zeroizing<[u8; 12]>);
+
 /// Derive wrapping key (32 bytes) + AEAD nonce (12 bytes) from password and salt
 /// using Argon2id (`m = 65536 KiB`, `t = 3`, `p = 4`, `outlen = 44`).
 pub fn derive_wrapping_key(
     password: &[u8],
     salt: &[u8; SALT_LEN],
-) -> Result<(Zeroizing<[u8; 32]>, [u8; 12]), PasswordError> {
+) -> Result<WrappingKeyAndNonce, PasswordError> {
     let params = Params::new(
         ARGON2_M_COST_KIB,
         ARGON2_T_COST,
@@ -61,7 +65,7 @@ pub fn derive_wrapping_key(
 
     let mut key = Zeroizing::new([0u8; 32]);
     key.copy_from_slice(&out[..32]);
-    let mut nonce = [0u8; 12];
+    let mut nonce = Zeroizing::new([0u8; 12]);
     nonce.copy_from_slice(&out[32..44]);
     Ok((key, nonce))
 }
@@ -90,7 +94,7 @@ pub fn wrap_dek_with_password_and_salt(
 
     let ct = cipher
         .encrypt(
-            Nonce::from_slice(&nonce_bytes),
+            Nonce::from_slice(nonce_bytes.as_ref()),
             Payload {
                 msg: dek.as_slice(),
                 aad: &aad,
@@ -119,7 +123,7 @@ pub fn unwrap_dek_with_password(
     let pt = Zeroizing::new(
         cipher
             .decrypt(
-                Nonce::from_slice(&nonce_bytes),
+                Nonce::from_slice(nonce_bytes.as_ref()),
                 Payload {
                     msg: wrapped.as_slice(),
                     aad: &aad,
