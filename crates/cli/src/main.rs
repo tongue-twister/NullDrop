@@ -63,7 +63,8 @@ EXAMPLES:
       --password-file ~/.nulldrop-pw -o report.pdf
 
   Receive with URL from stdin (avoids shell history):
-    Get-Clipboard | nulldrop receive -
+    # Read URL from stdin (pipe from a file, clipboard, or password manager)
+    printf '%s\\n' \"$URL\" | nulldrop receive -
 
   Force overwrite an existing output file:
     nulldrop receive <url> -o out.bin --force";

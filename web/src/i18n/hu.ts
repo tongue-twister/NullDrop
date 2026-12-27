@@ -10,7 +10,6 @@ export const hu: Record<MessageKey, string> = {
   "header.nav_aria": "Fő navigáció",
   "header.tab.send": "Küldés",
   "header.tab.receive": "Fogadás",
-  "header.tab.admin": "Admin",
   "header.language.toggle": "Nyelv",
 
   "clearnet.banner.prefix":

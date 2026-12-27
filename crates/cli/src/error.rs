@@ -265,3 +265,23 @@ pub fn format_json_error(err: &CliError) -> String {
         r#"{"ok":false,"error":{"code":"GENERAL_ERROR","message":"error"}}"#.to_string()
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crypto_error_hint_is_identical_across_inner_messages() {
+        let pw_err = CliError::Crypto("invalid password or corrupted link".to_string());
+        let stream_err = CliError::Crypto(NON_ORACLE_CRYPTO_MSG.to_string());
+
+        assert_eq!(pw_err.exit_code(), EXIT_CRYPTO);
+        assert_eq!(stream_err.exit_code(), EXIT_CRYPTO);
+        assert_eq!(pw_err.error_code_str(), "CRYPTO_ERROR");
+        assert_eq!(stream_err.error_code_str(), "CRYPTO_ERROR");
+
+        let pw_hint = pw_err.hint().expect("crypto hint must be present");
+        let stream_hint = stream_err.hint().expect("crypto hint must be present");
+        assert_eq!(pw_hint, stream_hint);
+    }
+}

@@ -7,6 +7,9 @@ use std::net::TcpListener;
 use std::process::Command;
 use std::thread;
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use nulldrop_crypto::password::wrap_dek_with_password;
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -268,6 +271,18 @@ fn after_help_in_start_output() {
 }
 
 #[test]
+fn after_help_in_cancel_output() {
+    let out = Command::new(CLI_BIN)
+        .args(["cancel", "--help"])
+        .output()
+        .expect("cancel --help");
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("EXAMPLES:"), "stdout={stdout}");
+    assert!(stdout.contains("nulldrop cancel"), "stdout={stdout}");
+}
+
+#[test]
 fn after_help_in_license_output() {
     let out = Command::new(CLI_BIN)
         .args(["license", "--help"])
@@ -301,4 +316,109 @@ fn license_subcommand_error_format() {
         "stderr={stderr}"
     );
     assert!(stderr.contains("hint:"), "expected hint in stderr={stderr}");
+}
+
+#[test]
+fn crypto_error_hint_identical_across_failure_modes() {
+    let dek = [0x42u8; 32];
+    let correct_pw = "correct-horse-battery-staple";
+    let (salt, wrapped) =
+        wrap_dek_with_password(correct_pw.as_bytes(), &dek).expect("wrap_dek_with_password");
+
+    let mut tampered_salt = salt;
+    tampered_salt[0] ^= 0x01;
+
+    let mut tampered_wrapped = wrapped;
+    tampered_wrapped[0] ^= 0x01;
+
+    let make_url = |s: &[u8], w: &[u8]| {
+        format!(
+            "http://127.0.0.1:1/d/AAAAAAAAAAAAAAAAAAAAAA#p1.{}.{}",
+            URL_SAFE_NO_PAD.encode(s),
+            URL_SAFE_NO_PAD.encode(w)
+        )
+    };
+
+    let cases = [
+        (
+            "wrong_password",
+            make_url(&salt, &wrapped),
+            "wrong-password",
+        ),
+        (
+            "tampered_salt",
+            make_url(&tampered_salt, &wrapped),
+            correct_pw,
+        ),
+        (
+            "tampered_wrapped_dek",
+            make_url(&salt, &tampered_wrapped),
+            correct_pw,
+        ),
+    ];
+
+    let mut human_errors = Vec::new();
+    let mut human_hints = Vec::new();
+    let mut json_messages = Vec::new();
+    let mut json_hints = Vec::new();
+
+    for (label, url, pw) in &cases {
+        // Human mode
+        let out = Command::new(CLI_BIN)
+            .args(["receive", url, "--password", pw, "--no-resume"])
+            .output()
+            .expect("run receive human");
+        assert_eq!(out.status.code(), Some(4), "{label}: expected exit 4");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let err_line = stderr
+            .lines()
+            .find(|l| l.starts_with("error: "))
+            .unwrap_or_else(|| panic!("{label}: missing error line in stderr={stderr}"));
+        let hint_line = stderr
+            .lines()
+            .find(|l| l.starts_with("hint: "))
+            .unwrap_or_else(|| panic!("{label}: missing hint line in stderr={stderr}"));
+        human_errors.push(err_line.to_string());
+        human_hints.push(hint_line.to_string());
+
+        // JSON mode
+        let out_json = Command::new(CLI_BIN)
+            .args(["--json", "receive", url, "--password", pw, "--no-resume"])
+            .output()
+            .expect("run receive --json");
+        assert_eq!(
+            out_json.status.code(),
+            Some(4),
+            "{label} (json): expected exit 4"
+        );
+        let v: Value = serde_json::from_slice(&out_json.stderr)
+            .unwrap_or_else(|e| panic!("{label}: invalid json stderr: {e}"));
+        assert_eq!(v["ok"], false, "{label}");
+        assert_eq!(v["error"]["code"], "CRYPTO_ERROR", "{label}");
+        let msg = v["error"]["message"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{label}: missing error.message"));
+        let hint = v["error"]["hint"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{label}: missing error.hint"));
+        json_messages.push(msg.to_string());
+        json_hints.push(hint.to_string());
+    }
+
+    assert!(
+        human_errors.windows(2).all(|w| w[0] == w[1]),
+        "human error lines diverged: {human_errors:?}"
+    );
+    assert!(
+        human_hints.windows(2).all(|w| w[0] == w[1]),
+        "human hint lines diverged: {human_hints:?}"
+    );
+    assert!(
+        json_messages.windows(2).all(|w| w[0] == w[1]),
+        "json error.message diverged: {json_messages:?}"
+    );
+    assert!(
+        json_hints.windows(2).all(|w| w[0] == w[1]),
+        "json error.hint diverged: {json_hints:?}"
+    );
 }

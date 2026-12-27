@@ -8,7 +8,6 @@ export const en = {
   "header.nav_aria": "Primary navigation",
   "header.tab.send": "Send",
   "header.tab.receive": "Receive",
-  "header.tab.admin": "Admin",
   "header.language.toggle": "Language",
 
   "clearnet.banner.prefix": "This relay is not served over Tor (.onion). For strong anonymity, use ",
