@@ -223,7 +223,7 @@ Phase specifications and security review checklists live in [`harness/`](harness
 
 ## Development
 
-See [`AGENTS.md`](AGENTS.md) for build/test commands, non-negotiable security rules, and testing standards, and [`BOOTSTRAP.md`](BOOTSTRAP.md) for the architecture and phase plan. Building the single binary from source is described in [`docs/INSTALL.md`](docs/INSTALL.md#from-source).
+See [`AGENTS.md`](AGENTS.md) for build/test commands, non-negotiable security rules, and testing standards, and [`BOOTSTRAP.md`](BOOTSTRAP.md) for the architecture and phase plan. Building the single binary from source is described in [`docs/INSTALL.md`](docs/INSTALL.md#from-source). For pre-launch hardening results (fuzz tests, resilience, load test, upgrade path, and threat-model audit), see [`docs/HARDENING.md`](docs/HARDENING.md).
 
 ```sh
 cargo test --workspace
