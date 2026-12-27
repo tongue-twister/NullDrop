@@ -162,14 +162,12 @@ test("10 MB round-trip SHA-256 match, UI SHA-256 display, copy/QR feedback, zero
     "script-src 'self' 'wasm-unsafe-eval'"
   );
 
-  // Assert exact CSP meta tag (includes font-src 'self') and hero h1
+  // Assert exact CSP meta tag (includes font-src 'self') and plain noun heading
   const cspMeta = await senderPage
     .locator('meta[http-equiv="Content-Security-Policy"]')
     .getAttribute("content");
   expect(cspMeta).toBe(EXPECTED_CSP_META);
-  await expect(senderPage.locator("h1").first()).toContainText(
-    "One-time encrypted drop"
-  );
+  await expect(senderPage.locator("h1").first()).toContainText("Send");
   // Clearnet banner MUST stay hidden on loopback relay (127.0.0.1 / localhost)
   await expect(senderPage.locator("#clearnet-banner")).toHaveAttribute(
     "hidden",
@@ -184,7 +182,7 @@ test("10 MB round-trip SHA-256 match, UI SHA-256 display, copy/QR feedback, zero
   // Verify Receive tab info card and return to Send tab
   await senderPage.click("#tab-receive");
   await expect(senderPage.locator("#receive-info-view")).toContainText(
-    "Open a NullDrop link to receive a file"
+    "Open a NullDrop link"
   );
   await senderPage.click("#tab-send");
 
@@ -208,7 +206,7 @@ test("10 MB round-trip SHA-256 match, UI SHA-256 display, copy/QR feedback, zero
 
   // Copy button feedback
   await senderPage.click("#copy-url-btn");
-  await expect(senderPage.locator("#copy-url-btn")).toHaveText("Copied ✓");
+  await expect(senderPage.locator("#copy-url-btn")).toHaveText("Copied");
 
   // v1.6.0 send-warning box: visible after upload with TTL + loopback options + copy feedback
   await expect(senderPage.locator("#send-warning")).toBeVisible();
@@ -217,7 +215,7 @@ test("10 MB round-trip SHA-256 match, UI SHA-256 display, copy/QR feedback, zero
   );
   await expect(senderPage.locator("#send-warning-options")).toBeVisible();
   await senderPage.click("#copy-bg-cmd");
-  await expect(senderPage.locator("#copy-bg-cmd")).toHaveText("Copied ✓");
+  await expect(senderPage.locator("#copy-bg-cmd")).toHaveText("Copied");
 
   // QR SVG download button triggers download
   const qrDlPromise = senderPage.waitForEvent("download");
@@ -283,7 +281,7 @@ test("10 MB round-trip SHA-256 match, UI SHA-256 display, copy/QR feedback, zero
 
   // Copy hash button feedback
   await recvPage.click("#copy-hash-btn");
-  await expect(recvPage.locator("#copy-hash-btn")).toHaveText("Copied ✓");
+  await expect(recvPage.locator("#copy-hash-btn")).toHaveText("Copied");
 
   const actualSha256 = createHash("sha256")
     .update(readFileSync(savedPath))
@@ -301,7 +299,7 @@ test("10 MB round-trip SHA-256 match, UI SHA-256 display, copy/QR feedback, zero
     }
   }
 
-  // --- 4. Second visit after real DELETE -> real 404 -> "Link expired." ---
+  // --- 4. Second visit after real DELETE -> real 404 -> expired error ---
   const revisitCtx = await browser.newContext();
   await revisitCtx.addInitScript(() => {
     delete (window as unknown as Record<string, unknown>).showSaveFilePicker;
@@ -310,11 +308,11 @@ test("10 MB round-trip SHA-256 match, UI SHA-256 display, copy/QR feedback, zero
   await revisitPage.goto(shareUrl);
   await revisitPage.click("#claim-btn");
   await expect(revisitPage.locator("#result-error")).toContainText(
-    "Link expired"
+    "This drop is no longer available."
   );
   await revisitCtx.close();
 
-  // --- 5. Route-intercepted 410 DROP_GONE on claim -> "Link expired." (no sleep) ---
+  // --- 5. Route-intercepted 410 DROP_GONE on claim -> expired error (no sleep) ---
   const goneCtx = await browser.newContext();
   await goneCtx.addInitScript(() => {
     delete (window as unknown as Record<string, unknown>).showSaveFilePicker;
@@ -333,7 +331,10 @@ test("10 MB round-trip SHA-256 match, UI SHA-256 display, copy/QR feedback, zero
   });
   await gonePage.goto(shareUrl);
   await gonePage.click("#claim-btn");
-  await expect(gonePage.locator("#result-error")).toContainText("Link expired");
+  await expect(gonePage.locator("#result-error")).toContainText(
+    "This drop is no longer available."
+  );
+  await expect(gonePage.locator("#result-error-code")).toHaveText("410");
   await goneCtx.close();
 });
 
@@ -413,9 +414,9 @@ test("mobile viewports (375x667 and 320x568) render cleanly with no horizontal o
     const ctx = await browser.newContext({ viewport: vp });
     const page = await ctx.newPage();
     await page.goto(`${baseUrl}/`);
-    await expect(page.locator(".hero__title")).toBeVisible();
+    await expect(page.locator("#send-view .view-title")).toBeVisible();
     await expect(page.locator("#drop-zone")).toBeVisible();
-    await expect(page.locator(".trust-bar")).toBeVisible();
+    await expect(page.locator("#send-btn")).toBeVisible();
 
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth > window.innerWidth
@@ -585,7 +586,7 @@ test("admin_panel_full_flow_keygen_issue_config_and_drops", async ({
   // Open Admin panel
   await page.click("#tab-admin");
   await expect(page.locator("#admin-view")).toBeVisible();
-  await expect(page.locator("#admin-status-grid")).toContainText("1.12.0");
+  await expect(page.locator("#admin-status-grid")).toContainText("1.13.0");
 
   // Drops list shows the uploaded entry (16-char hex prefix)
   await expect(page.locator("#admin-drops-tbody tr").first()).toContainText(
@@ -924,7 +925,7 @@ test("v1.10.0 language_toggle_switches_ui and reload re-detects without storage"
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
   await expect(page.locator("#tab-send")).toHaveText("Send");
   await expect(page.locator("#tab-receive")).toHaveText("Receive");
-  await expect(page.locator("#send-btn")).toHaveText("Encrypt & upload");
+  await expect(page.locator("#send-btn")).toHaveText("Encrypt and upload");
 
   // Click HU toggle -> UI switches to Hungarian
   await page.click("#lang-hu");
@@ -961,9 +962,7 @@ test("v1.10.0 hungarian_locale_auto_detect opens directly in Hungarian", async (
   await expect(page.locator("html")).toHaveAttribute("lang", "hu");
   await expect(page.locator("#tab-send")).toHaveText("Küldés");
   await expect(page.locator("#tab-receive")).toHaveText("Fogadás");
-  await expect(page.locator("h1").first()).toHaveText(
-    "Egyszeri titkosított fájlküldés"
-  );
+  await expect(page.locator("h1").first()).toHaveText("Küldés");
 
   // Switch to EN manually
   await page.click("#lang-en");
@@ -1011,7 +1010,7 @@ test("v1.11.0 multi_file_upload_two_files creates two independent downloadable d
 
   // Copy all button feedback
   await page.click("#copy-all-links-btn");
-  await expect(page.locator("#copy-all-links-btn")).toHaveText("Copied all ✓");
+  await expect(page.locator("#copy-all-links-btn")).toHaveText("Copied all");
 
   await ctx.close();
 
@@ -1215,7 +1214,7 @@ test("v1.11.0 multi_file_password_warning_shown and dynamic i18n toggle re-trans
   ).toHaveText("Feltöltve");
   await expect(
     page.locator("#upload-result-rows .btn--primary").first()
-  ).toHaveText("Másolás");
+  ).toHaveText("Link másolása");
   await expect(page.locator("#copy-all-links-btn")).toHaveText(
     "Összes link másolása"
   );

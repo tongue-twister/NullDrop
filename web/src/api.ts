@@ -332,7 +332,9 @@ export class RelayClient {
     this.origin = origin;
   }
 
-  public async getCapabilities(): Promise<Capabilities> {
+  public async getCapabilities(
+    onReachability?: (reachable: boolean) => void
+  ): Promise<Capabilities> {
     const url = buildApiUrl(this.origin, "/v1/capabilities");
     try {
       const resp = await fetch(url, {
@@ -341,6 +343,7 @@ export class RelayClient {
         referrerPolicy: "no-referrer",
         cache: "no-store",
       });
+      onReachability?.(true);
       if (!resp.ok) {
         return { ...DEFAULT_CAPABILITIES };
       }
@@ -350,6 +353,7 @@ export class RelayClient {
       }
       return env.data;
     } catch {
+      onReachability?.(false);
       return { ...DEFAULT_CAPABILITIES };
     }
   }
@@ -661,6 +665,7 @@ export class RelayClient {
 export interface ErrorUx {
   title: string;
   detail: string;
+  code?: string;
 }
 
 export function mapErrorToUx(
@@ -668,6 +673,7 @@ export function mapErrorToUx(
   context: "send" | "receive"
 ): ErrorUx {
   if (err instanceof RelayHttpError) {
+    const statusCode = err.status > 0 ? String(err.status) : err.code;
     if (context === "receive") {
       if (
         err.status === 410 ||
@@ -677,12 +683,14 @@ export function mapErrorToUx(
         return {
           title: t("error.expired"),
           detail: t("error.expired_detail"),
+          code: statusCode,
         };
       }
       if (err.status === 409 && err.code === "DROP_NOT_READY") {
         return {
           title: t("error.not_ready"),
           detail: t("error.not_ready_detail"),
+          code: statusCode,
         };
       }
     }
@@ -694,6 +702,7 @@ export function mapErrorToUx(
             ? t("error.rate_limited_secs", { seconds: err.retryAfterSecs })
             : t("error.rate_limited"),
           detail: t("error.rate_limited_detail"),
+          code: statusCode,
         };
       case "CHUNK_TOO_LARGE":
       case "DROP_TOO_LARGE":
@@ -702,48 +711,57 @@ export function mapErrorToUx(
             ? err.message
             : t("error.too_large"),
           detail: t("error.too_large_detail"),
+          code: statusCode,
         };
       case "STORAGE_FULL":
         return {
           title: t("error.storage_full"),
           detail: t("error.storage_full_detail"),
+          code: statusCode,
         };
       case "DROP_FINALIZED":
       case "CHUNK_OUT_OF_ORDER":
         return {
           title: t("error.upload_interrupted"),
           detail: t("error.upload_interrupted_detail"),
+          code: statusCode,
         };
       case "POW_EXPIRED":
       case "POW_INVALID":
         return {
           title: t("error.pow_failed"),
           detail: t("error.pow_failed_detail"),
+          code: statusCode,
         };
       case "LICENSE_REQUIRED":
         return {
           title: t("error.license_required"),
           detail: t("error.license_required_detail"),
+          code: statusCode,
         };
       case "LICENSE_INVALID":
         return {
           title: t("error.license_invalid"),
           detail: t("error.license_invalid_detail"),
+          code: statusCode,
         };
       case "LICENSE_EXPIRED":
         return {
           title: t("error.license_expired"),
           detail: t("error.license_expired_detail"),
+          code: statusCode,
         };
       case "LICENSE_NOT_YET_VALID":
         return {
           title: t("error.license_not_yet_valid"),
           detail: t("error.license_not_yet_valid_detail"),
+          code: statusCode,
         };
       case "LICENSE_USED":
         return {
           title: t("error.license_used"),
           detail: t("error.license_used_detail"),
+          code: statusCode,
         };
       case "CHUNK_NOT_FOUND":
       case "INTERNAL_ERROR":
@@ -751,29 +769,34 @@ export function mapErrorToUx(
           title: t("error.relay"),
           detail:
             context === "receive" ? t("error.relay_detail") : t("error.retry"),
+          code: statusCode,
         };
       case "NETWORK_ERROR":
         return {
           title: t("error.network"),
           detail: t("error.network_detail"),
+          code: "network",
         };
       default:
         if (context === "receive" && (err.status === 404 || err.status === 410)) {
           return {
             title: t("error.expired"),
             detail: t("error.expired_detail"),
+            code: statusCode,
           };
         }
         return {
           title: t("error.relay"),
           detail:
             context === "receive" ? t("error.relay_detail") : t("error.retry"),
+          code: statusCode,
         };
     }
   }
   return {
     title: t("error.decryption_failed"),
     detail: t("error.decryption_failed_detail"),
+    code: "decrypt",
   };
 }
 

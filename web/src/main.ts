@@ -197,6 +197,109 @@ function setProgress(
   labelEl.textContent = label;
 }
 
+function renderTextWithAccentHash(el: HTMLElement, text: string): void {
+  el.textContent = "";
+  const parts = text.split("#");
+  parts.forEach((part, idx) => {
+    if (idx > 0) {
+      const hashSpan = document.createElement("span");
+      hashSpan.className = "url-hash-glyph";
+      hashSpan.textContent = "#";
+      el.appendChild(hashSpan);
+    }
+    if (part.length > 0) {
+      el.appendChild(document.createTextNode(part));
+    }
+  });
+}
+
+function renderSplitUrl(
+  container: HTMLElement,
+  basePart: string,
+  fragmentPart: string,
+  isProtected: boolean
+): void {
+  container.textContent = "";
+
+  const left = document.createElement("div");
+  left.className = "split-url__left";
+  const leftVal = document.createElement("p");
+  leftVal.className = "split-url__value";
+  leftVal.textContent = basePart;
+  const leftCap = document.createElement("p");
+  leftCap.className = "split-url__caption";
+  leftCap.dataset.i18n = "split_url.sent_to_relay";
+  leftCap.textContent = t("split_url.sent_to_relay");
+  left.appendChild(leftVal);
+  left.appendChild(leftCap);
+
+  const right = document.createElement("div");
+  right.className = "split-url__right";
+  const rightVal = document.createElement("p");
+  rightVal.className = "split-url__value";
+  const hashSpan = document.createElement("span");
+  hashSpan.className = "split-url__hash";
+  hashSpan.textContent = "#";
+  rightVal.appendChild(hashSpan);
+  rightVal.appendChild(document.createTextNode(fragmentPart));
+  const rightCap = document.createElement("p");
+  rightCap.className = "split-url__caption";
+  const capKey = isProtected
+    ? "split_url.password_locked"
+    : "split_url.never_sent";
+  rightCap.dataset.i18n = capKey;
+  rightCap.textContent = t(capKey);
+  right.appendChild(rightVal);
+  right.appendChild(rightCap);
+
+  container.appendChild(left);
+  container.appendChild(right);
+}
+
+let statusBusyCount = 0;
+let relayReachable = true;
+
+function updateRelayStatusUI(): void {
+  const pixel = document.getElementById("status-pixel");
+  const label = document.getElementById("relay-host-label");
+  const hostText =
+    typeof location !== "undefined"
+      ? location.host || location.hostname || "localhost"
+      : "localhost";
+  const isClearnet =
+    typeof location !== "undefined"
+      ? shouldShowClearnetBanner(location.hostname)
+      : false;
+
+  if (label) {
+    label.textContent = relayReachable
+      ? hostText
+      : `${hostText} (${t("header.relay.unreachable")})`;
+  }
+  if (pixel) {
+    pixel.classList.toggle("status-pixel--unreachable", !relayReachable);
+    pixel.classList.toggle(
+      "status-pixel--clearnet",
+      relayReachable && isClearnet
+    );
+    pixel.classList.toggle(
+      "status-pixel--local",
+      relayReachable && !isClearnet
+    );
+    pixel.classList.toggle("status-pixel--busy", statusBusyCount > 0);
+  }
+}
+
+function setStatusPixelBusy(busy: boolean): void {
+  statusBusyCount = Math.max(0, statusBusyCount + (busy ? 1 : -1));
+  updateRelayStatusUI();
+}
+
+function setRelayReachable(reachable: boolean): void {
+  relayReachable = reachable;
+  updateRelayStatusUI();
+}
+
 function createThroughputTracker(): {
   format: (doneBytes: number, totalBytes: number, force?: boolean) => string;
 } {
@@ -217,7 +320,7 @@ function createThroughputTracker(): {
         totalBytes > 0
           ? Math.min(100, Math.round((doneBytes / totalBytes) * 100))
           : 100;
-      return `${formatBytes(doneBytes)} / ${formatBytes(totalBytes)} · ${pct}% · ${lastRateText}`;
+      return `${formatBytes(doneBytes)} / ${formatBytes(totalBytes)} (${pct}%, ${lastRateText})`;
     },
   };
 }
@@ -257,15 +360,25 @@ export function parseFragment(
   return parseReceiveLocation(pathname, hash);
 }
 
-export function showError(title: string, detail: string): void {
+export function showError(title: string, detail: string, code?: string): void {
   const resultSuccess = byId<HTMLElement>("result-success");
   const resultError = byId<HTMLElement>("result-error");
   const errorTitle = byId<HTMLElement>("result-error-title");
   const errorDetail = byId<HTMLElement>("result-error-detail");
+  const errorCode = document.getElementById("result-error-code");
 
   hide(resultSuccess);
   errorTitle.textContent = title;
-  errorDetail.textContent = detail;
+  renderTextWithAccentHash(errorDetail, detail);
+  if (errorCode) {
+    if (code) {
+      errorCode.textContent = code;
+      show(errorCode);
+    } else {
+      errorCode.textContent = "";
+      hide(errorCode);
+    }
+  }
   show(resultError);
 }
 
@@ -286,13 +399,20 @@ function solvePowInWorker(
   difficulty: number,
   signal?: AbortSignal
 ): Promise<number> {
+  setStatusPixelBusy(true);
   return new Promise<number>((resolve, reject) => {
     if (signal?.aborted) {
+      setStatusPixelBusy(false);
       reject(new DOMException("Aborted", "AbortError"));
       return;
     }
     const worker = new Worker("/assets/pow-worker.js", { type: "module" });
+    let settled = false;
     const cleanup = () => {
+      if (!settled) {
+        settled = true;
+        setStatusPixelBusy(false);
+      }
       signal?.removeEventListener("abort", onAbort);
       worker.terminate();
     };
@@ -325,13 +445,20 @@ function wrapDekInWorker(
   dek: Uint8Array,
   signal?: AbortSignal
 ): Promise<{ salt: Uint8Array; wrapped: Uint8Array }> {
+  setStatusPixelBusy(true);
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
+      setStatusPixelBusy(false);
       reject(new DOMException("Aborted", "AbortError"));
       return;
     }
     const worker = new Worker("/assets/kdf-worker.js", { type: "module" });
+    let settled = false;
     const cleanup = () => {
+      if (!settled) {
+        settled = true;
+        setStatusPixelBusy(false);
+      }
       signal?.removeEventListener("abort", onAbort);
       worker.terminate();
     };
@@ -373,9 +500,15 @@ function unwrapDekInWorker(
   salt: Uint8Array,
   wrapped: Uint8Array
 ): Promise<Uint8Array> {
+  setStatusPixelBusy(true);
   return new Promise((resolve, reject) => {
     const worker = new Worker("/assets/kdf-worker.js", { type: "module" });
+    let settled = false;
     const cleanup = () => {
+      if (!settled) {
+        settled = true;
+        setStatusPixelBusy(false);
+      }
       worker.terminate();
     };
     worker.onmessage = (
@@ -594,6 +727,7 @@ async function runUploadChunks(
   const tracker = createThroughputTracker();
 
   let keepSealerAlive = false;
+  setStatusPixelBusy(true);
   try {
     if (state.maxBatchChunks <= 1) {
       while (state.pendingSingle || !state.sealer.isDone()) {
@@ -813,6 +947,7 @@ async function runUploadChunks(
       expiresAt: state.expiresAt,
     };
   } finally {
+    setStatusPixelBusy(false);
     if (!keepSealerAlive) {
       state.sealer.free();
     }
@@ -830,6 +965,7 @@ export async function sendFile(
     capabilities?: Capabilities;
     password?: string;
     allowPause?: boolean;
+    omitFilename?: boolean;
   }
 ): Promise<SendFileOutcome> {
   const progressFill = byId<HTMLElement>("upload-progress-fill");
@@ -886,6 +1022,7 @@ export async function sendFile(
     );
     onActiveDropId(dropId);
 
+    const linkFilename = opts?.omitFilename ? undefined : file.name;
     let shareUrl: string;
     if (opts?.password && opts.password.length > 0) {
       progressLabel.textContent = t("progress.deriving_pw");
@@ -899,12 +1036,12 @@ export async function sendFile(
         dropId,
         salt,
         wrapped,
-        file.name
+        linkFilename
       );
       zeroize(salt);
       zeroize(wrapped);
     } else {
-      shareUrl = buildShareUrl(location.origin, dropId, keyBytes, file.name);
+      shareUrl = buildShareUrl(location.origin, dropId, keyBytes, linkFilename);
     }
     // Zeroize JS key buffer immediately after WASM init & share URL construction.
     zeroize(keyBytes);
@@ -992,6 +1129,7 @@ export async function receiveFile(
 
     show(progressWrap);
     setProgress(progressFill, progressLabel, 0, t("progress.claiming"));
+    setStatusPixelBusy(true);
 
     await ensureWasm();
 
@@ -1212,8 +1350,9 @@ export async function receiveFile(
     }
     hide(receiveWarning);
     const ux = mapErrorToUx(err, "receive");
-    showError(ux.title, ux.detail);
+    showError(ux.title, ux.detail, ux.code);
   } finally {
+    setStatusPixelBusy(false);
     if (sha) {
       sha.free();
       sha = null;
@@ -1255,6 +1394,9 @@ function initSendView(client: RelayClient): void {
   const sendPasswordToggle = document.getElementById(
     "send-password-toggle"
   ) as HTMLButtonElement | null;
+  const omitFilenameCheckbox = document.getElementById(
+    "omit-filename-checkbox"
+  ) as HTMLInputElement | null;
   const sendPasswordWarning = document.getElementById("send-password-warning");
   const sendCopyPasswordBtn = document.getElementById(
     "send-copy-password-btn"
@@ -1285,6 +1427,16 @@ function initSendView(client: RelayClient): void {
     "send-another-multi-btn"
   ) as HTMLButtonElement | null;
   const shareUrlInput = byId<HTMLInputElement>("share-url");
+  const shareUrlSplit = document.getElementById("share-url-split");
+  const receiptFileEl = document.getElementById("receipt-file");
+  const receiptSizeEl = document.getElementById("receipt-size");
+  const receiptExpiresRow = document.getElementById("receipt-expires-row");
+  const receiptExpiresEl = document.getElementById("receipt-expires");
+  const toggleQrBtn = document.getElementById(
+    "toggle-qr-btn"
+  ) as HTMLButtonElement | null;
+  const qrWrapEl = document.getElementById("qr-wrap");
+  const qrPwCaptionEl = document.getElementById("qr-pw-caption");
   const copyUrlBtn = byId<HTMLButtonElement>("copy-url-btn");
   const copyBgCmdBtn = document.getElementById("copy-bg-cmd") as HTMLButtonElement | null;
   const copyDockerCmdBtn = document.getElementById("copy-docker-cmd") as HTMLButtonElement | null;
@@ -1293,6 +1445,7 @@ function initSendView(client: RelayClient): void {
   const sendAnotherBtn = byId<HTMLButtonElement>("send-another-btn");
   const sendError = byId<HTMLElement>("send-error");
   const sendErrorTitle = byId<HTMLElement>("send-error-title");
+  const sendErrorCode = document.getElementById("send-error-code");
   const sendErrorDetail = byId<HTMLElement>("send-error-detail");
   const licenseSection = document.getElementById("license-section");
   const licenseInput = document.getElementById("license-input") as HTMLInputElement | null;
@@ -1302,7 +1455,23 @@ function initSendView(client: RelayClient): void {
   let currentCapabilities: Capabilities = { ...DEFAULT_CAPABILITIES };
   let currentTtlSecs: number | undefined;
   let lastDropExpiresAt: string | null = null;
+  let lastReceiptFileName: string | null = null;
   let activeMultiFileNotice: "license" | "cap" | null = null;
+
+  const showSendError = (title: string, detail: string, code?: string) => {
+    sendErrorTitle.textContent = title;
+    renderTextWithAccentHash(sendErrorDetail, detail);
+    if (sendErrorCode) {
+      if (code) {
+        sendErrorCode.textContent = code;
+        show(sendErrorCode);
+      } else {
+        sendErrorCode.textContent = "";
+        hide(sendErrorCode);
+      }
+    }
+    show(sendError);
+  };
 
   const populateTtlOptions = (maxSecs: number) => {
     if (!ttlSelector) return;
@@ -1356,10 +1525,26 @@ function initSendView(client: RelayClient): void {
     if (sendWarnBox && !sendWarnBox.hidden) {
       showSendWarning(lastDropExpiresAt);
     }
+    if (receiptExpiresEl && lastDropExpiresAt) {
+      receiptExpiresEl.textContent = formatExpiryRelative(lastDropExpiresAt).text;
+    }
+    if (receiptFileEl && lastReceiptFileName === null && !uploadResult.classList.contains("hidden")) {
+      receiptFileEl.textContent = t("send.receipt.unnamed");
+    }
+    if (toggleQrBtn && qrWrapEl) {
+      const qrHidden = qrWrapEl.classList.contains("hidden");
+      toggleQrBtn.dataset.i18n = qrHidden
+        ? "send.success.show_qr"
+        : "send.success.hide_qr";
+      toggleQrBtn.textContent = t(
+        qrHidden ? "send.success.show_qr" : "send.success.hide_qr"
+      );
+    }
     if (selectedFiles.length > 1) {
       renderSelectedFiles();
     }
     renderMultifileNotice();
+    updateRelayStatusUI();
   });
 
   if (licenseInput && ttlSection && ttlSelector) {
@@ -1382,7 +1567,9 @@ function initSendView(client: RelayClient): void {
     });
   }
 
-  void client.getCapabilities().then((caps) => {
+  void client.getCapabilities((reachable) => {
+    setRelayReachable(reachable);
+  }).then((caps) => {
     currentCapabilities = caps;
     const showLicense =
       caps.require_license || caps.licensed_max_ttl_secs > caps.free_max_ttl_secs;
@@ -1819,6 +2006,7 @@ function initSendView(client: RelayClient): void {
     fileRemoveBtn.disabled = locked;
     if (sendPasswordInput) sendPasswordInput.disabled = locked;
     if (sendPasswordToggle) sendPasswordToggle.disabled = locked;
+    if (omitFilenameCheckbox) omitFilenameCheckbox.disabled = locked;
     if (locked) {
       dropZone.classList.add("drop-zone--disabled");
       dropZone.setAttribute("aria-disabled", "true");
@@ -1899,7 +2087,7 @@ function initSendView(client: RelayClient): void {
       header.className = "file-list__summary";
       header.textContent = `${t("send.multifile.label", {
         count: selectedFiles.length,
-      })} · ${t("send.multifile.total", { size: formatBytes(totalBytes) })}`;
+      })}, ${t("send.multifile.total", { size: formatBytes(totalBytes) })}`;
       fileListEl.appendChild(header);
 
       selectedFiles.forEach((file, idx) => {
@@ -1907,12 +2095,16 @@ function initSendView(client: RelayClient): void {
         row.className = "file-list__item";
         const info = document.createElement("div");
         info.className = "file-chip__info";
+        const indexEl = document.createElement("span");
+        indexEl.className = "file-chip__index";
+        indexEl.textContent = String(idx + 1).padStart(2, "0");
         const nameEl = document.createElement("span");
         nameEl.className = "file-chip__name";
         nameEl.textContent = file.name;
         const sizeEl = document.createElement("span");
         sizeEl.className = "file-chip__size";
         sizeEl.textContent = formatBytes(file.size);
+        info.appendChild(indexEl);
         info.appendChild(nameEl);
         info.appendChild(sizeEl);
 
@@ -2002,6 +2194,23 @@ function initSendView(client: RelayClient): void {
     void copyWithFeedback(shareUrlInput.value, copyUrlBtn, shareUrlInput);
   });
 
+  if (toggleQrBtn && qrWrapEl) {
+    toggleQrBtn.addEventListener("click", () => {
+      const willHide = !qrWrapEl.classList.contains("hidden");
+      if (willHide) {
+        hide(qrWrapEl);
+      } else {
+        show(qrWrapEl);
+      }
+      toggleQrBtn.dataset.i18n = willHide
+        ? "send.success.show_qr"
+        : "send.success.hide_qr";
+      toggleQrBtn.textContent = t(
+        willHide ? "send.success.show_qr" : "send.success.hide_qr"
+      );
+    });
+  }
+
   if (copyAllLinksBtn) {
     copyAllLinksBtn.addEventListener("click", async () => {
       if (lastMultiShareUrls.length === 0) return;
@@ -2050,13 +2259,26 @@ function initSendView(client: RelayClient): void {
     }
     if (pauseBanner) hide(pauseBanner);
     shareUrlInput.value = "";
+    if (shareUrlSplit) shareUrlSplit.textContent = "";
+    if (receiptFileEl) receiptFileEl.textContent = "";
+    if (receiptSizeEl) receiptSizeEl.textContent = "";
+    if (receiptExpiresEl) receiptExpiresEl.textContent = "";
+    if (receiptExpiresRow) hide(receiptExpiresRow);
+    if (qrPwCaptionEl) hide(qrPwCaptionEl);
+    if (qrWrapEl) show(qrWrapEl);
+    if (toggleQrBtn) {
+      toggleQrBtn.dataset.i18n = "send.success.hide_qr";
+      toggleQrBtn.textContent = t("send.success.hide_qr");
+    }
     qrContainer.textContent = "";
     lastQrSvg = null;
     lastMultiShareUrls = [];
+    lastReceiptFileName = null;
     if (uploadResultRows) uploadResultRows.textContent = "";
     if (uploadResultList) hide(uploadResultList);
     clearLastSentPassword();
     lastDropExpiresAt = null;
+    if (omitFilenameCheckbox) omitFilenameCheckbox.checked = false;
     if (sendPasswordInput) {
       sendPasswordInput.value = "";
       sendPasswordInput.type = "password";
@@ -2081,18 +2303,65 @@ function initSendView(client: RelayClient): void {
   }
 
   const finishSingleFileSuccess = (
+    file: File,
+    omitFilename: boolean,
     shareUrl: string,
     qrSvg: string,
     expiresAt: string | null,
     activePassword: string | undefined
   ) => {
     lastDropExpiresAt = expiresAt;
+    lastReceiptFileName = omitFilename ? null : file.name;
     shareUrlInput.value = shareUrl;
     lastQrSvg = qrSvg;
+
+    if (receiptFileEl) {
+      receiptFileEl.textContent = omitFilename
+        ? t("send.receipt.unnamed")
+        : file.name;
+    }
+    if (receiptSizeEl) {
+      receiptSizeEl.textContent = formatBytes(file.size);
+    }
+    if (receiptExpiresRow && receiptExpiresEl) {
+      if (expiresAt) {
+        receiptExpiresEl.textContent = formatExpiryRelative(expiresAt).text;
+        show(receiptExpiresRow);
+      } else {
+        receiptExpiresEl.textContent = "";
+        hide(receiptExpiresRow);
+      }
+    }
+
+    const hashIdx = shareUrl.indexOf("#");
+    if (shareUrlSplit && hashIdx >= 0) {
+      const basePart = shareUrl.slice(0, hashIdx);
+      const fragPart = shareUrl.slice(hashIdx + 1);
+      renderSplitUrl(
+        shareUrlSplit,
+        basePart,
+        fragPart,
+        fragPart.startsWith("p1.")
+      );
+    }
+
     if (activePassword && sendPasswordWarning) {
       lastSentPassword = activePassword;
       show(sendPasswordWarning);
     }
+    if (qrPwCaptionEl) {
+      if (activePassword) {
+        show(qrPwCaptionEl);
+      } else {
+        hide(qrPwCaptionEl);
+      }
+    }
+    if (qrWrapEl) show(qrWrapEl);
+    if (toggleQrBtn) {
+      toggleQrBtn.dataset.i18n = "send.success.hide_qr";
+      toggleQrBtn.textContent = t("send.success.hide_qr");
+    }
+
     const parser = new DOMParser();
     const svgDoc = parser.parseFromString(qrSvg, "image/svg+xml");
     qrContainer.textContent = "";
@@ -2141,6 +2410,8 @@ function initSendView(client: RelayClient): void {
       }
       activeDropId = null;
       finishSingleFileSuccess(
+        state.file,
+        !outcome.shareUrl.includes("&n="),
         outcome.shareUrl,
         outcome.qrSvg,
         outcome.expiresAt,
@@ -2152,9 +2423,7 @@ function initSendView(client: RelayClient): void {
         progressLabel.textContent = t("progress.cancelled");
       } else {
         const ux = mapErrorToUx(err, "send");
-        sendErrorTitle.textContent = ux.title;
-        sendErrorDetail.textContent = ux.detail;
-        show(sendError);
+        showSendError(ux.title, ux.detail, ux.code);
       }
     } finally {
       abortController = null;
@@ -2216,6 +2485,7 @@ function initSendView(client: RelayClient): void {
 
   const appendMultiResultRow = (
     file: File,
+    isProtected: boolean,
     res:
       | { ok: true; shareUrl: string; qrSvg: string }
       | { ok: false; title: string; detail: string }
@@ -2249,15 +2519,31 @@ function initSendView(client: RelayClient): void {
     row.appendChild(header);
 
     if (res.ok) {
-      const urlRow = document.createElement("div");
-      urlRow.className = "share-url-row";
+      const splitBox = document.createElement("div");
+      splitBox.className = "split-url";
+      const hashIdx = res.shareUrl.indexOf("#");
+      if (hashIdx >= 0) {
+        const basePart = res.shareUrl.slice(0, hashIdx);
+        const fragPart = res.shareUrl.slice(hashIdx + 1);
+        renderSplitUrl(
+          splitBox,
+          basePart,
+          fragPart,
+          fragPart.startsWith("p1.")
+        );
+      }
+
       const urlInput = document.createElement("input");
       urlInput.type = "text";
       urlInput.readOnly = true;
-      urlInput.className = "input input--mono";
+      urlInput.tabIndex = -1;
+      urlInput.className = "sr-only";
       urlInput.value = res.shareUrl;
       urlInput.dataset.i18nAriaLabel = "send.success.url_aria";
       urlInput.setAttribute("aria-label", t("send.success.url_aria"));
+
+      const actionsRow = document.createElement("div");
+      actionsRow.className = "upload-result__actions";
 
       const copyBtn = document.createElement("button");
       copyBtn.type = "button";
@@ -2275,19 +2561,36 @@ function initSendView(client: RelayClient): void {
       qrBtn.textContent = t("send.result.row_qr");
 
       const qrWrap = document.createElement("div");
-      qrWrap.className = "qr-container hidden";
+      qrWrap.className = "qr-wrap hidden";
+      const qrBox = document.createElement("div");
+      qrBox.className = "qr-container";
       const parser = new DOMParser();
       const svgDoc = parser.parseFromString(res.qrSvg, "image/svg+xml");
-      qrWrap.appendChild(document.importNode(svgDoc.documentElement, true));
+      qrBox.appendChild(document.importNode(svgDoc.documentElement, true));
+      qrWrap.appendChild(qrBox);
+      if (isProtected) {
+        const cap = document.createElement("p");
+        cap.className = "qr-caption";
+        cap.dataset.i18n = "send.success.qr_pw_caption";
+        cap.textContent = t("send.success.qr_pw_caption");
+        qrWrap.appendChild(cap);
+      }
 
       qrBtn.addEventListener("click", () => {
-        qrWrap.classList.toggle("hidden");
+        const hiddenNow = qrWrap.classList.toggle("hidden");
+        qrBtn.dataset.i18n = hiddenNow
+          ? "send.result.row_qr"
+          : "send.success.hide_qr";
+        qrBtn.textContent = t(
+          hiddenNow ? "send.result.row_qr" : "send.success.hide_qr"
+        );
       });
 
-      urlRow.appendChild(urlInput);
-      urlRow.appendChild(copyBtn);
-      urlRow.appendChild(qrBtn);
-      row.appendChild(urlRow);
+      actionsRow.appendChild(copyBtn);
+      actionsRow.appendChild(qrBtn);
+      row.appendChild(splitBox);
+      row.appendChild(urlInput);
+      row.appendChild(actionsRow);
       row.appendChild(qrWrap);
     } else {
       const errP = document.createElement("p");
@@ -2348,6 +2651,8 @@ function initSendView(client: RelayClient): void {
         ? currentTtlSecs
         : undefined;
 
+    const omitFilename = Boolean(omitFilenameCheckbox?.checked);
+
     if (files.length === 1) {
       try {
         const outcome = await sendFile(
@@ -2363,6 +2668,7 @@ function initSendView(client: RelayClient): void {
             capabilities: currentCapabilities,
             password: activePassword,
             allowPause: true,
+            omitFilename,
           }
         );
 
@@ -2371,6 +2677,8 @@ function initSendView(client: RelayClient): void {
           return;
         }
         finishSingleFileSuccess(
+          files[0],
+          omitFilename,
           outcome.shareUrl,
           outcome.qrSvg,
           outcome.expiresAt,
@@ -2381,9 +2689,7 @@ function initSendView(client: RelayClient): void {
           progressLabel.textContent = t("progress.cancelled");
         } else {
           const ux = mapErrorToUx(err, "send");
-          sendErrorTitle.textContent = ux.title;
-          sendErrorDetail.textContent = ux.detail;
-          show(sendError);
+          showSendError(ux.title, ux.detail, ux.code);
         }
       } finally {
         abortController = null;
@@ -2420,12 +2726,13 @@ function initSendView(client: RelayClient): void {
               capabilities: currentCapabilities,
               password: activePassword,
               allowPause: false,
+              omitFilename,
             }
           );
           if (outcome.kind === "completed") {
             lastMultiShareUrls.push(outcome.shareUrl);
             lastExpiresAt = outcome.expiresAt;
-            appendMultiResultRow(file, {
+            appendMultiResultRow(file, Boolean(activePassword), {
               ok: true,
               shareUrl: outcome.shareUrl,
               qrSvg: outcome.qrSvg,
@@ -2437,7 +2744,7 @@ function initSendView(client: RelayClient): void {
             break;
           }
           const ux = mapErrorToUx(err, "send");
-          appendMultiResultRow(file, {
+          appendMultiResultRow(file, Boolean(activePassword), {
             ok: false,
             title: ux.title,
             detail: ux.detail,
@@ -2494,24 +2801,92 @@ function initReceiveView(client: RelayClient): void {
 
   if (!parsed.ok) {
     hide(controlsEl);
-    showError(parsed.error, t("error.fragment_detail"));
+    showError(parsed.error, t("error.fragment_detail"), "missing fragment");
     return;
   }
 
   const dropId = parsed.dropId;
   let keyBytes: Uint8Array | null = null;
   let protectedFragment: ProtectedFragment | null = null;
+  const isProtected = parsed.key.kind === "protected";
   saveAsInput.value = parsed.filename ?? defaultFilename(dropId);
+
+  const receiveManifest = document.getElementById("receive-manifest");
+  const receiveManifestFile = document.getElementById("receive-manifest-file");
+  const receiveManifestProtection = document.getElementById(
+    "receive-manifest-protection"
+  );
+  const receiveUrlSplit = document.getElementById("receive-url-split");
+
+  const renderReceiveManifest = () => {
+    if (receiveManifestFile) {
+      receiveManifestFile.textContent =
+        parsed.filename ?? t("send.receipt.unnamed");
+    }
+    if (receiveManifestProtection) {
+      receiveManifestProtection.textContent = isProtected
+        ? t("receive.manifest.protection_pw")
+        : t("receive.manifest.protection_plain");
+    }
+    if (receiveManifest) {
+      show(receiveManifest);
+    }
+    if (receiveUrlSplit) {
+      const basePart = `${location.origin}${location.pathname}`;
+      const maskedFrag = isProtected
+        ? t("split_url.redacted_pw")
+        : t("split_url.redacted");
+      renderSplitUrl(receiveUrlSplit, basePart, maskedFrag, isProtected);
+      show(receiveUrlSplit);
+    }
+  };
+  renderReceiveManifest();
 
   const pwPrompt = document.getElementById("receive-password-prompt");
   const pwInput = document.getElementById(
     "receive-password"
   ) as HTMLInputElement | null;
+  const pwToggle = document.getElementById(
+    "receive-password-toggle"
+  ) as HTMLButtonElement | null;
   const unlockBtn = document.getElementById(
     "receive-unlock-btn"
   ) as HTMLButtonElement | null;
   const pwStatus = document.getElementById("receive-password-status");
   const pwError = document.getElementById("receive-password-error");
+
+  if (pwInput && pwToggle) {
+    pwToggle.addEventListener("click", () => {
+      const revealing = pwInput.type === "password";
+      pwInput.type = revealing ? "text" : "password";
+      pwToggle.textContent = revealing
+        ? t("send.password.toggle.hide")
+        : t("send.password.toggle.show");
+      pwToggle.setAttribute(
+        "aria-label",
+        revealing
+          ? t("send.password.toggle.hide_aria")
+          : t("send.password.toggle.show_aria")
+      );
+    });
+  }
+
+  onLangChangeCallbacks.push(() => {
+    renderReceiveManifest();
+    updateRelayStatusUI();
+    if (pwInput && pwToggle) {
+      const isText = pwInput.type === "text";
+      pwToggle.textContent = isText
+        ? t("send.password.toggle.hide")
+        : t("send.password.toggle.show");
+      pwToggle.setAttribute(
+        "aria-label",
+        isText
+          ? t("send.password.toggle.hide_aria")
+          : t("send.password.toggle.show_aria")
+      );
+    }
+  });
 
   if (parsed.key.kind === "unprotected") {
     keyBytes = parsed.key.dek;
@@ -2739,6 +3114,7 @@ export function bootstrap(): void {
   if (banner) {
     banner.hidden = !shouldShowClearnetBanner(location.hostname);
   }
+  updateRelayStatusUI();
 
   if (!hasRequiredCapabilities()) {
     if (shouldStripReceiveFragment(location.pathname, location.hash)) {

@@ -284,7 +284,7 @@ describe("Pure-TS SHA-256 and PoW difficulty-16 vector", () => {
   });
 });
 
-describe("Design Contract v1.3.0 static invariants", () => {
+describe("Design Contract static invariants (Paper Manifest)", () => {
   const html = readFileSync(resolve(webRoot, "src", "index.html"), "utf8");
   const css = readFileSync(resolve(webRoot, "src", "styles.css"), "utf8");
   const mainTs = readFileSync(resolve(webRoot, "src", "main.ts"), "utf8");
@@ -299,10 +299,12 @@ describe("Design Contract v1.3.0 static invariants", () => {
     assert.equal(html.includes("<canvas"), false);
   });
 
-  it("includes all required DOM IDs, hero h1, and A3 disclosure", () => {
+  it("includes all required DOM IDs, plain noun headings, split URL, status pixel, and A3 disclosure", () => {
     const requiredIds = [
       "file-input",
+      "file-chip",
       "share-url",
+      "share-url-split",
       "qr-container",
       "save-as",
       "claim-btn",
@@ -316,9 +318,11 @@ describe("Design Contract v1.3.0 static invariants", () => {
       "copy-url-btn",
       "copy-hash-btn",
       "upload-result",
+      "upload-result-list",
       "download-qr-btn",
       "receive-title",
       "receive-subtitle",
+      "receive-url-split",
       "result-success",
       "result-error",
       "result-error-title",
@@ -327,21 +331,25 @@ describe("Design Contract v1.3.0 static invariants", () => {
       "result-hash-row",
       "tab-send",
       "tab-receive",
+      "status-pixel",
+      "omit-filename-checkbox",
     ];
     for (const id of requiredIds) {
       assert.ok(html.includes(`id="${id}"`), `Missing id="${id}" in index.html`);
     }
-    assert.ok(html.includes("One-time encrypted drop"));
+    assert.ok(html.includes('data-i18n="send.title">Send</h1>'));
     assert.ok(html.includes("global passive observer"));
     assert.ok(html.includes('class="form-row__label"') && html.includes('for="save-as"') && html.includes("Save as"));
   });
 
-  it("includes self-hosted @font-face rules and design tokens in styles.css", () => {
-    assert.ok(css.includes("/assets/fonts/Inter.woff2"));
+  it("includes self-hosted IBM Plex Sans + JetBrains Mono @font-face rules and paper manifest tokens in styles.css", () => {
+    assert.ok(css.includes("/assets/fonts/IBMPlexSans-Regular.woff2"));
+    assert.ok(css.includes("/assets/fonts/IBMPlexSans-SemiBold.woff2"));
     assert.ok(css.includes("/assets/fonts/JetBrainsMono.woff2"));
-    assert.ok(css.includes("--bg-base: #0d0e12"));
-    assert.ok(css.includes("--accent: #a855f7"));
-    assert.ok(css.includes("--border-focus: #a855f7"));
+    assert.ok(css.includes("--bg: #F1F0EA"));
+    assert.ok(css.includes("--accent: #BD2B24"));
+    assert.ok(css.includes("prefers-color-scheme: dark"));
+    assert.ok(css.includes("prefers-reduced-motion: reduce"));
   });
 
   it("preserves required function contracts in main.ts", () => {
@@ -803,14 +811,14 @@ describe("Web i18n (v1.10.0)", () => {
     i18nMod.setLang("en");
     assert.equal(i18nMod.getLang(), "en");
     assert.equal(i18nMod.t("header.tab.send"), "Send");
-    assert.equal(i18nMod.t("error.expired"), "Link expired.");
+    assert.equal(i18nMod.t("error.expired"), "This drop is no longer available.");
   });
 
   it("t_returns_hungarian_after_setlang_hu", () => {
     i18nMod.setLang("hu");
     assert.equal(i18nMod.getLang(), "hu");
     assert.equal(i18nMod.t("header.tab.send"), "Küldés");
-    assert.equal(i18nMod.t("error.expired"), "A link lejárt.");
+    assert.equal(i18nMod.t("error.expired"), "Ez a drop már nem elérhető.");
     i18nMod.setLang("en");
   });
 
@@ -818,12 +826,12 @@ describe("Web i18n (v1.10.0)", () => {
     i18nMod.setLang("en");
     assert.equal(
       i18nMod.t("error.rate_limited_secs", { seconds: 42 }),
-      "Rate limited. Please wait 42 seconds and try again."
+      "Rate limited. Wait 42 seconds and try again."
     );
     i18nMod.setLang("hu");
     assert.equal(
       i18nMod.t("error.rate_limited_secs", { seconds: 42 }),
-      "Túl sok kérés. Kérlek, várj 42 másodpercet és próbáld újra."
+      "Túl sok kérés. Várj 42 másodpercet és próbáld újra."
     );
     i18nMod.setLang("en");
   });

@@ -5,6 +5,21 @@ All notable changes to NullDrop are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.13.0] - 2026-12-27
+
+### Changed
+- Web UI re-skinned to the "paper manifest" design system:
+  - Self-hosted IBM Plex Sans (400, 600) + JetBrains Mono (400), replacing Inter.
+  - Light paper (`#F1F0EA`) default palette with automatic `prefers-color-scheme: dark` (`#0E0E0D`) and `#BD2B24` / `#E25C53` vermilion accent (all text pairs >= 4.91:1 WCAG contrast).
+  - Removed hero banner, trust-badge row, inline SVG icons, gradients, glassmorphism, and rounded card chrome.
+  - Added split URL component (divided at `#` with `sent to relay` / `never sent to relay` annotations) on Send receipts and Receive manifests (redacted in memory on Receive).
+  - Added 6px top-bar status pixel beside the relay host label (local/`.onion`, clearnet, busy blink during PoW/Argon2id/transfers, unreachable; frozen under `prefers-reduced-motion: reduce`).
+  - Added Send receipt metadata rows (`File`, `Size`, `Expires`), "Omit filename from link" option, black-on-white square QR with password caption, Receive manifest (`File`, `Protection`, `Lifecycle`), password Show/Hide toggle on Receive, mono error codes, and plain Admin in-page navigation.
+  - Updated EN and HU copy with full key parity (Admin remains English-only).
+
+### Security
+- Presentation and copy update only; no changes to cryptography, wire format, relay API, or browser storage invariants (zero browser storage, zero secret logging).
+
 ## [1.12.0] - 2026-12-27
 
 ### Added
