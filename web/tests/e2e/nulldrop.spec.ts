@@ -345,7 +345,7 @@ test("preserves original filename (photo.png) and supports legacy URL .bin fallb
   const photoPath = join(workDir, "photo.png");
   writeFileSync(photoPath, pngPayload);
 
-  // 1. Upload photo.png -> share URL carries &n=
+  // 1. Upload photo.png (v2) -> share URL MUST omit &n= (filename is in encrypted metadata)
   const senderCtx = await browser.newContext();
   const senderPage = await senderCtx.newPage();
   await senderPage.goto(`${baseUrl}/`);
@@ -355,17 +355,13 @@ test("preserves original filename (photo.png) and supports legacy URL .bin fallb
     timeout: 30_000,
   });
   const shareUrl = await senderPage.locator("#share-url").inputValue();
-  expect(shareUrl).toContain("&n=");
+  expect(shareUrl).not.toContain("&n=");
   await senderCtx.close();
 
-  // 2. Receiver sees pre-filled "photo.png" and downloads with suggestedFilename() === "photo.png"
+  // 2. Receiver downloads via v2 Blob flow and recovers "photo.png" from encrypted metadata
   const recvCtx = await browser.newContext({ acceptDownloads: true });
-  await recvCtx.addInitScript(() => {
-    delete (window as unknown as Record<string, unknown>).showSaveFilePicker;
-  });
   const recvPage = await recvCtx.newPage();
   await recvPage.goto(shareUrl);
-  await expect(recvPage.locator("#save-as")).toHaveValue("photo.png");
 
   const dlPromise = recvPage.waitForEvent("download", { timeout: 30_000 });
   await recvPage.click("#claim-btn");
@@ -373,35 +369,33 @@ test("preserves original filename (photo.png) and supports legacy URL .bin fallb
   expect(dl.suggestedFilename()).toBe("photo.png");
   await recvCtx.close();
 
-  // 3. Upload again, strip &n= to simulate legacy URL -> receiver falls back to nulldrop-<id8>.bin
+  // 3. Upload again with "Omit filename" checked -> receiver falls back to nulldrop-<id8>.bin
   const sender2Ctx = await browser.newContext();
   const sender2Page = await sender2Ctx.newPage();
   await sender2Page.goto(`${baseUrl}/`);
   await sender2Page.setInputFiles("#file-input", photoPath);
+  await sender2Page.check("#omit-filename-checkbox");
   await sender2Page.click("#send-btn");
   await expect(sender2Page.locator("#upload-result")).toBeVisible({
     timeout: 30_000,
   });
-  const fullUrl = await sender2Page.locator("#share-url").inputValue();
-  const legacyUrl = fullUrl.split("&n=")[0];
+  const omitUrl = await sender2Page.locator("#share-url").inputValue();
+  expect(omitUrl).not.toContain("&n=");
   await sender2Ctx.close();
 
-  const legacyCtx = await browser.newContext({ acceptDownloads: true });
-  await legacyCtx.addInitScript(() => {
-    delete (window as unknown as Record<string, unknown>).showSaveFilePicker;
-  });
-  const legacyPage = await legacyCtx.newPage();
-  await legacyPage.goto(legacyUrl);
-  const prefilled = await legacyPage.locator("#save-as").inputValue();
+  const omitCtx = await browser.newContext({ acceptDownloads: true });
+  const omitPage = await omitCtx.newPage();
+  await omitPage.goto(omitUrl);
+  const prefilled = await omitPage.locator("#save-as").inputValue();
   expect(prefilled).toMatch(/^nulldrop-[A-Za-z0-9_-]{8}\.bin$/);
 
-  const legacyDlPromise = legacyPage.waitForEvent("download", {
+  const omitDlPromise = omitPage.waitForEvent("download", {
     timeout: 30_000,
   });
-  await legacyPage.click("#claim-btn");
-  const legacyDl = await legacyDlPromise;
-  expect(legacyDl.suggestedFilename()).toBe(prefilled);
-  await legacyCtx.close();
+  await omitPage.click("#claim-btn");
+  const omitDl = await omitDlPromise;
+  expect(omitDl.suggestedFilename()).toBe(prefilled);
+  await omitCtx.close();
 });
 
 test("mobile viewports (375x667 and 320x568) render cleanly with no horizontal overflow", async ({
@@ -586,7 +580,7 @@ test("admin_panel_full_flow_keygen_issue_config_and_drops", async ({
   // Open Admin panel
   await page.click("#tab-admin");
   await expect(page.locator("#admin-view")).toBeVisible();
-  await expect(page.locator("#admin-status-grid")).toContainText("1.14.0");
+  await expect(page.locator("#admin-status-grid")).toContainText("2.0.0");
 
   // Drops list shows the uploaded entry (16-char hex prefix)
   await expect(page.locator("#admin-drops-tbody tr").first()).toContainText(
@@ -872,7 +866,11 @@ test("v1.9.0 password-protected send creates #p1. fragment and receive rejects w
     timeout: 30_000,
   });
   await expect(recvPage.locator("#receive-password-prompt")).toBeHidden();
-  await expect(recvPage.locator("#save-as")).toHaveValue("pw-secret.txt");
+  // In v2, filename is encrypted inside the stream (not in &n=), so pre-download
+  // #save-as shows the neutral fallback until chunk 0 decrypts metadata.
+  await expect(recvPage.locator("#save-as")).toHaveValue(
+    /^nulldrop-[A-Za-z0-9_-]{8}\.bin$/
+  );
 
   const downloadPromise = recvPage.waitForEvent("download", {
     timeout: 30_000,
@@ -1244,24 +1242,21 @@ test("v1.14.0 text_mode_send_and_receive shows View as text preview and copies t
   await expect(page.locator("#upload-result")).toBeVisible({ timeout: 30_000 });
 
   const shareUrl = await page.locator("#share-url").inputValue();
-  // Default filename note.txt -> base64url("note.txt") === "bm90ZS50eHQ"
-  expect(shareUrl).toContain("&n=bm90ZS50eHQ");
+  // v2 text mode encrypts note.txt in stream metadata and omits &n= from URL fragment
+  expect(shareUrl).not.toContain("&n=");
   await ctx.close();
 
   const recvCtx = await browser.newContext({
     acceptDownloads: true,
     permissions: ["clipboard-read", "clipboard-write"],
   });
-  await recvCtx.addInitScript(() => {
-    delete (window as unknown as Record<string, unknown>).showSaveFilePicker;
-  });
   const recvPage = await recvCtx.newPage();
   await recvPage.goto(shareUrl);
-  await expect(recvPage.locator("#save-as")).toHaveValue("note.txt");
 
   const dlPromise = recvPage.waitForEvent("download", { timeout: 30_000 });
   await recvPage.click("#claim-btn");
-  await dlPromise;
+  const dl = await dlPromise;
+  expect(dl.suggestedFilename()).toBe("note.txt");
 
   await expect(recvPage.locator("#view-as-text-btn")).toBeVisible({
     timeout: 15_000,
@@ -1325,7 +1320,8 @@ test("v1.14.0 diceware_generate populates password and unlocks protected text dr
   await expect(page.locator("#upload-result")).toBeVisible({ timeout: 45_000 });
 
   const shareUrl = await page.locator("#share-url").inputValue();
-  expect(shareUrl).toMatch(/#p1\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{64}/);
+  expect(shareUrl).toMatch(/#p1\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{64}$/);
+  expect(shareUrl).not.toContain("&n=");
   await ctx.close();
 
   // Receiver unlocks using the generated passphrase and views text

@@ -7,6 +7,7 @@ import initWasm, {
   Sha256Stream,
   StreamOpener,
   StreamSealer,
+  StreamSealerV2,
 } from "../../crates/crypto/pkg/nulldrop_crypto.js";
 import { QrCode } from "../vendor/qrcodegen/qrcodegen";
 import { EFF_LARGE_WORDLIST } from "./assets/eff_wordlist";
@@ -88,6 +89,42 @@ export function buildTextModeFile(text: string, rawName: string): File {
   const filename = trimmedName.length > 0 ? trimmedName : "note.txt";
   const utf8Bytes = new TextEncoder().encode(text);
   return new File([utf8Bytes], filename, { type: "text/plain" });
+}
+
+export function buildV2MetadataJson(
+  rawFilename?: string,
+  mime?: string
+): string {
+  const obj: { filename?: string; mime?: string } = {};
+  if (rawFilename) {
+    const safe = sanitizeFilename(rawFilename);
+    if (safe) {
+      obj.filename = safe;
+    }
+  }
+  if (mime && mime.length > 0) {
+    obj.mime = mime;
+  }
+  if (!obj.filename && !obj.mime) {
+    return "";
+  }
+  return JSON.stringify(obj);
+}
+
+export function parseV2MetadataFilename(
+  metadataJson: string | undefined
+): string | null {
+  if (!metadataJson) {
+    return null;
+  }
+  const parsed = JSON.parse(metadataJson) as { filename?: unknown };
+  if (typeof parsed !== "object" || parsed === null) {
+    throw new Error("Invalid metadata JSON");
+  }
+  if (typeof parsed.filename === "string") {
+    return sanitizeFilename(parsed.filename);
+  }
+  return null;
 }
 
 export interface FileSelectionResult {
@@ -719,9 +756,10 @@ function setActiveTab(mode: "send" | "receive" | "admin"): void {
 
 export interface PausedUploadState {
   file: File;
-  sealer: StreamSealer;
+  sealer: StreamSealer | StreamSealerV2;
   dropId: string;
   shareUrl: string;
+  omitFilename: boolean;
   maxBatchChunks: number;
   fileOffset: number;
   chunkIndex: number;
@@ -1014,13 +1052,16 @@ export async function sendFile(
   setProgress(progressFill, progressLabel, 0, t("progress.initializing"));
 
   let keyBytes: Uint8Array | null = null;
-  let sealer: StreamSealer | null = null;
+  let sealer: StreamSealerV2 | null = null;
   let handedOffToRunner = false;
 
   try {
     await ensureWasm();
     keyBytes = generateFileKey();
-    sealer = new StreamSealer(keyBytes, file.size);
+    const metadataJson = opts?.omitFilename
+      ? ""
+      : buildV2MetadataJson(file.name, file.type || undefined);
+    sealer = new StreamSealerV2(keyBytes, file.size, metadataJson);
     const totalWireBytes = sealer.totalWireBytes();
 
     const trimmedLicense = opts?.license?.trim() || undefined;
@@ -1062,7 +1103,7 @@ export async function sendFile(
     );
     onActiveDropId(dropId);
 
-    const linkFilename = opts?.omitFilename ? undefined : file.name;
+    // v2 senders NEVER emit &n= in the URL fragment; filename lives inside AEAD metadata.
     let shareUrl: string;
     if (opts?.password && opts.password.length > 0) {
       progressLabel.textContent = t("progress.deriving_pw");
@@ -1076,12 +1117,12 @@ export async function sendFile(
         dropId,
         salt,
         wrapped,
-        linkFilename
+        undefined
       );
       zeroize(salt);
       zeroize(wrapped);
     } else {
-      shareUrl = buildShareUrl(location.origin, dropId, keyBytes, linkFilename);
+      shareUrl = buildShareUrl(location.origin, dropId, keyBytes, undefined);
     }
     // Zeroize JS key buffer immediately after WASM init & share URL construction.
     zeroize(keyBytes);
@@ -1092,6 +1133,7 @@ export async function sendFile(
       sealer,
       dropId,
       shareUrl,
+      omitFilename: Boolean(opts?.omitFilename),
       maxBatchChunks,
       fileOffset: 0,
       chunkIndex: 0,
@@ -1128,14 +1170,18 @@ export async function receiveFile(
   dropId: string,
   initialKey: Uint8Array,
   chosenFilenameRaw: string,
-  onTextPreview?: (text: string) => void
+  onTextPreview?: (text: string) => void,
+  opts?: {
+    hasFragmentFilename?: boolean;
+    userEditedFilename?: boolean;
+  }
 ): Promise<"completed" | "cancelled"> {
   const receiveWarning = byId<HTMLElement>("receive-warning");
   const progressWrap = byId<HTMLElement>("download-progress");
   const progressFill = byId<HTMLElement>("download-progress-fill");
   const progressLabel = byId<HTMLElement>("download-progress-label");
 
-  const chosenName =
+  let chosenName =
     sanitizeFilename(chosenFilenameRaw) ?? defaultFilename(dropId);
 
   let keyBytes: Uint8Array | null = initialKey;
@@ -1144,12 +1190,14 @@ export async function receiveFile(
   let writable: FsaWritableStream | null = null;
 
   try {
-    // Prefer File System Access API (Chrome/Edge) to stream decrypted chunks
-    // directly to disk with O(chunk) memory. Acquire handle while user gesture
-    // is active; if user cancels (AbortError), abort before claiming so the
-    // one-time drop is untouched and keyBytes remain intact for retry.
+    // Only use File System Access API for v1 links carrying &n= (where the
+    // filename is known before claiming). For v2 links (no &n=), filename is
+    // encrypted inside chunk 0 so we use Blob download instead.
     const fsaWindow = window as WindowWithFsa;
-    if (typeof fsaWindow.showSaveFilePicker === "function") {
+    if (
+      opts?.hasFragmentFilename !== false &&
+      typeof fsaWindow.showSaveFilePicker === "function"
+    ) {
       try {
         const handle = await fsaWindow.showSaveFilePicker({
           suggestedName: chosenName,
@@ -1245,6 +1293,12 @@ export async function receiveFile(
 
       const isFinal = idx + 1 === chunkCount;
       const pt = nextOpener.openChunk(idx, frame, isFinal);
+      if (idx === 0 && nextOpener.wireVersion() === 2) {
+        const metaName = parseV2MetadataFilename(nextOpener.metadataJson());
+        if (metaName && !opts?.userEditedFilename) {
+          chosenName = metaName;
+        }
+      }
       if (pt.length > 0) {
         sha!.update(pt);
         if (!previewOverflow) {
@@ -2646,7 +2700,7 @@ function initSendView(client: RelayClient): void {
       activeDropId = null;
       finishSingleFileSuccess(
         state.file,
-        !outcome.shareUrl.includes("&n="),
+        state.omitFilename,
         outcome.shareUrl,
         outcome.qrSvg,
         outcome.expiresAt,
@@ -3244,6 +3298,11 @@ function initReceiveView(client: RelayClient): void {
     claimBtn.disabled = true;
     saveAsInput.disabled = true;
 
+    const defaultName = defaultFilename(dropId);
+    const userEditedFilename =
+      saveAsInput.value.trim().length > 0 &&
+      saveAsInput.value.trim() !== (parsed.filename ?? defaultName);
+
     const outcome = await receiveFile(
       client,
       dropId,
@@ -3254,6 +3313,10 @@ function initReceiveView(client: RelayClient): void {
         if (viewAsTextBtn) {
           show(viewAsTextBtn);
         }
+      },
+      {
+        hasFragmentFilename: parsed.filename !== null,
+        userEditedFilename,
       }
     );
     if (outcome === "cancelled") {

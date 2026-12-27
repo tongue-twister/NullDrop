@@ -68,7 +68,7 @@ before(async () => {
           }));
           b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({
             contents:
-              "export default async function(){}; export function generateFileKey(){return new Uint8Array(32)}; export class StreamSealer{}; export class StreamOpener{}; export class Sha256Stream{update(){} finalizeHex(){return ''} free(){}};",
+              "export default async function(){}; export function generateFileKey(){return new Uint8Array(32)}; export class StreamSealer{}; export class StreamSealerV2{}; export class StreamOpener{}; export class Sha256Stream{update(){} finalizeHex(){return ''} free(){}};",
             loader: "js",
           }));
         },
@@ -510,7 +510,7 @@ describe("GB-scale API helpers (v1.5.0)", () => {
       origin: "http://127.0.0.1:8080",
       hostname: "127.0.0.1",
       pathname: "/d/AAAAAAAAAAAAAAAAAAAAAA",
-      hash: `#${keyFrag}`,
+      hash: `#${keyFrag}&n=${urlMod.encodeFilenameParam("photo.png")}`,
       assign: () => {},
     };
     globalThis.history = {
@@ -988,5 +988,67 @@ describe("v1.14.0 text mode, diceware generator, and text preview", () => {
 
     const f2 = mainMod.buildTextModeFile("secret", "   ");
     assert.equal(f2.name, "note.txt");
+  });
+
+  it("v2 metadata JSON builder and parser sanitize filenames and reject invalid JSON", () => {
+    const json = mainMod.buildV2MetadataJson("report.pdf", "application/pdf");
+    assert.deepEqual(JSON.parse(json), {
+      filename: "report.pdf",
+      mime: "application/pdf",
+    });
+    assert.equal(mainMod.parseV2MetadataFilename(json), "report.pdf");
+
+    // Empty metadata when both omitted
+    assert.equal(mainMod.buildV2MetadataJson(undefined, undefined), "");
+    assert.equal(mainMod.parseV2MetadataFilename(""), null);
+    assert.equal(mainMod.parseV2MetadataFilename(undefined), null);
+
+    // Path traversal sanitized to basename
+    assert.equal(
+      mainMod.parseV2MetadataFilename('{"filename":"../../evil.png"}'),
+      "evil.png"
+    );
+
+    // Windows reserved name rejected -> null
+    assert.equal(
+      mainMod.parseV2MetadataFilename('{"filename":"CON.txt"}'),
+      null
+    );
+
+    // Invalid JSON throws
+    assert.throws(() => mainMod.parseV2MetadataFilename("{not-json"));
+  });
+
+  it("v2 share URL builders omit &n= when filename is undefined", () => {
+    const dek = new Uint8Array(32).fill(7);
+    const salt = new Uint8Array(16).fill(8);
+    const wrapped = new Uint8Array(48).fill(9);
+
+    const plain = urlMod.buildShareUrl(
+      "https://example.test",
+      "AAAAAAAAAAAAAAAAAAAAAA",
+      dek,
+      undefined
+    );
+    assert.equal(plain.includes("&n="), false);
+
+    const prot = urlMod.buildProtectedShareUrl(
+      "https://example.test",
+      "AAAAAAAAAAAAAAAAAAAAAA",
+      salt,
+      wrapped,
+      undefined
+    );
+    assert.ok(prot.includes("#p1."));
+    assert.equal(prot.includes("&n="), false);
+  });
+
+  it("mapErrorToUx maps header version mismatch to newer version update hint", () => {
+    const ux = apiMod.mapErrorToUx(
+      new Error("header version mismatch"),
+      "receive"
+    );
+    assert.equal(ux.code, "version");
+    assert.ok(ux.detail.toLowerCase().includes("update"));
   });
 });

@@ -56,7 +56,7 @@ export const en = {
   "send.password.toggle.hide": "Hide",
   "send.password.toggle.show_aria": "Show password",
   "send.password.toggle.hide_aria": "Hide password",
-  "send.omit_filename.label": "Omit filename from link",
+  "send.omit_filename.label": "Omit filename from encrypted metadata",
   "send.button.encrypt": "Encrypt and upload",
   "send.button.cancel": "Cancel upload",
   "send.keep_open": "Keep this tab open until the upload finishes.",
@@ -224,6 +224,9 @@ export const en = {
   "error.decryption_failed": "Decryption failed.",
   "error.decryption_failed_detail":
     "Check the password and that the full link including #p1. or the key fragment is intact.",
+  "error.newer_version": "Newer NullDrop version required.",
+  "error.newer_version_detail":
+    "This drop was created by a newer version of NullDrop. Please update to decrypt.",
   "error.text_empty": "Enter some text to encrypt first.",
   "error.text_too_large":
     "Text content is too large ({size}). Use a file instead, or raise the relay size limit.",

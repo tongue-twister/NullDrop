@@ -59,7 +59,7 @@ export const hu: Record<MessageKey, string> = {
   "send.password.toggle.hide": "Elrejt",
   "send.password.toggle.show_aria": "Jelszó megjelenítése",
   "send.password.toggle.hide_aria": "Jelszó elrejtése",
-  "send.omit_filename.label": "Fájlnév elhagyása a linkből",
+  "send.omit_filename.label": "Fájlnév elhagyása a titkosított metaadatból",
   "send.button.encrypt": "Titkosítás és feltöltés",
   "send.button.cancel": "Feltöltés megszakítása",
   "send.keep_open": "Ne zárd be ezt a lapot, amíg a feltöltés be nem fejeződik.",
@@ -224,6 +224,9 @@ export const hu: Record<MessageKey, string> = {
   "error.decryption_failed": "Sikertelen visszafejtés.",
   "error.decryption_failed_detail":
     "Ellenőrizd a jelszót és hogy a teljes link (#p1. vagy a kulcs töredék) sértetlen-e.",
+  "error.newer_version": "Újabb NullDrop verzió szükséges.",
+  "error.newer_version_detail":
+    "Ezt a fájlt egy újabb NullDrop verzió hozta létre. Frissíts a visszafejtéshez.",
   "error.text_empty": "Először írj be szöveget a titkosításhoz.",
   "error.text_too_large":
     "A szöveg túl nagy ({size}). Használj fájlt helyette, vagy emeld a relay méretkorlátját.",

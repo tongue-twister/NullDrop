@@ -793,6 +793,16 @@ export function mapErrorToUx(
         };
     }
   }
+  if (
+    (err instanceof Error && err.message.includes("header version mismatch")) ||
+    (typeof err === "string" && err.includes("header version mismatch"))
+  ) {
+    return {
+      title: t("error.newer_version"),
+      detail: t("error.newer_version_detail"),
+      code: "version",
+    };
+  }
   return {
     title: t("error.decryption_failed"),
     detail: t("error.decryption_failed_detail"),
