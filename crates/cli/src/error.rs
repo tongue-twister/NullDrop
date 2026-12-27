@@ -83,6 +83,145 @@ impl CliError {
             Self::Relay { code, message, .. } => format!("{code}: {message}"),
         }
     }
+
+    pub fn hint(&self) -> Option<String> {
+        match self {
+            Self::Relay { code, message, .. } => relay_error_hint(code, message).map(str::to_string),
+            Self::Usage(msg) => usage_error_hint(msg).map(str::to_string),
+            Self::Network(_) => Some(
+                "Relay unreachable. Check: is the relay running? Is --host correct? If --tor, is Tor running on 9050/9150?"
+                    .to_string(),
+            ),
+            // Non-oracle: identical hint across all crypto/password failure modes.
+            Self::Crypto(_) => Some(
+                "If password-protected, verify the password and that the full link including #p1. is intact. If not, the URL may be truncated or the file corrupted."
+                    .to_string(),
+            ),
+            Self::General(msg) => general_error_hint(msg).map(str::to_string),
+            Self::Interrupted => None,
+        }
+    }
+}
+
+fn relay_error_hint(code: &str, message: &str) -> Option<&'static str> {
+    match code {
+        "LICENSE_REQUIRED" => Some(
+            "Pass --license @file, or use a free relay. Buy a license at nulldrop.com or ask the relay operator.",
+        ),
+        "LICENSE_INVALID" => Some(
+            "The license blob is malformed or has an invalid signature. Check that you copied the entire ndl1.... string without truncation.",
+        ),
+        "LICENSE_EXPIRED" => Some(
+            "The license validity window has ended. Request a new license from the operator.",
+        ),
+        "LICENSE_NOT_YET_VALID" => {
+            Some("The license is not valid yet. Check your system clock.")
+        }
+        "LICENSE_USED" => {
+            Some("Each license is single-use. Request a new one from the operator.")
+        }
+        "DROP_TOO_LARGE" => Some(
+            "File exceeds the relay's per-drop size limit. Try: raise NULLDROP_MAX_DROP_BYTES on the relay, use a license with a higher limit, or send in smaller parts.",
+        ),
+        "CHUNK_TOO_LARGE" => {
+            if message.to_ascii_lowercase().contains("count cap") {
+                Some("Per-drop chunk count cap reached. Try: send fewer larger chunks, or use a license.")
+            } else {
+                Some("A single chunk exceeded 65592 bytes. This usually means a client bug — report it.")
+            }
+        }
+        "RATE_LIMITED" => Some(
+            "Too many requests from this IP. Wait the Retry-After duration, or route through Tor to change the exit node.",
+        ),
+        "STORAGE_FULL" => Some(
+            "The relay's disk quota is full. Try again later, or use a different relay.",
+        ),
+        "DROP_NOT_FOUND" => Some(
+            "The drop does not exist. It may have expired, been deleted, or the drop_id may be wrong.",
+        ),
+        "DROP_GONE" => Some(
+            "The drop has already been claimed or expired. One-time links work exactly once.",
+        ),
+        "DROP_NOT_READY" => Some(
+            "The sender's upload is not finished yet. Wait a few seconds and retry.",
+        ),
+        "POW_EXPIRED" => Some(
+            "The proof-of-work challenge expired. The client auto-retries. Repeated failures may indicate a system clock skew.",
+        ),
+        "POW_INVALID" => Some(
+            "The proof-of-work solution was rejected. Retry the command — if it persists, report it.",
+        ),
+        "ADMIN_AUTH_REQUIRED" => Some(
+            "Admin endpoints need a Bearer token. Set NULLDROP_ADMIN_TOKEN on the relay and pass it via Authorization: Bearer <token>.",
+        ),
+        "ADMIN_NO_PRIVKEY" => Some(
+            "No signing key configured. Run `nulldrop license keygen` or use the admin panel's Generate button.",
+        ),
+        "ADMIN_INVALID_CONFIG" => Some(
+            "Invalid configuration value. Check the admin panel form fields or relay.json schema.",
+        ),
+        "ADMIN_ORIGIN_MISMATCH" => Some(
+            "Origin header does not match Host. Behind a reverse proxy, make sure it forwards Host correctly.",
+        ),
+        _ => None,
+    }
+}
+
+fn usage_error_hint(msg: &str) -> Option<&'static str> {
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("decryption key in url fragment")
+        || lower.contains("invalid decryption key")
+        || lower.contains("malformed decryption key")
+        || lower.contains("missing decryption key")
+    {
+        return Some(
+            "The #fragment contains the decryption key. Share the complete URL including the #... part.",
+        );
+    }
+    if lower.contains("unsupported link version") {
+        return Some(
+            "This link uses a newer fragment format (p<N>.). Update nulldrop, or ask the sender to re-share with the current format.",
+        );
+    }
+    if lower.contains("non-tty") || lower.contains("cannot prompt") {
+        return Some(
+            "stdin is not a terminal. Use --password-file <path> or --password-stdin instead.",
+        );
+    }
+    if lower.contains(".onion urls require tor") {
+        return Some(
+            "Add --tor (defaults to socks5h://127.0.0.1:9050) or --tor-proxy socks5h://...",
+        );
+    }
+    if lower.contains("invalid --ttl") {
+        return Some("TTL format: 30d, 90d, 2160h, 7776000s. Zero is not allowed.");
+    }
+    if lower.contains("invalid tor proxy") || lower.contains("tor proxy address") {
+        return Some(
+            "Only socks5h:// or bare host:port accepted. socks5:// (local DNS) is rejected.",
+        );
+    }
+    if lower.contains("invalid public key") {
+        return Some(
+            "Pass a 43-character base64url Ed25519 public key or @/path/to/pubkey.txt (use --pubkey=<val> if it starts with '-').",
+        );
+    }
+    None
+}
+
+fn general_error_hint(msg: &str) -> Option<&'static str> {
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("already exists") {
+        return Some(
+            "Output file already exists. Use --force to overwrite, or -o <different-path>.",
+        );
+    }
+    if lower.contains("changed since previous upload") {
+        return Some(
+            "Source file changed since the interrupted upload. Start a new drop with --fresh, or upload the original file.",
+        );
+    }
+    None
 }
 
 pub fn sanitize_untrusted_text(s: &str) -> String {
@@ -109,6 +248,8 @@ pub struct JsonErrorEnvelope<'a> {
 pub struct JsonErrorDetail<'a> {
     pub code: &'a str,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 pub fn format_json_error(err: &CliError) -> String {
@@ -117,6 +258,7 @@ pub fn format_json_error(err: &CliError) -> String {
         error: JsonErrorDetail {
             code: err.error_code_str(),
             message: err.user_message(),
+            hint: err.hint(),
         },
     };
     serde_json::to_string(&env).unwrap_or_else(|_| {

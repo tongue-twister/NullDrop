@@ -25,7 +25,7 @@ use clap::{Parser, Subcommand};
 use crate::commands::{
     run_cancel, run_receive, run_send, CancelOptions, ReceiveOptions, SendOptions,
 };
-use crate::error::{format_json_error, EXIT_OK};
+use crate::error::{format_json_error, CliError, EXIT_GENERAL, EXIT_OK};
 use crate::url::resolve_tor_mode;
 
 const AFTER_HELP: &str = "\
@@ -36,6 +36,73 @@ SECURITY NOTES:
   - Threat model (A3): a global passive observer watching both sender and
     receiver can correlate traffic timing. Tor raises the cost, it does not
     solve it.";
+
+const SEND_AFTER_HELP: &str = "\
+EXAMPLES:
+  Send a file to a local relay (default http://127.0.0.1:8080):
+    nulldrop send photo.png
+
+  Send to a remote relay over Tor:
+    nulldrop send photo.png --host https://nulldrop.com \\
+      --tor-proxy socks5h://127.0.0.1:9050
+
+  Send a password-protected drop:
+    nulldrop send secret.pdf --password-file ~/.nulldrop-pw
+
+  Send using a paid license (larger files, 90-day retention):
+    nulldrop send big.bin --host https://nulldrop.com \\
+      --license @license.txt --ttl 90d";
+
+const RECEIVE_AFTER_HELP: &str = "\
+EXAMPLES:
+  Receive a drop with the URL from a different channel:
+    nulldrop receive 'https://nulldrop.com/d/<id>#<key>'
+
+  Receive from a password-protected link:
+    nulldrop receive 'https://nulldrop.com/d/<id>#p1....' \\
+      --password-file ~/.nulldrop-pw -o report.pdf
+
+  Receive with URL from stdin (avoids shell history):
+    Get-Clipboard | nulldrop receive -
+
+  Force overwrite an existing output file:
+    nulldrop receive <url> -o out.bin --force";
+
+const START_AFTER_HELP: &str = "\
+EXAMPLES:
+  Start in the foreground (opens browser):
+    nulldrop
+
+  Start in the background (survives terminal close):
+    nulldrop start --background
+
+  Start portable (data in <exe_dir>/data):
+    nulldrop start --portable
+
+  Start with a custom port and higher size limit:
+    nulldrop start --port 9000 --max-drop-bytes 10737418240";
+
+const CANCEL_AFTER_HELP: &str = "\
+EXAMPLES:
+  Cancel a drop by id (uses --host to find the relay):
+    nulldrop cancel Ly5Kh-LkhodE30h7gS48CQ
+
+  Cancel a drop by passing its full URL (host + id derived):
+    nulldrop cancel 'https://nulldrop.com/d/Ly5Kh...#...'";
+
+const LICENSE_AFTER_HELP: &str = "\
+EXAMPLES:
+  Generate a new signing keypair:
+    nulldrop license keygen --out-priv privkey.pem \\
+      --out-pub pubkey.txt
+
+  Issue a single-use pro license valid for 30 days:
+    nulldrop license issue --privkey privkey.pem --tier pro \\
+      --max-ttl 90d --max-drop-bytes 26843545600 \\
+      --valid-days 30 --out license.txt
+
+  Verify a license against a public key:
+    nulldrop license check '@license.txt' --pubkey '@pubkey.txt'";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -72,6 +139,7 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Start the local relay in-process and open the web client
+    #[command(after_help = START_AFTER_HELP)]
     Start {
         /// Port to bind on (overrides port in NULLDROP_BIND; default 8080)
         #[arg(long)]
@@ -128,6 +196,7 @@ enum Command {
         command: RelayCommand,
     },
     /// Encrypt and upload a regular file to a NullDrop relay
+    #[command(after_help = SEND_AFTER_HELP)]
     Send {
         /// Path to the regular file to send
         file: PathBuf,
@@ -166,6 +235,7 @@ enum Command {
         password_stdin: bool,
     },
     /// Claim, download, and decrypt a NullDrop share URL
+    #[command(after_help = RECEIVE_AFTER_HELP)]
     Receive {
         /// Share URL (omit or pass '-' to read from stdin / TTY prompt)
         url: Option<String>,
@@ -195,11 +265,13 @@ enum Command {
         password_stdin: bool,
     },
     /// Delete a drop from the relay immediately
+    #[command(after_help = CANCEL_AFTER_HELP)]
     Cancel {
         /// Bare 22-character drop_id or full NullDrop share URL
         drop_id_or_url: String,
     },
     /// Generate, issue, and verify paid-tier license blobs offline
+    #[command(after_help = LICENSE_AFTER_HELP)]
     License {
         #[command(subcommand)]
         command: LicenseCommand,
@@ -376,9 +448,9 @@ fn main() -> ExitCode {
             };
         }
         Some(Command::License { command }) => {
-            return match command {
+            let res: Result<bool, CliError> = match command {
                 LicenseCommand::Keygen { out_priv, out_pub } => {
-                    license_cmd::run_keygen(&out_priv, &out_pub)
+                    license_cmd::run_keygen(&out_priv, &out_pub).map(|()| true)
                 }
                 LicenseCommand::Issue {
                     privkey,
@@ -398,10 +470,16 @@ fn main() -> ExitCode {
                     max_uses,
                     id,
                     out: out.as_deref(),
-                }),
+                })
+                .map(|()| true),
                 LicenseCommand::Check { blob, pubkey } => {
                     license_cmd::run_check(&blob, &pubkey, cli.json)
                 }
+            };
+            return match res {
+                Ok(true) => ExitCode::from(EXIT_OK),
+                Ok(false) => ExitCode::from(EXIT_GENERAL),
+                Err(err) => report_cli_error(&err, cli.json),
             };
         }
         Some(other) => other,
@@ -496,15 +574,20 @@ fn main() -> ExitCode {
 
     match res {
         Ok(()) => ExitCode::from(EXIT_OK),
-        Err(err) => {
-            if json_mode {
-                eprintln!("{}", format_json_error(&err));
-            } else {
-                eprintln!("error: {}", err.user_message());
-            }
-            ExitCode::from(err.exit_code())
+        Err(err) => report_cli_error(&err, json_mode),
+    }
+}
+
+fn report_cli_error(err: &CliError, json_mode: bool) -> ExitCode {
+    if json_mode {
+        eprintln!("{}", format_json_error(err));
+    } else {
+        eprintln!("error: {}", err.user_message());
+        if let Some(hint) = err.hint() {
+            eprintln!("hint: {hint}");
         }
     }
+    ExitCode::from(err.exit_code())
 }
 
 #[cfg(test)]

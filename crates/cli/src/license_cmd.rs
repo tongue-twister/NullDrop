@@ -4,7 +4,6 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
-use std::process::ExitCode;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -18,9 +17,7 @@ use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 use zeroize::Zeroizing;
 
-const EXIT_OK: u8 = 0;
-const EXIT_VERIFY_FAILED: u8 = 1;
-const EXIT_USAGE: u8 = 2;
+use crate::error::CliError;
 
 #[derive(Debug, Serialize)]
 struct CheckJsonOut {
@@ -92,29 +89,19 @@ fn warn_if_privkey_permissive(path: &Path) {
     }
 }
 
-pub fn run_keygen(out_priv: &Path, out_pub: &Path) -> ExitCode {
-    let (pkcs8_der, pubkey) = match generate_keypair() {
-        Ok(pair) => pair,
-        Err(err) => {
-            eprintln!("error: {err}");
-            return ExitCode::from(EXIT_USAGE);
-        }
-    };
+pub fn run_keygen(out_priv: &Path, out_pub: &Path) -> Result<(), CliError> {
+    let (pkcs8_der, pubkey) = generate_keypair().map_err(|err| CliError::Usage(err.to_string()))?;
 
     let pem = Zeroizing::new(der_to_pem("PRIVATE KEY", &pkcs8_der));
-    if let Err(err) = write_owner_only(out_priv, pem.as_bytes()) {
-        eprintln!("error: {err}");
-        return ExitCode::from(EXIT_USAGE);
-    }
+    write_owner_only(out_priv, pem.as_bytes()).map_err(CliError::Usage)?;
 
     let pub_b64 = URL_SAFE_NO_PAD.encode(pubkey);
-    if let Err(err) = fs::write(out_pub, format!("{pub_b64}\n")) {
-        eprintln!("error: failed to write '{}': {err}", out_pub.display());
-        return ExitCode::from(EXIT_USAGE);
-    }
+    fs::write(out_pub, format!("{pub_b64}\n")).map_err(|err| {
+        CliError::Usage(format!("failed to write '{}': {err}", out_pub.display()))
+    })?;
 
     println!("pubkey: {pub_b64}");
-    ExitCode::from(EXIT_OK)
+    Ok(())
 }
 
 pub struct IssueArgs<'a> {
@@ -128,108 +115,57 @@ pub struct IssueArgs<'a> {
     pub out: Option<&'a Path>,
 }
 
-pub fn run_issue(args: IssueArgs<'_>) -> ExitCode {
+pub fn run_issue(args: IssueArgs<'_>) -> Result<(), CliError> {
     if args.valid_days == 0 {
-        eprintln!("error: --valid-days must be >= 1");
-        return ExitCode::from(EXIT_USAGE);
+        return Err(CliError::Usage("--valid-days must be >= 1".to_string()));
     }
-    let max_ttl_secs = match parse_duration_secs(args.max_ttl) {
-        Ok(s) => s,
-        Err(err) => {
-            eprintln!("error: {err}");
-            return ExitCode::from(EXIT_USAGE);
-        }
-    };
+    let max_ttl_secs =
+        parse_duration_secs(args.max_ttl).map_err(|err| CliError::Usage(err.to_string()))?;
 
     warn_if_privkey_permissive(args.privkey_path);
-    let raw_key = match fs::read(args.privkey_path) {
-        Ok(b) => Zeroizing::new(b),
-        Err(err) => {
-            eprintln!(
-                "error: failed to read private key '{}': {err}",
-                args.privkey_path.display()
-            );
-            return ExitCode::from(EXIT_USAGE);
-        }
-    };
+    let raw_key = Zeroizing::new(fs::read(args.privkey_path).map_err(|err| {
+        CliError::Usage(format!(
+            "failed to read private key '{}': {err}",
+            args.privkey_path.display()
+        ))
+    })?);
 
     let der = if raw_key.starts_with(b"-----BEGIN") {
-        let pem_str = match std::str::from_utf8(&raw_key) {
-            Ok(s) => s,
-            Err(_) => {
-                eprintln!("error: private key PEM is not valid UTF-8");
-                return ExitCode::from(EXIT_USAGE);
-            }
-        };
-        match pem_to_der(pem_str) {
-            Ok(d) => Zeroizing::new(d),
-            Err(err) => {
-                eprintln!("error: {err}");
-                return ExitCode::from(EXIT_USAGE);
-            }
-        }
+        let pem_str = std::str::from_utf8(&raw_key)
+            .map_err(|_| CliError::Usage("private key PEM is not valid UTF-8".to_string()))?;
+        Zeroizing::new(pem_to_der(pem_str).map_err(|err| CliError::Usage(err.to_string()))?)
     } else {
         raw_key
     };
 
-    let keypair = match load_keypair_from_pkcs8_der(&der) {
-        Ok(kp) => kp,
-        Err(err) => {
-            eprintln!("error: {err}");
-            return ExitCode::from(EXIT_USAGE);
-        }
-    };
+    let keypair =
+        load_keypair_from_pkcs8_der(&der).map_err(|err| CliError::Usage(err.to_string()))?;
 
     let license_id = match args.id {
         Some(explicit) => {
-            if let Err(err) = decode_id_bytes(&explicit) {
-                eprintln!("error: invalid --id: {err}");
-                return ExitCode::from(EXIT_USAGE);
-            }
+            decode_id_bytes(&explicit)
+                .map_err(|err| CliError::Usage(format!("invalid --id: {err}")))?;
             explicit
         }
-        None => match generate_license_id() {
-            Ok(g) => g,
-            Err(err) => {
-                eprintln!("error: {err}");
-                return ExitCode::from(EXIT_USAGE);
-            }
-        },
+        None => generate_license_id().map_err(|err| CliError::Usage(err.to_string()))?,
     };
 
     let now = OffsetDateTime::now_utc();
     let now_trunc = OffsetDateTime::from_unix_timestamp(now.unix_timestamp()).unwrap_or(now);
-    let Some(valid_secs) = i64::try_from(args.valid_days)
+    let valid_secs = i64::try_from(args.valid_days)
         .ok()
         .and_then(|d| d.checked_mul(86_400))
-    else {
-        eprintln!("error: --valid-days overflow");
-        return ExitCode::from(EXIT_USAGE);
-    };
-    let expires_dt = match OffsetDateTime::from_unix_timestamp(
-        now_trunc.unix_timestamp().saturating_add(valid_secs),
-    ) {
-        Ok(dt) => dt,
-        Err(_) => {
-            eprintln!("error: expiration timestamp out of range");
-            return ExitCode::from(EXIT_USAGE);
-        }
-    };
+        .ok_or_else(|| CliError::Usage("--valid-days overflow".to_string()))?;
+    let expires_dt =
+        OffsetDateTime::from_unix_timestamp(now_trunc.unix_timestamp().saturating_add(valid_secs))
+            .map_err(|_| CliError::Usage("expiration timestamp out of range".to_string()))?;
 
-    let not_before = match now_trunc.format(&Rfc3339) {
-        Ok(s) => s,
-        Err(_) => {
-            eprintln!("error: failed to format not_before");
-            return ExitCode::from(EXIT_USAGE);
-        }
-    };
-    let expires_at = match expires_dt.format(&Rfc3339) {
-        Ok(s) => s,
-        Err(_) => {
-            eprintln!("error: failed to format expires_at");
-            return ExitCode::from(EXIT_USAGE);
-        }
-    };
+    let not_before = now_trunc
+        .format(&Rfc3339)
+        .map_err(|_| CliError::Usage("failed to format not_before".to_string()))?;
+    let expires_at = expires_dt
+        .format(&Rfc3339)
+        .map_err(|_| CliError::Usage("failed to format expires_at".to_string()))?;
 
     let payload = LicensePayload {
         v: 1,
@@ -242,47 +178,25 @@ pub fn run_issue(args: IssueArgs<'_>) -> ExitCode {
         expires_at,
     };
 
-    let blob = match sign_blob(&payload, &keypair) {
-        Ok(b) => b,
-        Err(err) => {
-            eprintln!("error: {err}");
-            return ExitCode::from(EXIT_USAGE);
-        }
-    };
+    let blob = sign_blob(&payload, &keypair).map_err(|err| CliError::Usage(err.to_string()))?;
 
     if let Some(out_path) = args.out {
-        if let Err(err) = fs::write(out_path, format!("{blob}\n")) {
-            eprintln!("error: failed to write '{}': {err}", out_path.display());
-            return ExitCode::from(EXIT_USAGE);
-        }
+        fs::write(out_path, format!("{blob}\n")).map_err(|err| {
+            CliError::Usage(format!("failed to write '{}': {err}", out_path.display()))
+        })?;
     } else {
         println!("{blob}");
     }
-    ExitCode::from(EXIT_OK)
+    Ok(())
 }
 
-pub fn run_check(blob_arg: &str, pubkey_arg: &str, json: bool) -> ExitCode {
-    let blob = match read_value_or_file(blob_arg) {
-        Ok(b) => b,
-        Err(err) => {
-            eprintln!("error: {err}");
-            return ExitCode::from(EXIT_USAGE);
-        }
-    };
-    let pubkey_str = match read_value_or_file(pubkey_arg) {
-        Ok(p) => p,
-        Err(err) => {
-            eprintln!("error: {err}");
-            return ExitCode::from(EXIT_USAGE);
-        }
-    };
-    let pubkey = match decode_pubkey(&pubkey_str) {
-        Ok(pk) => pk,
-        Err(err) => {
-            eprintln!("error: invalid public key: {err}");
-            return ExitCode::from(EXIT_USAGE);
-        }
-    };
+/// Returns `Ok(true)` if valid, `Ok(false)` if invalid in `--json` mode (already
+/// printed structured `{"valid":false,...}` on stdout), or `Err(CliError)` otherwise.
+pub fn run_check(blob_arg: &str, pubkey_arg: &str, json: bool) -> Result<bool, CliError> {
+    let blob = read_value_or_file(blob_arg).map_err(CliError::Usage)?;
+    let pubkey_str = read_value_or_file(pubkey_arg).map_err(CliError::Usage)?;
+    let pubkey = decode_pubkey(&pubkey_str)
+        .map_err(|err| CliError::Usage(format!("invalid public key: {err}")))?;
 
     let now_unix = u64::try_from(OffsetDateTime::now_utc().unix_timestamp()).unwrap_or(0);
     match verify_blob(&blob, &pubkey, now_unix) {
@@ -307,7 +221,7 @@ pub fn run_check(blob_arg: &str, pubkey_arg: &str, json: bool) -> ExitCode {
                 println!("expires_at:     {}", payload.expires_at);
                 println!("VALID");
             }
-            ExitCode::from(EXIT_OK)
+            Ok(true)
         }
         Err(err) => {
             if json {
@@ -319,11 +233,11 @@ pub fn run_check(blob_arg: &str, pubkey_arg: &str, json: bool) -> ExitCode {
                 if let Ok(line) = serde_json::to_string(&out) {
                     println!("{line}");
                 }
+                Ok(false)
             } else {
-                eprintln!("error: {err}");
                 println!("INVALID");
+                Err(CliError::General(err.to_string()))
             }
-            ExitCode::from(EXIT_VERIFY_FAILED)
         }
     }
 }
