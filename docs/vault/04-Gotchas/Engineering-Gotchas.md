@@ -15,7 +15,7 @@ tags:
 
 ## CI & Docker
 - **macOS runner flakiness:** `macos-latest` GitHub runners were flaky on capacity/timing -> macOS CI moved to manual `.github/workflows/ci-macos.yml`.
-- **Unpinned `rust-toolchain@stable` (Open Tech Debt):** `.github/workflows/ci.yml`, `ci-macos.yml`, and `release.yml` still use `dtolnay/rust-toolchain@stable`. New Rust clippy lints (e.g., Rust 1.100+ `manual_checked_ops`, `result_large_err`) can break `-D warnings` unexpectedly.
+- **Pinned `rust-toolchain@1.100.1` in CI (`8208674`):** `.github/workflows/{ci,ci-macos,release}.yml` are pinned to `dtolnay/rust-toolchain@1.100.1` so new Rust clippy lints (e.g., `manual_checked_ops`, `result_large_err`) cannot unexpectedly break `-D warnings` or make SLSA release builds non-deterministic. `Dockerfile` remains pinned at `rust:1.89.0-bookworm` until the next Docker build pass.
 - **Docker build pins:** Set `CARGO_TARGET_DIR=/tmp/target`, `CARGO_BUILD_JOBS=2`, and pin `cargo-audit` (`0.23.0`) + `wasm-pack` (`0.13.1`).
 - **Playwright e2e:** Uses `mcr.microsoft.com/playwright:v1.50.0-noble`, deletes `window.showSaveFilePicker` where needed, sets `locale: "en-US"`, and uses route interception for `410` (never wall-clock sleeps).
 
@@ -35,7 +35,7 @@ tags:
 ## Crypto & Dependencies
 - **`ring` PKCS#8 v1:** Use `from_pkcs8_maybe_unchecked` to accept OpenSSL-generated PKCS#8 v1 Ed25519 keys.
 - **Dual `webpki-roots` in `Cargo.lock`:** Two versions (`0.26.11` and `1.0.12`) coexisting in `Cargo.lock` is legitimate (transitive split between `ureq`/rustls).
-- **`web/package-lock.json` root version drift:** Currently `"0.1.0"` while `web/package.json` is `"2.0.0"` — note that modifying `web/package-lock.json` is a review trigger.
+- **`web/package-lock.json` root version drift (Deferred):** Currently `"0.1.0"` while `web/package.json` is `"2.0.0"` (`"private": true`). Intentionally deferred until the next real devDependency change so we don't trigger a protected-boundary lockfile review for a cosmetic field.
 
 ## Links
 - [[00-Index|Vault Index]]
