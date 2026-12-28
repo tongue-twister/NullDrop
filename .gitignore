@@ -8,5 +8,6 @@ crates/crypto/pkg/
 *.key
 *.pem
 docs/vault/private/
+docs/vault/.obsidian/
 
 web/test-results/

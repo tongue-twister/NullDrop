@@ -40,10 +40,13 @@ What the relay *can* see: opaque ciphertext, padded size, a random `drop_id`
 (stored and logged only as a hash), timestamps, and your IP address (or Tor
 exit node).
 
-**Filename caveat:** When included, the optional `&n=<filename>` parameter lives
-in the URL fragment and is **not** password-protected — anyone holding the URL
-can read the filename even without the password. Use `--no-name-in-url` (CLI)
-if the filename must also stay secret.
+**Filename protection:** Wire format v2 (default since `v2.0.0`) encrypts the
+filename and optional MIME type inside the AEAD stream rather than putting them
+in the URL fragment — so `#p1.` password-protected links protect the filename
+too. Pass `--no-name-in-url` (CLI) or check **Omit filename from encrypted
+metadata** (web) to omit the filename from encrypted metadata in v2 (and to
+omit `&n=` in legacy `--wire-format v1` links, where `&n=` in the URL fragment
+is not password-protected).
 
 ### 4. I lost the password or forgot the `#...` part of the link. Can it be recovered?
 
@@ -83,9 +86,11 @@ checksum against `SHA256SUMS.txt` from the same release first (see
 - **Hosted relay:** Use a paid single-use license with higher size and TTL
   limits (or configure `licensed_max_ttl_secs` in the web admin panel).
 - **Client choice:** For multi-gigabyte files, use the **CLI**
-  (`nulldrop send` / `nulldrop receive`) or **Chrome / Edge** (which stream
-  decrypted chunks directly to disk via the File System Access API). Firefox
-  and Tor Browser buffer downloads in memory and warn above 500 MiB.
+  (`nulldrop send` / `nulldrop receive`). In the web client, v2 downloads
+  buffer decrypted bytes into an in-memory Blob because the filename is
+  encrypted inside chunk 0 and unknown until after claim; Chrome/Edge File
+  System Access API streaming to disk applies only to legacy v1 links. Firefox
+  and Tor Browser always buffer downloads in memory and warn above 500 MiB.
 
 ### 9. Does Tor make me completely anonymous?
 
@@ -142,9 +147,12 @@ nulldrop receive "<url>" -o - | jq
 ```
 
 The default filename is `note.txt` on the web (`stdin.txt` on the CLI,
-overridable with `--name`). The filename (carried in `&n=`) is not
-password-protected — pass `--no-name-in-url` (CLI) or check **Omit filename
-from link** (web) if the filename itself is sensitive.
+overridable with `--name`). In wire format v2 (default since `v2.0.0`), the
+filename is stored inside encrypted AEAD metadata (and protected by the
+password on `#p1.` links). Pass `--no-name-in-url` (CLI) or check **Omit
+filename from encrypted metadata** (web) to omit the filename from encrypted
+metadata in v2 (or to omit `&n=` when sending legacy `--wire-format v1` links,
+where `&n=` in the URL fragment is not password-protected).
 
 ### 13. How do I generate a strong passphrase for a password-protected link?
 
