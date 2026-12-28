@@ -36,6 +36,7 @@ A file is claimed once, with a short grace period, then deleted.
 - `crates/license/`: Ed25519 license signing/verification library (CLI commands live in `crates/cli`).
 - `web/`: browser client. Key lives in URL fragment, never sent.
 - `docs/`: THREAT_MODEL.md, FORMAT.md, API.md are normative.
+- `docs/vault/00-Index.md`: Obsidian Second Brain (architecture overview, ADRs, active specs, gotchas, and `05-Now.md` rolling state).
 
 ## Non-negotiable security rules
 1. The decryption key MUST live only in the URL fragment (#...). It
@@ -119,6 +120,8 @@ A file is claimed once, with a short grace period, then deleted.
 - any */generated/* directory
 - .env* files
 
-## Out of scope for the MVP
-Tor transport, PQ crypto, mobile app, payments, group transfers.
-These belong to phase 05+. Do not add them "while you are here."
+## Workflow & Customizations
+- Project memory: start from `docs/vault/00-Index.md` and `docs/vault/05-Now.md`.
+- Advisor & planning: use `.agents/skills/nulldrop-advisor/SKILL.md` (read-only on code; writes specs/ADRs to `docs/vault/`).
+- Post-task sync: run `.agents/skills/sync-vault/SKILL.md` to update `docs/vault/05-Now.md` and `[[wikilinks]]`.
+- Security review: always run as a fresh session against `harness/review-security.md` (never same pass as authoring).

@@ -1,0 +1,9 @@
+.env*
+*.db
+*.db-*
+*.key
+*.pem
+target/
+web/node_modules/
+web/dist/
+crates/crypto/pkg/

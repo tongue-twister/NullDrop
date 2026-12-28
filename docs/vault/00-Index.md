@@ -1,0 +1,40 @@
+---
+title: NullDrop Second Brain — Index
+tags:
+  - nulldrop
+  - moc
+  - index
+---
+
+# NullDrop — Map of Content
+
+> **Read order for agents:** Start here (`00-Index.md`) and [[05-Now]], then pull only the 1–3 notes relevant to your task. Normative specs live in `docs/THREAT_MODEL.md`, `docs/FORMAT.md`, and `docs/API.md` (never duplicate them here).
+
+## Current State
+- [[05-Now]] — Rolling `< 40`-line status: shipped baseline (`v2.0.0`), open tech debt, and next 3 priorities.
+
+## 01 — Architecture
+- [[01-Architecture/System-Overview|System Overview]] — Crate DAG (`crypto`, `relay`, `cli`, `license`, `loadtest`), vanilla TS + WASM web client, blind-relay boundaries, and wire format v1/v2 summary.
+
+## 02 — Architecture Decision Records (ADRs)
+- [[02-ADRs/ADR-001-Wire-Format-v1-and-v2|ADR-001: Wire Format v1 & v2]] — AES-256-GCM STREAM, 40-byte preamble, PURB padding, v2 encrypted metadata.
+- [[02-ADRs/ADR-002-Blind-Relay-and-Batching|ADR-002: Blind Relay & Batching]] — `axum` + SQLite, state machine, sliding grace, 64-chunk batching, adaptive PoW.
+- [[02-ADRs/ADR-003-Single-Binary-and-Web-UI|ADR-003: Single Binary & Web UI]] — Embedded single-binary distribution, vanilla TS + WASM, paper manifest UI, text mode & Diceware.
+- [[02-ADRs/ADR-004-Tor-Licenses-Admin-Passwords|ADR-004: Tor, Licenses, Admin & Passwords]] — Fail-closed `socks5h://`, Ed25519 single-use licenses, `/admin/*` auth, `#p1.` Argon2id unwrap-before-claim.
+
+## 03 — Active Specs
+- [[03-Specs/README|Specs Index & Template]] — Spec authoring rules, lifecycle statuses, and active feature specs.
+
+## 04 — Gotchas
+- [[04-Gotchas/Engineering-Gotchas|Engineering Gotchas]] — Windows PowerShell, CI/Docker, Browser/WASM, SQLite/axum, Crypto, and Packaging traps.
+
+## Private / Local-Only (Gitignored)
+- [[private/hosted-nulldrop-com|Hosted nulldrop.com Notes (Private)]] — Local-only ops, pricing, and BTCPay planning notes (excluded from Git via `.gitignore`).
+
+## Normative Repository Docs (Outside Vault)
+- `AGENTS.md` — 12 non-negotiable security rules, build/test commands, testing standards, protected boundaries.
+- `docs/THREAT_MODEL.md` — Adversaries A1–A4 (protected boundary).
+- `docs/FORMAT.md` — Normative wire format v1/v2, `#p1.` password wrapping, §9 dependency allowlist (protected boundary).
+- `docs/API.md` — Normative relay HTTP API & batch endpoints.
+- `docs/HARDENING.md` — Pre-launch fuzzing, resilience, loadtest benchmarks, and threat-model verification.
+- `harness/review-security.md` — Fresh-session security review checklist.
