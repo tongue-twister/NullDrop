@@ -6,9 +6,9 @@ built web UI (embedded). There is no archive to extract and no installer.
 
 Release assets on [GitHub Releases](../../releases):
 
-- `nulldrop-1.10.0-windows-x64.exe` — Windows x64
-- `nulldrop-1.10.0-linux-x64` — Linux x64 (glibc)
-- `nulldrop-1.10.0-macos-x64` / `nulldrop-1.10.0-macos-arm64` — macOS, when available
+- `nulldrop-2.1.0-windows-x64.exe` — Windows x64
+- `nulldrop-2.1.0-linux-x64` — Linux x64 (glibc)
+- `nulldrop-2.1.0-macos-x64` / `nulldrop-2.1.0-macos-arm64` — macOS, when available
 - `SHA256SUMS.txt` — checksums for every binary
 - `LICENSE`
 
@@ -102,9 +102,25 @@ See [`docs/THREAT_MODEL.md`](THREAT_MODEL.md).
 
 ---
 
+## Package managers
+
+- **Scoop (Windows):**
+  ```powershell
+  scoop install https://raw.githubusercontent.com/tongue-twister/NullDrop/main/packaging/scoop/nulldrop.json
+  ```
+- **`cargo-binstall` (Windows / Linux):**
+  ```sh
+  cargo binstall --git https://github.com/tongue-twister/NullDrop nulldrop-cli
+  ```
+- **Winget & AUR:** Ready-to-submit manifests for `microsoft/winget-pkgs` and
+  Arch Linux AUR (`nulldrop-bin`) live in [`packaging/winget/`](../packaging/winget/)
+  and [`packaging/aur/`](../packaging/aur/) (see [`packaging/README.md`](../packaging/README.md)).
+
+---
+
 ## Windows
 
-1. Download `nulldrop-1.10.0-windows-x64.exe` from [Releases](../../releases).
+1. Download `nulldrop-2.1.0-windows-x64.exe` from [Releases](../../releases).
 2. [Verify the download](#verify-download).
 3. Double-click the `.exe`.
 4. **SmartScreen warning:** Windows SmartScreen shows "Windows protected your
@@ -114,9 +130,9 @@ See [`docs/THREAT_MODEL.md`](THREAT_MODEL.md).
    stop the relay.
 6. Or use the CLI from PowerShell:
    ```powershell
-   .\nulldrop-1.10.0-windows-x64.exe start --no-browser          # relay only
-   .\nulldrop-1.10.0-windows-x64.exe send file.txt --host http://127.0.0.1:8080
-   .\nulldrop-1.10.0-windows-x64.exe receive <share-url>
+   .\nulldrop-2.1.0-windows-x64.exe start --no-browser          # relay only
+   .\nulldrop-2.1.0-windows-x64.exe send file.txt --host http://127.0.0.1:8080
+   .\nulldrop-2.1.0-windows-x64.exe receive <share-url>
    ```
    Tip: rename the file to `nulldrop.exe` and place it in a folder on your
    `PATH` to type just `nulldrop`.
@@ -128,18 +144,18 @@ Data is stored in `%LOCALAPPDATA%\NullDrop\data` by default, or in
 
 ## Linux
 
-1. Download `nulldrop-1.10.0-linux-x64` from [Releases](../../releases).
+1. Download `nulldrop-2.1.0-linux-x64` from [Releases](../../releases).
 2. [Verify the download](#verify-download).
 3. Make it executable and run it:
    ```sh
-   chmod +x nulldrop-1.10.0-linux-x64
-   ./nulldrop-1.10.0-linux-x64
+   chmod +x nulldrop-2.1.0-linux-x64
+   ./nulldrop-2.1.0-linux-x64
    ```
    This starts the relay on `127.0.0.1:8080` and opens your browser
    (`--no-browser` to skip).
 4. Optionally install it on your `PATH`:
    ```sh
-   install -m 0755 nulldrop-1.10.0-linux-x64 ~/.local/bin/nulldrop
+   install -m 0755 nulldrop-2.1.0-linux-x64 ~/.local/bin/nulldrop
    ```
 5. CLI usage:
    ```sh
@@ -157,7 +173,7 @@ Data is stored in `$XDG_DATA_HOME/nulldrop` (fallback
 
 macOS binaries are not currently published (macOS CI runners are unavailable
 for the private repository). They will be attached as
-`nulldrop-1.10.0-macos-x64` (Intel) and `nulldrop-1.10.0-macos-arm64` (Apple
+`nulldrop-2.1.0-macos-x64` (Intel) and `nulldrop-2.1.0-macos-arm64` (Apple
 Silicon) once available; until then, build [from source](#from-source).
 
 1. Download the binary for your architecture from [Releases](../../releases)
@@ -165,14 +181,14 @@ Silicon) once available; until then, build [from source](#from-source).
 2. **Gatekeeper warning:** macOS blocks unsigned binaries downloaded from the
    internet. Remove the quarantine attribute and make it executable:
    ```sh
-   xattr -d com.apple.quarantine nulldrop-1.10.0-macos-*
-   chmod +x nulldrop-1.10.0-macos-*
+   xattr -d com.apple.quarantine nulldrop-2.1.0-macos-*
+   chmod +x nulldrop-2.1.0-macos-*
    ```
    (Alternatively, right-click the binary in Finder and choose **Open** the
    first time.)
 3. Run it:
    ```sh
-   ./nulldrop-1.10.0-macos-arm64        # or nulldrop-1.10.0-macos-x64
+   ./nulldrop-2.1.0-macos-arm64        # or nulldrop-2.1.0-macos-x64
    ```
 
 Data is stored in `$XDG_DATA_HOME/nulldrop` (fallback
@@ -241,7 +257,7 @@ check the binary before running it:
 
 - **Windows (PowerShell):**
   ```powershell
-  Get-FileHash nulldrop-1.10.0-windows-x64.exe -Algorithm SHA256
+  Get-FileHash nulldrop-2.1.0-windows-x64.exe -Algorithm SHA256
   # Compare the Hash output with the matching line in SHA256SUMS.txt
   ```
 - **Linux:**
@@ -256,7 +272,7 @@ check the binary before running it:
 After checksum verification, also verify the signature:
 
 ```sh
-gh attestation verify nulldrop-1.14.1-windows-x64.exe \
+gh attestation verify nulldrop-2.1.0-windows-x64.exe \
   --repo tongue-twister/NullDrop
 ```
 
@@ -266,8 +282,8 @@ or (with cosign installed):
 cosign verify-blob \
   --certificate-identity-regexp 'https://github\.com/tongue-twister/NullDrop/.*' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --signature nulldrop-1.14.1-windows-x64.exe.sig \
-  nulldrop-1.14.1-windows-x64.exe
+  --signature nulldrop-2.1.0-windows-x64.exe.sig \
+  nulldrop-2.1.0-windows-x64.exe
 ```
 
 A successful verification means the binary was built by the

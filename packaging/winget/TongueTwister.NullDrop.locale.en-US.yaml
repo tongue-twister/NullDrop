@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
+
+PackageIdentifier: TongueTwister.NullDrop
+PackageVersion: 2.1.0
+PackageLocale: en-US
+Publisher: tongue-twister
+PublisherUrl: https://github.com/tongue-twister
+PublisherSupportUrl: https://github.com/tongue-twister/NullDrop/issues
+PackageName: NullDrop
+PackageUrl: https://github.com/tongue-twister/NullDrop
+License: Apache-2.0
+LicenseUrl: https://github.com/tongue-twister/NullDrop/blob/main/LICENSE
+ShortDescription: One-time, end-to-end encrypted file drop with a blind relay.
+Description: >-
+  NullDrop is a one-time, end-to-end encrypted file drop where the relay never
+  sees the plaintext, the decryption keys, or the identities of the parties,
+  and the file is unrecoverable from the relay after one successful claim.
+  Ships as a single portable executable containing the CLI, relay server, and
+  embedded web UI.
+Moniker: nulldrop
+Tags:
+  - encryption
+  - file-transfer
+  - privacy
+  - security
+  - tor
+  - cli
+ReleaseNotesUrl: https://github.com/tongue-twister/NullDrop/releases/tag/v2.1.0
+ManifestType: defaultLocale
+ManifestVersion: 1.9.0

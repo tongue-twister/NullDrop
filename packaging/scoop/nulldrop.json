@@ -1,0 +1,24 @@
+{
+    "version": "2.1.0",
+    "description": "One-time, end-to-end encrypted file drop with a blind relay (CLI, relay, and embedded web UI in one binary).",
+    "homepage": "https://github.com/tongue-twister/NullDrop",
+    "license": "Apache-2.0",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/tongue-twister/NullDrop/releases/download/v2.1.0/nulldrop-2.1.0-windows-x64.exe#/nulldrop.exe",
+            "hash": "052059694dbae604ea3c906b457b85f0754dab84bce2d295297aea56588c2f4f"
+        }
+    },
+    "bin": "nulldrop.exe",
+    "checkver": "github",
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/tongue-twister/NullDrop/releases/download/v$version/nulldrop-$version-windows-x64.exe#/nulldrop.exe"
+            }
+        },
+        "hash": {
+            "url": "$baseurl/SHA256SUMS.txt"
+        }
+    }
+}

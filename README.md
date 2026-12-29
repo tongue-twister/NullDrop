@@ -32,17 +32,29 @@ Grab the binary for your platform from the
 
 | Platform | Asset | How to run |
 |---|---|---|
-| Windows x64 | `nulldrop-1.10.0-windows-x64.exe` | Double-click it |
-| Linux x64 | `nulldrop-1.10.0-linux-x64` | `chmod +x nulldrop-1.10.0-linux-x64 && ./nulldrop-1.10.0-linux-x64` |
-| macOS | `nulldrop-1.10.0-macos-*` | When available (see [`docs/INSTALL.md`](docs/INSTALL.md)) |
+| Windows x64 | `nulldrop-2.1.0-windows-x64.exe` | Double-click it |
+| Linux x64 | `nulldrop-2.1.0-linux-x64` | `chmod +x nulldrop-2.1.0-linux-x64 && ./nulldrop-2.1.0-linux-x64` |
+| macOS | `nulldrop-2.1.0-macos-*` | When available (see [`docs/INSTALL.md`](docs/INSTALL.md)) |
 
 The binaries are **unsigned** (no paid code-signing certificate). On Windows,
 SmartScreen warns on first run: click **More info → Run anyway**. On macOS,
 Gatekeeper blocks the first run: remove the quarantine attribute with
-`xattr -d com.apple.quarantine nulldrop-1.10.0-macos-*`.
+`xattr -d com.apple.quarantine nulldrop-2.1.0-macos-*`.
 
 Always verify your download against `SHA256SUMS.txt` from the same release
 (see [`docs/INSTALL.md`](docs/INSTALL.md#verify-download)).
+
+### Package managers
+
+- **Scoop (Windows):**
+  ```powershell
+  scoop install https://raw.githubusercontent.com/tongue-twister/NullDrop/main/packaging/scoop/nulldrop.json
+  ```
+- **`cargo-binstall` (Windows / Linux):**
+  ```sh
+  cargo binstall --git https://github.com/tongue-twister/NullDrop nulldrop-cli
+  ```
+- **Winget & AUR:** Ready-to-submit manifests live in [`packaging/winget/`](packaging/winget/) and [`packaging/aur/`](packaging/aur/) (see [`packaging/README.md`](packaging/README.md)).
 
 ---
 
@@ -55,7 +67,7 @@ require no keys to be shared.
 ### Verify SLSA provenance (recommended — simplest)
 
 ```sh
-gh attestation verify nulldrop-1.14.1-windows-x64.exe \
+gh attestation verify nulldrop-2.1.0-windows-x64.exe \
   --repo tongue-twister/NullDrop
 
 # Expected output: "Loaded ... attestations ..."
@@ -72,8 +84,8 @@ This confirms the file was built by the official workflow on
 cosign verify-blob \
   --certificate-identity-regexp 'https://github\.com/tongue-twister/NullDrop/.*' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --signature nulldrop-1.14.1-windows-x64.exe.sig \
-  nulldrop-1.14.1-windows-x64.exe
+  --signature nulldrop-2.1.0-windows-x64.exe.sig \
+  nulldrop-2.1.0-windows-x64.exe
 
 # Expected: "Verified OK"
 ```
@@ -88,7 +100,7 @@ Always do this first — it's the simplest check and works offline:
 ```sh
 sha256sum -c SHA256SUMS.txt                                      # Linux
 shasum -a 256 -c SHA256SUMS.txt                                  # macOS
-Get-FileHash nulldrop-1.14.1-windows-x64.exe -Algorithm SHA256   # Windows
+Get-FileHash nulldrop-2.1.0-windows-x64.exe -Algorithm SHA256   # Windows
 ```
 
 ---

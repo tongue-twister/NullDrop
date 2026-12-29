@@ -1,0 +1,23 @@
+# Maintainer: tongue-twister <https://github.com/tongue-twister/NullDrop>
+pkgname=nulldrop-bin
+pkgver=2.1.0
+pkgrel=1
+pkgdesc="One-time, end-to-end encrypted file drop with a blind relay (CLI, relay, and embedded web UI)"
+arch=('x86_64')
+url="https://github.com/tongue-twister/NullDrop"
+license=('Apache-2.0')
+provides=('nulldrop')
+conflicts=('nulldrop')
+source=(
+  "nulldrop-${pkgver}-linux-x64::${url}/releases/download/v${pkgver}/nulldrop-${pkgver}-linux-x64"
+  "LICENSE-${pkgver}::${url}/releases/download/v${pkgver}/LICENSE"
+)
+sha256sums=(
+  '63666b4bafc33f72b25d228b9a3586f70be22a36bc32e14643e23c0947c3cab4'
+  '170e929d2c15d6cef0f051544494e7ab1e62752df05f275feb7047b9ebeaf1bc'
+)
+
+package() {
+  install -Dm755 "${srcdir}/nulldrop-${pkgver}-linux-x64" "${pkgdir}/usr/bin/nulldrop"
+  install -Dm644 "${srcdir}/LICENSE-${pkgver}" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}
