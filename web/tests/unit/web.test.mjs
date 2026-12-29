@@ -14,6 +14,8 @@ let urlMod;
 let shaMod;
 let apiMod;
 let mainMod;
+let cryptoMod;
+let wasmPkgMod;
 let i18nMod;
 let enDict;
 let huDict;
@@ -24,6 +26,7 @@ before(async () => {
   const shaOut = join(tmpDir, "sha256.mjs");
   const apiOut = join(tmpDir, "api.mjs");
   const mainOut = join(tmpDir, "main.mjs");
+  const cryptoOut = join(tmpDir, "crypto.mjs");
   const i18nOut = join(tmpDir, "i18n.mjs");
   const enOut = join(tmpDir, "en.mjs");
   const huOut = join(tmpDir, "hu.mjs");
@@ -68,12 +71,20 @@ before(async () => {
           }));
           b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({
             contents:
-              "export default async function(){}; export function generateFileKey(){return new Uint8Array(32)}; export class StreamSealer{}; export class StreamSealerV2{}; export class StreamOpener{}; export class Sha256Stream{update(){} finalizeHex(){return ''} free(){}};",
+              "export default async function(){}; export function generateFileKey(){return new Uint8Array(32)}; export function deriveStreamKey(){return new Uint8Array(32)}; export class StreamSealer{}; export class StreamSealerV2{}; export class StreamOpener{}; export class Sha256Stream{update(){} finalizeHex(){return ''} free(){}};",
             loader: "js",
           }));
         },
       },
     ],
+  });
+
+  await build({
+    entryPoints: [resolve(webRoot, "src", "crypto.ts")],
+    outfile: cryptoOut,
+    bundle: true,
+    format: "esm",
+    target: "es2022",
   });
 
   await build({
@@ -104,6 +115,23 @@ before(async () => {
   shaMod = await import(pathToFileURL(shaOut).href);
   apiMod = await import(pathToFileURL(apiOut).href);
   mainMod = await import(pathToFileURL(mainOut).href);
+  cryptoMod = await import(pathToFileURL(cryptoOut).href);
+  wasmPkgMod = await import(
+    pathToFileURL(
+      resolve(webRoot, "..", "crates", "crypto", "pkg", "nulldrop_crypto.js")
+    ).href
+  );
+  const wasmBytes = readFileSync(
+    resolve(
+      webRoot,
+      "..",
+      "crates",
+      "crypto",
+      "pkg",
+      "nulldrop_crypto_bg.wasm"
+    )
+  );
+  wasmPkgMod.initSync({ module: wasmBytes });
   i18nMod = await import(pathToFileURL(i18nOut).href);
   enDict = (await import(pathToFileURL(enOut).href)).en;
   huDict = (await import(pathToFileURL(huOut).href)).hu;
@@ -1247,5 +1275,508 @@ describe("v2.1.0 multi-file bundles", () => {
     const f3 = new File(["defgh"], "b.txt");
     const slice = await mainMod.readConcatSlice([f1, f2, f3], 1, 5);
     assert.equal(new TextDecoder().decode(slice), "bcdef");
+  });
+});
+
+describe("v2.2.0 hybrid WebCrypto AES-GCM engine", () => {
+  const HEADER_LEN = 40;
+  const FRAME_MAX = 65536 + 16;
+
+  function hexToBytes(hex) {
+    const out = new Uint8Array(hex.length / 2);
+    for (let i = 0; i < out.length; i++) {
+      out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+    }
+    return out;
+  }
+
+  function splitWireStreamToFrames(wireBytes) {
+    const preamble = wireBytes.subarray(0, HEADER_LEN);
+    const body = wireBytes.subarray(HEADER_LEN);
+    const frames = [];
+    for (let off = 0; off < body.length; off += FRAME_MAX) {
+      frames.push(body.subarray(off, Math.min(off + FRAME_MAX, body.length)));
+    }
+    const finalFlags = frames.map((_, i) => i + 1 === frames.length);
+    return { preamble, frames, finalFlags };
+  }
+
+  function concatArrays(parts) {
+    const total = parts.reduce((acc, p) => acc + p.length, 0);
+    const out = new Uint8Array(total);
+    let off = 0;
+    for (const p of parts) {
+      out.set(p, off);
+      off += p.length;
+    }
+    return out;
+  }
+
+  function patternBytes(len) {
+    const out = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      out[i] = (i * 31 + 7) & 0xff;
+    }
+    return out;
+  }
+
+  const wasmBindings = () => ({
+    deriveStreamKey: wasmPkgMod.deriveStreamKey,
+    StreamSealer: wasmPkgMod.StreamSealer,
+    StreamSealerV2: wasmPkgMod.StreamSealerV2,
+    StreamOpener: wasmPkgMod.StreamOpener,
+  });
+
+  it("decrypts all 8 KAT vectors (v01..v08) byte-for-byte via WebCrypto AsyncStreamOpener", async () => {
+    assert.equal(cryptoMod.isWebCryptoAesGcmAvailable(), true);
+    const vectorsDir = resolve(webRoot, "..", "tests", "vectors");
+    const names = [
+      "v01_empty",
+      "v02_hello",
+      "v03_boundary_65536",
+      "v04_multi_131073",
+      "v05_empty_v2",
+      "v06_hello_v2",
+      "v07_boundary_65536_v2",
+      "v08_multi_131073_v2",
+    ];
+
+    for (const name of names) {
+      const meta = JSON.parse(
+        readFileSync(join(vectorsDir, `${name}.json`), "utf8")
+      );
+      const expectedInput = new Uint8Array(
+        readFileSync(join(vectorsDir, `${name}.input.bin`))
+      );
+      const wireBytes = new Uint8Array(
+        readFileSync(join(vectorsDir, `${name}.expected.bin`))
+      );
+      const key = hexToBytes(meta.key_hex);
+      const { preamble, frames, finalFlags } = splitWireStreamToFrames(wireBytes);
+
+      const opener = await cryptoMod.AsyncStreamOpener.create(key, preamble, {
+        wasm: wasmBindings(),
+      });
+      try {
+        assert.equal(opener.usingWebCrypto(), true, `${name} must use WebCrypto`);
+        const parts = await opener.openBatch(0, frames, finalFlags);
+        assert.equal(opener.isDone(), true, `${name} opener done`);
+        const expectedVersion = meta.version ?? 1;
+        assert.equal(opener.wireVersion(), expectedVersion, `${name} wireVersion`);
+        assert.equal(opener.declaredLen(), meta.original_len, `${name} declaredLen`);
+        if (expectedVersion === 2) {
+          assert.equal(
+            opener.metadataJson(),
+            meta.metadata_json ?? "",
+            `${name} metadataJson`
+          );
+        }
+        const actual = concatArrays(parts);
+        assert.deepEqual(actual, expectedInput, `${name} plaintext mismatch`);
+      } finally {
+        opener.free();
+      }
+    }
+  });
+
+  it("cross-interoperates WebCrypto seal <-> WASM open and WASM seal <-> WebCrypto open (v1, v2, v2 bundle)", async () => {
+    const key = wasmPkgMod.generateFileKey();
+    const cases = [
+      { label: "v1", version: 1, meta: "", payload: patternBytes(150_000) },
+      {
+        label: "v2-single",
+        version: 2,
+        meta: JSON.stringify({ filename: "doc.pdf", mime: "application/pdf" }),
+        payload: patternBytes(150_000),
+      },
+      {
+        label: "v2-bundle",
+        version: 2,
+        meta: JSON.stringify({
+          kind: "bundle",
+          files: [
+            { name: "a.bin", size: 70_000 },
+            { name: "empty.txt", size: 0 },
+            { name: "b.bin", size: 80_000 },
+          ],
+        }),
+        payload: patternBytes(150_000),
+      },
+    ];
+
+    for (const c of cases) {
+      // Direction A: WebCrypto seal -> WASM open (forceWasm: true)
+      const sealerWc =
+        c.version === 1
+          ? await cryptoMod.AsyncStreamSealer.createV1(key, c.payload.length, {
+              wasm: wasmBindings(),
+            })
+          : await cryptoMod.AsyncStreamSealer.createV2(
+              key,
+              c.payload.length,
+              c.meta,
+              { wasm: wasmBindings() }
+            );
+      let wireChunksWc;
+      try {
+        assert.equal(sealerWc.usingWebCrypto(), true);
+        let offset = 0;
+        const res = await sealerWc.sealBatchFromReader(64, async (need) => {
+          const slice = c.payload.slice(offset, offset + need);
+          offset += need;
+          return slice;
+        });
+        assert.equal(offset, c.payload.length);
+        assert.equal(res.isFinal, true);
+        assert.equal(sealerWc.isDone(), true);
+        wireChunksWc = res.chunks;
+      } finally {
+        sealerWc.free();
+      }
+
+      const preambleA = wireChunksWc[0].subarray(0, HEADER_LEN);
+      const framesA = wireChunksWc.map((ch, idx) =>
+        idx === 0 ? ch.subarray(HEADER_LEN) : ch
+      );
+      const flagsA = framesA.map((_, i) => i + 1 === framesA.length);
+      const openerWasm = await cryptoMod.AsyncStreamOpener.create(
+        key,
+        preambleA,
+        { forceWasm: true, wasm: wasmBindings() }
+      );
+      try {
+        assert.equal(openerWasm.usingWebCrypto(), false);
+        const pts = await openerWasm.openBatch(0, framesA, flagsA);
+        assert.equal(openerWasm.isDone(), true);
+        if (c.version === 2) {
+          assert.equal(openerWasm.metadataJson(), c.meta);
+        }
+        assert.deepEqual(
+          concatArrays(pts),
+          c.payload,
+          `${c.label}: WebCrypto->WASM mismatch`
+        );
+      } finally {
+        openerWasm.free();
+      }
+
+      // Direction B: WASM seal (forceWasm: true) -> WebCrypto open
+      const sealerWasm =
+        c.version === 1
+          ? await cryptoMod.AsyncStreamSealer.createV1(key, c.payload.length, {
+              forceWasm: true,
+              wasm: wasmBindings(),
+            })
+          : await cryptoMod.AsyncStreamSealer.createV2(
+              key,
+              c.payload.length,
+              c.meta,
+              { forceWasm: true, wasm: wasmBindings() }
+            );
+      let wireChunksWasm;
+      try {
+        assert.equal(sealerWasm.usingWebCrypto(), false);
+        let offset = 0;
+        const res = await sealerWasm.sealBatchFromReader(64, async (need) => {
+          const slice = c.payload.slice(offset, offset + need);
+          offset += need;
+          return slice;
+        });
+        wireChunksWasm = res.chunks;
+      } finally {
+        sealerWasm.free();
+      }
+
+      const preambleB = wireChunksWasm[0].subarray(0, HEADER_LEN);
+      const framesB = wireChunksWasm.map((ch, idx) =>
+        idx === 0 ? ch.subarray(HEADER_LEN) : ch
+      );
+      const flagsB = framesB.map((_, i) => i + 1 === framesB.length);
+      const openerWc = await cryptoMod.AsyncStreamOpener.create(
+        key,
+        preambleB,
+        { wasm: wasmBindings() }
+      );
+      try {
+        assert.equal(openerWc.usingWebCrypto(), true);
+        const pts = await openerWc.openBatch(0, framesB, flagsB);
+        assert.equal(openerWc.isDone(), true);
+        if (c.version === 2) {
+          assert.equal(openerWc.metadataJson(), c.meta);
+        }
+        assert.deepEqual(
+          concatArrays(pts),
+          c.payload,
+          `${c.label}: WASM->WebCrypto mismatch`
+        );
+      } finally {
+        openerWc.free();
+      }
+    }
+  });
+
+  it("rejects tampered ciphertext, poisons opener, and rejects reorder/duplicate/truncation", async () => {
+    const key = wasmPkgMod.generateFileKey();
+    const payload = patternBytes(150_000); // 3 chunks
+    const sealer = await cryptoMod.AsyncStreamSealer.createV2(
+      key,
+      payload.length,
+      JSON.stringify({ filename: "neg.bin" }),
+      { wasm: wasmBindings() }
+    );
+    let wireChunks;
+    try {
+      let off = 0;
+      const res = await sealer.sealBatchFromReader(64, async (need) => {
+        const s = payload.slice(off, off + need);
+        off += need;
+        return s;
+      });
+      wireChunks = res.chunks;
+    } finally {
+      sealer.free();
+    }
+    assert.ok(wireChunks.length >= 3);
+
+    const preamble = wireChunks[0].subarray(0, HEADER_LEN);
+    const frame0 = wireChunks[0].subarray(HEADER_LEN);
+    const frame1 = wireChunks[1];
+    const frame2 = wireChunks[2];
+
+    // 1. Tampered ciphertext -> ChunkAuth + poisoned opener rejects valid next call
+    const badFrame0 = new Uint8Array(frame0);
+    badFrame0[badFrame0.length - 1] ^= 0x01;
+    const openerTamper = await cryptoMod.AsyncStreamOpener.create(
+      key,
+      preamble,
+      { wasm: wasmBindings() }
+    );
+    try {
+      await assert.rejects(
+        () => openerTamper.openChunk(0, badFrame0, false),
+        /chunk authentication failed/
+      );
+      // Poisoned: even valid frame0 MUST now fail!
+      await assert.rejects(
+        () => openerTamper.openChunk(0, frame0, false),
+        /chunk authentication failed/
+      );
+    } finally {
+      openerTamper.free();
+    }
+
+    // 2. Reordered chunks (frame1 at index 0) -> rejected
+    const openerReorder = await cryptoMod.AsyncStreamOpener.create(
+      key,
+      preamble,
+      { wasm: wasmBindings() }
+    );
+    try {
+      await assert.rejects(
+        () =>
+          openerReorder.openBatch(0, [frame1, frame0, frame2], [false, false, true]),
+        /chunk authentication failed/
+      );
+    } finally {
+      openerReorder.free();
+    }
+
+    // 3. Duplicated chunk (frame0 at index 0 and 1) -> rejected
+    const openerDup = await cryptoMod.AsyncStreamOpener.create(key, preamble, {
+      wasm: wasmBindings(),
+    });
+    try {
+      await assert.rejects(
+        () =>
+          openerDup.openBatch(0, [frame0, frame0, frame2], [false, false, true]),
+        /chunk authentication failed/
+      );
+    } finally {
+      openerDup.free();
+    }
+
+    // 4. Truncated stream (marking non-final frame1 as final) -> rejected
+    const openerTrunc = await cryptoMod.AsyncStreamOpener.create(
+      key,
+      preamble,
+      { wasm: wasmBindings() }
+    );
+    try {
+      await assert.rejects(
+        () => openerTrunc.openBatch(0, [frame0, frame1], [false, true]),
+        /chunk authentication failed/
+      );
+    } finally {
+      openerTrunc.free();
+    }
+  });
+
+  it("forceWasm fallback round-trips v1, v2, and v2 bundle identically", async () => {
+    const key = wasmPkgMod.generateFileKey();
+    const payload = patternBytes(70_000);
+    const meta = JSON.stringify({
+      kind: "bundle",
+      files: [
+        { name: "x.txt", size: 30_000 },
+        { name: "y.txt", size: 40_000 },
+      ],
+    });
+
+    const sealer = await cryptoMod.AsyncStreamSealer.createV2(
+      key,
+      payload.length,
+      meta,
+      { forceWasm: true, wasm: wasmBindings() }
+    );
+    let chunks;
+    try {
+      assert.equal(sealer.usingWebCrypto(), false);
+      let off = 0;
+      chunks = (
+        await sealer.sealBatchFromReader(64, async (need) => {
+          const s = payload.slice(off, off + need);
+          off += need;
+          return s;
+        })
+      ).chunks;
+    } finally {
+      sealer.free();
+    }
+
+    const opener = await cryptoMod.AsyncStreamOpener.create(
+      key,
+      chunks[0].subarray(0, HEADER_LEN),
+      { forceWasm: true, wasm: wasmBindings() }
+    );
+    try {
+      assert.equal(opener.usingWebCrypto(), false);
+      const frames = chunks.map((c, i) => (i === 0 ? c.subarray(HEADER_LEN) : c));
+      const flags = frames.map((_, i) => i + 1 === frames.length);
+      const pts = await opener.openBatch(0, frames, flags);
+      assert.equal(opener.isDone(), true);
+      assert.equal(opener.metadataJson(), meta);
+      assert.deepEqual(concatArrays(pts), payload);
+    } finally {
+      opener.free();
+    }
+  });
+
+  it("falls back to WASM cleanly when crypto.subtle.importKey throws and hasRequiredCapabilities allows plain HTTP without crypto.subtle", async () => {
+    const key = wasmPkgMod.generateFileKey();
+    const payload = patternBytes(10_000);
+    const meta = JSON.stringify({ filename: "fallback.bin" });
+
+    // Simulate crypto.subtle.importKey throwing (e.g. restricted environment)
+    const origImportKey = globalThis.crypto.subtle.importKey;
+    globalThis.crypto.subtle.importKey = async () => {
+      throw new DOMException("NotSupportedError", "NotSupportedError");
+    };
+    try {
+      const sealer = await cryptoMod.AsyncStreamSealer.createV2(
+        key,
+        payload.length,
+        meta,
+        { wasm: wasmBindings() }
+      );
+      let chunks;
+      try {
+        assert.equal(sealer.usingWebCrypto(), false);
+        let off = 0;
+        chunks = (
+          await sealer.sealBatchFromReader(64, async (need) => {
+            const s = payload.slice(off, off + need);
+            off += need;
+            return s;
+          })
+        ).chunks;
+      } finally {
+        sealer.free();
+      }
+
+      const opener = await cryptoMod.AsyncStreamOpener.create(
+        key,
+        chunks[0].subarray(0, HEADER_LEN),
+        { wasm: wasmBindings() }
+      );
+      try {
+        assert.equal(opener.usingWebCrypto(), false);
+        const frames = chunks.map((c, i) =>
+          i === 0 ? c.subarray(HEADER_LEN) : c
+        );
+        const flags = frames.map((_, i) => i + 1 === frames.length);
+        const pts = await opener.openBatch(0, frames, flags);
+        assert.equal(opener.isDone(), true);
+        assert.equal(opener.metadataJson(), meta);
+        assert.deepEqual(concatArrays(pts), payload);
+      } finally {
+        opener.free();
+      }
+    } finally {
+      globalThis.crypto.subtle.importKey = origImportKey;
+    }
+
+    // Verify hasRequiredCapabilities() does not require crypto.subtle (plain HTTP LAN)
+    const origWorker = globalThis.Worker;
+    const origCryptoDesc = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+    try {
+      globalThis.Worker = function DummyWorker() {};
+      Object.defineProperty(globalThis, "crypto", {
+        value: { getRandomValues: (arr) => arr },
+        configurable: true,
+      });
+      assert.equal(mainMod.hasRequiredCapabilities(), true);
+    } finally {
+      globalThis.Worker = origWorker;
+      if (origCryptoDesc) {
+        Object.defineProperty(globalThis, "crypto", origCryptoDesc);
+      }
+    }
+  });
+
+  it("mid-batch decrypt failure in openBatch rejects and permanently poisons opener", async () => {
+    const key = wasmPkgMod.generateFileKey();
+    const payload = patternBytes(150_000); // 3 chunks
+    const sealer = await cryptoMod.AsyncStreamSealer.createV2(
+      key,
+      payload.length,
+      JSON.stringify({ filename: "midbatch.bin" }),
+      { wasm: wasmBindings() }
+    );
+    let wireChunks;
+    try {
+      let off = 0;
+      wireChunks = (
+        await sealer.sealBatchFromReader(64, async (need) => {
+          const s = payload.slice(off, off + need);
+          off += need;
+          return s;
+        })
+      ).chunks;
+    } finally {
+      sealer.free();
+    }
+
+    const preamble = wireChunks[0].subarray(0, HEADER_LEN);
+    const frame0 = wireChunks[0].subarray(HEADER_LEN);
+    const badFrame1 = new Uint8Array(wireChunks[1]);
+    badFrame1[0] ^= 0xff;
+    const frame2 = wireChunks[2];
+
+    const opener = await cryptoMod.AsyncStreamOpener.create(key, preamble, {
+      wasm: wasmBindings(),
+    });
+    try {
+      await assert.rejects(
+        () => opener.openBatch(0, [frame0, badFrame1, frame2], [false, false, true]),
+        /chunk authentication failed/
+      );
+      // Poisoned: valid frame0 alone must now fail
+      await assert.rejects(
+        () => opener.openChunk(0, frame0, false),
+        /chunk authentication failed/
+      );
+    } finally {
+      opener.free();
+    }
   });
 });

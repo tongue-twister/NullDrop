@@ -7,7 +7,8 @@ use sha2::{Digest, Sha256};
 use wasm_bindgen::prelude::*;
 use zeroize::Zeroizing;
 
-use crate::incremental::{StreamOpener, StreamSealer};
+use crate::incremental::{PreparedSealChunk, StreamOpener, StreamSealer};
+use crate::metadata::derive_stream_key_from_preamble;
 use crate::password::{
     unwrap_dek_with_password, wrap_dek_with_password, SALT_LEN as PW_SALT_LEN, WRAPPED_DEK_LEN,
 };
@@ -20,6 +21,50 @@ pub fn wasm_generate_file_key() -> Result<Vec<u8>, JsValue> {
     let mut key = Zeroizing::new([0u8; 32]);
     getrandom::getrandom(key.as_mut()).map_err(|e| JsValue::from_str(&e.to_string()))?;
     Ok(key.to_vec())
+}
+
+/// Validates a 40-byte v1 or v2 preamble and derives the 32-byte per-stream
+/// AES-256-GCM key via HKDF-SHA256 for immediate import into WebCrypto.
+#[wasm_bindgen(js_name = deriveStreamKey)]
+pub fn wasm_derive_stream_key(key: &[u8], preamble: &[u8]) -> Result<Vec<u8>, JsValue> {
+    let key_arr = Zeroizing::new(
+        <[u8; 32]>::try_from(key).map_err(|_| JsValue::from_str("key must be 32 bytes"))?,
+    );
+    let stream_key = derive_stream_key_from_preamble(&key_arr, preamble)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    Ok(stream_key.to_vec())
+}
+
+/// Prepared chunk framing and nonce ready for WebCrypto `crypto.subtle.encrypt`.
+#[wasm_bindgen(js_name = PreparedSealChunk)]
+pub struct WasmPreparedSealChunk {
+    inner: PreparedSealChunk,
+}
+
+#[wasm_bindgen(js_class = PreparedSealChunk)]
+impl WasmPreparedSealChunk {
+    pub fn index(&self) -> u32 {
+        self.inner.index
+    }
+
+    #[wasm_bindgen(js_name = isFinal)]
+    pub fn is_final(&self) -> bool {
+        self.inner.is_final
+    }
+
+    #[wasm_bindgen(js_name = includePreamble)]
+    pub fn include_preamble(&self) -> bool {
+        self.inner.include_preamble
+    }
+
+    pub fn nonce(&self) -> Vec<u8> {
+        self.inner.nonce.to_vec()
+    }
+
+    #[wasm_bindgen(js_name = framedPlaintext)]
+    pub fn framed_plaintext(&self) -> Vec<u8> {
+        self.inner.framed_plaintext.as_slice().to_vec()
+    }
 }
 
 /// Result of wrapping a 32-byte DEK with a password in WASM.
@@ -122,6 +167,22 @@ impl WasmStreamSealer {
         self.inner.next_is_final()
     }
 
+    pub fn preamble(&self) -> Vec<u8> {
+        self.inner.preamble().to_vec()
+    }
+
+    #[wasm_bindgen(js_name = prepareNextChunk)]
+    pub fn prepare_next_chunk(
+        &mut self,
+        plaintext: &[u8],
+    ) -> Result<WasmPreparedSealChunk, JsValue> {
+        let inner = self
+            .inner
+            .prepare_next_chunk(plaintext)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        Ok(WasmPreparedSealChunk { inner })
+    }
+
     #[wasm_bindgen(js_name = sealNextChunk)]
     pub fn seal_next_chunk(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, JsValue> {
         let (chunk, _is_final) = self
@@ -186,6 +247,22 @@ impl WasmStreamSealerV2 {
         self.inner.next_is_final()
     }
 
+    pub fn preamble(&self) -> Vec<u8> {
+        self.inner.preamble().to_vec()
+    }
+
+    #[wasm_bindgen(js_name = prepareNextChunk)]
+    pub fn prepare_next_chunk(
+        &mut self,
+        plaintext: &[u8],
+    ) -> Result<WasmPreparedSealChunk, JsValue> {
+        let inner = self
+            .inner
+            .prepare_next_chunk(plaintext)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        Ok(WasmPreparedSealChunk { inner })
+    }
+
     #[wasm_bindgen(js_name = sealNextChunk)]
     pub fn seal_next_chunk(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, JsValue> {
         let (chunk, _is_final) = self
@@ -211,6 +288,59 @@ impl WasmStreamOpener {
         let inner =
             StreamOpener::new(&key_arr, preamble).map_err(|e| JsValue::from_str(&e.to_string()))?;
         Ok(WasmStreamOpener { inner })
+    }
+
+    pub fn preamble(&self) -> Vec<u8> {
+        self.inner.preamble().to_vec()
+    }
+
+    pub fn poison(&mut self) {
+        self.inner.poison();
+    }
+
+    #[wasm_bindgen(js_name = prepareOpenChunk)]
+    pub fn prepare_open_chunk(
+        &mut self,
+        index: u32,
+        frame_len: usize,
+        is_final: bool,
+    ) -> Result<Vec<u8>, JsValue> {
+        self.inner
+            .prepare_open_chunk(index, frame_len, is_final)
+            .map(|n| n.to_vec())
+            .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    #[wasm_bindgen(js_name = prepareOpenBatch)]
+    pub fn prepare_open_batch(
+        &mut self,
+        start_index: u32,
+        frame_lens: &[u32],
+        final_flags: &[u8],
+    ) -> Result<Vec<u8>, JsValue> {
+        let lens: Vec<usize> = frame_lens.iter().map(|&l| l as usize).collect();
+        let flags: Vec<bool> = final_flags.iter().map(|&f| f != 0).collect();
+        let nonces = self
+            .inner
+            .prepare_open_batch(start_index, &lens, &flags)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let mut flat = Vec::with_capacity(nonces.len() * 12);
+        for n in nonces {
+            flat.extend_from_slice(&n);
+        }
+        Ok(flat)
+    }
+
+    #[wasm_bindgen(js_name = finishOpenChunk)]
+    pub fn finish_open_chunk(
+        &mut self,
+        index: u32,
+        plaintext: &[u8],
+        is_final: bool,
+    ) -> Result<Vec<u8>, JsValue> {
+        self.inner
+            .finish_open_chunk(index, plaintext, is_final)
+            .map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
     #[wasm_bindgen(js_name = openChunk)]

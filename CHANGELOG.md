@@ -5,6 +5,37 @@ All notable changes to NullDrop are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-29
+
+### Added
+- Hybrid WebCrypto AES-256-GCM hardware acceleration in the browser client
+  (`web/src/crypto.ts`): delegates per-chunk `AES-256-GCM` encrypt/decrypt
+  (with up to 64-chunk `Promise.all` batch concurrency) to native
+  `crypto.subtle` while keeping 100% of STREAM framing, HKDF-SHA256, PURB
+  padding, nonce construction, monotonicity, and v1/v2 metadata validation in
+  `crates/crypto` (WASM).
+- Automatic fallback to pure-WASM `sealNextChunk` / `openChunk` when
+  `crypto.subtle` is unavailable (e.g., non-HTTPS `http://` LAN self-hosting).
+- Split-step crypto primitives in `crates/crypto` (`derive_stream_key_from_preamble`,
+  `PreparedSealChunk`, `StreamSealer::{preamble, prepare_next_chunk}`,
+  `StreamOpener::{preamble, poison, prepare_open_chunk, finish_open_chunk}`)
+  and corresponding `wasm-bindgen` exports.
+- Node 22 unit tests verifying byte-for-byte KAT parity (`v01`–`v08`),
+  WebCrypto ↔ WASM cross-interop, fail-closed opener poisoning, negative
+  tamper/reorder/duplicate/truncation cases, and `forceWasm` fallback.
+
+### Security
+- `deriveStreamKey` returns raw stream key bytes transiently; `web/src/crypto.ts`
+  immediately imports them into a non-extractable `CryptoKey`
+  (`extractable: false`) and zeroizes the raw key buffer (`keyBytes.fill(0)`).
+  Framed plaintext buffers are zeroized immediately after `encrypt`.
+- `StreamOpener` is permanently poisoned on any authentication or framing error
+  (including WebCrypto `OperationError` via `opener.poison()`), rejecting all
+  subsequent calls with `FormatError::ChunkAuth`.
+- Zero wire format, relay, or CLI changes; `crates/crypto/src/format.rs` and
+  `web/package-lock.json` untouched. No new dependencies; `Cargo.lock`
+  workspace version bump only.
+
 ## [2.1.0] - 2026-12-29
 
 ### Added

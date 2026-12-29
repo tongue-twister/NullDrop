@@ -13,9 +13,10 @@ mod stream;
 mod wasm;
 
 pub use format::FormatError;
-pub use incremental::{StreamOpener, StreamSealer};
+pub use incremental::{PreparedSealChunk, StreamOpener, StreamSealer};
 pub use metadata::{
-    open_stream_auto, open_stream_v2, seal_stream_v2, validate_metadata_bytes, WireVersion,
+    derive_stream_key_from_preamble, open_stream_auto, open_stream_v2, seal_stream_v2,
+    validate_metadata_bytes, WireVersion,
 };
 pub use password::{
     derive_wrapping_key, unwrap_dek_with_password, wrap_dek_with_password,
@@ -551,5 +552,221 @@ mod tests {
                 "resumed opener mismatch for len={len}"
             );
         }
+    }
+
+    #[test]
+    fn split_step_seal_and_open_match_incremental_v1_and_v2() {
+        let key = generate_file_key();
+        let lengths: [usize; 5] = [0, 1, 65_535, 65_536, 200_000];
+        let meta = br#"{"filename":"hybrid.bin","mime":"application/octet-stream"}"#;
+
+        for len in lengths {
+            let input = pattern_bytes(len);
+
+            // --- v1 split-step seal + split-step open ---
+            let mut sealer_v1 = StreamSealer::new(&key, len as u64).unwrap();
+            let preamble_v1 = sealer_v1.preamble();
+            let stream_key_v1 = derive_stream_key_from_preamble(&key, &preamble_v1).unwrap();
+            let cipher_v1 = Aes256Gcm::new_from_slice(stream_key_v1.as_ref()).unwrap();
+
+            let mut wire_chunks_v1 = Vec::new();
+            let mut offset = 0usize;
+            while !sealer_v1.is_done() {
+                let need = sealer_v1.next_plaintext_needed();
+                let prepared = sealer_v1
+                    .prepare_next_chunk(&input[offset..offset + need])
+                    .unwrap();
+                offset += need;
+                let ct = cipher_v1
+                    .encrypt(
+                        Nonce::from_slice(&prepared.nonce),
+                        Payload {
+                            msg: prepared.framed_plaintext.as_slice(),
+                            aad: &preamble_v1,
+                        },
+                    )
+                    .unwrap();
+                if prepared.include_preamble {
+                    let mut c = Vec::with_capacity(HEADER_LEN + ct.len());
+                    c.extend_from_slice(&preamble_v1);
+                    c.extend_from_slice(&ct);
+                    wire_chunks_v1.push(c);
+                } else {
+                    wire_chunks_v1.push(ct);
+                }
+            }
+            assert_eq!(offset, len);
+
+            // Cross-check with standard open_stream
+            let full_v1: Vec<u8> = wire_chunks_v1.iter().flatten().copied().collect();
+            let mut std_out = Vec::new();
+            open_stream(&key, Cursor::new(&full_v1), &mut std_out).unwrap();
+            assert_eq!(std_out, input);
+
+            // Split-step open using prepare_open_batch + external decrypt + finish_open_chunk
+            let (p_v1, frame0_v1) = wire_chunks_v1[0].split_at(HEADER_LEN);
+            let mut opener_v1 = StreamOpener::new(&key, p_v1).unwrap();
+            assert_eq!(opener_v1.preamble(), preamble_v1);
+            let frames_v1: Vec<&[u8]> = wire_chunks_v1
+                .iter()
+                .enumerate()
+                .map(|(i, c)| if i == 0 { frame0_v1 } else { c.as_slice() })
+                .collect();
+            let lens_v1: Vec<usize> = frames_v1.iter().map(|f| f.len()).collect();
+            let finals_v1: Vec<bool> = (0..frames_v1.len())
+                .map(|i| i + 1 == frames_v1.len())
+                .collect();
+            let nonces_v1 = opener_v1
+                .prepare_open_batch(0, &lens_v1, &finals_v1)
+                .unwrap();
+            let mut opened_v1 = Vec::new();
+            for ((idx, frame), (nonce, is_final)) in frames_v1
+                .iter()
+                .enumerate()
+                .zip(nonces_v1.iter().zip(finals_v1.iter()))
+            {
+                let pt = cipher_v1
+                    .decrypt(
+                        Nonce::from_slice(nonce),
+                        Payload {
+                            msg: frame,
+                            aad: &preamble_v1,
+                        },
+                    )
+                    .unwrap();
+                let chunk_out = opener_v1
+                    .finish_open_chunk(idx as u32, &pt, *is_final)
+                    .unwrap();
+                opened_v1.extend_from_slice(&chunk_out);
+            }
+            assert!(opener_v1.is_done());
+            assert_eq!(opened_v1, input);
+
+            // --- v2 split-step seal + split-step open ---
+            let mut sealer_v2 = StreamSealer::new_v2(&key, len as u64, meta).unwrap();
+            let preamble_v2 = sealer_v2.preamble();
+            let stream_key_v2 = derive_stream_key_from_preamble(&key, &preamble_v2).unwrap();
+            let cipher_v2 = Aes256Gcm::new_from_slice(stream_key_v2.as_ref()).unwrap();
+
+            let mut wire_chunks_v2 = Vec::new();
+            let mut offset2 = 0usize;
+            while !sealer_v2.is_done() {
+                let need = sealer_v2.next_plaintext_needed();
+                let prepared = sealer_v2
+                    .prepare_next_chunk(&input[offset2..offset2 + need])
+                    .unwrap();
+                offset2 += need;
+                let ct = cipher_v2
+                    .encrypt(
+                        Nonce::from_slice(&prepared.nonce),
+                        Payload {
+                            msg: prepared.framed_plaintext.as_slice(),
+                            aad: &preamble_v2,
+                        },
+                    )
+                    .unwrap();
+                if prepared.include_preamble {
+                    let mut c = Vec::with_capacity(HEADER_LEN + ct.len());
+                    c.extend_from_slice(&preamble_v2);
+                    c.extend_from_slice(&ct);
+                    wire_chunks_v2.push(c);
+                } else {
+                    wire_chunks_v2.push(ct);
+                }
+            }
+
+            let full_v2: Vec<u8> = wire_chunks_v2.iter().flatten().copied().collect();
+            let mut std_out_v2 = Vec::new();
+            let (ver, got_meta) =
+                open_stream_auto(&key, Cursor::new(&full_v2), &mut std_out_v2).unwrap();
+            assert_eq!(ver, WireVersion::V2);
+            assert_eq!(got_meta, meta);
+            assert_eq!(std_out_v2, input);
+        }
+    }
+
+    #[test]
+    fn opener_poison_rejects_all_subsequent_calls() {
+        let key = generate_file_key();
+        let input = pattern_bytes(140_000); // multi-chunk
+        let mut sealer = StreamSealer::new_v2(&key, input.len() as u64, b"{}").unwrap();
+        let mut chunks = Vec::new();
+        let mut off = 0;
+        while !sealer.is_done() {
+            let need = sealer.next_plaintext_needed();
+            let (c, _) = sealer.seal_next_chunk(&input[off..off + need]).unwrap();
+            off += need;
+            chunks.push(c);
+        }
+        let (preamble, frame0) = chunks[0].split_at(HEADER_LEN);
+
+        // Explicit poison()
+        let mut opener = StreamOpener::new(&key, preamble).unwrap();
+        assert!(!opener.is_poisoned());
+        opener.poison();
+        assert!(opener.is_poisoned());
+        assert!(matches!(
+            opener.prepare_open_chunk(0, frame0.len(), false),
+            Err(FormatError::ChunkAuth)
+        ));
+        assert!(matches!(
+            opener.prepare_open_batch(0, &[frame0.len()], &[false]),
+            Err(FormatError::ChunkAuth)
+        ));
+        assert!(matches!(
+            opener.finish_open_chunk(0, &[0u8; 65_536], false),
+            Err(FormatError::ChunkAuth)
+        ));
+        assert!(matches!(
+            opener.open_chunk(0, frame0, false),
+            Err(FormatError::ChunkAuth)
+        ));
+
+        // Automatic poison on failed open_chunk (tampered byte)
+        let mut opener2 = StreamOpener::new(&key, preamble).unwrap();
+        let mut bad_frame0 = frame0.to_vec();
+        bad_frame0[0] ^= 0xFF;
+        assert!(matches!(
+            opener2.open_chunk(0, &bad_frame0, false),
+            Err(FormatError::ChunkAuth)
+        ));
+        assert!(opener2.is_poisoned());
+        // Even passing the valid frame0 afterward MUST fail!
+        assert!(matches!(
+            opener2.open_chunk(0, frame0, false),
+            Err(FormatError::ChunkAuth)
+        ));
+
+        // Automatic poison on failing prepare_open_chunk (bad index)
+        let mut opener3 = StreamOpener::new(&key, preamble).unwrap();
+        assert!(matches!(
+            opener3.prepare_open_chunk(1, frame0.len(), false),
+            Err(FormatError::ChunkAuth)
+        ));
+        assert!(opener3.is_poisoned());
+        assert!(matches!(
+            opener3.prepare_open_chunk(0, frame0.len(), false),
+            Err(FormatError::ChunkAuth)
+        ));
+        assert!(matches!(
+            opener3.open_chunk(0, frame0, false),
+            Err(FormatError::ChunkAuth)
+        ));
+
+        // Automatic poison on failing prepare_open_batch (trailing frame after final)
+        let mut opener4 = StreamOpener::new(&key, preamble).unwrap();
+        assert!(matches!(
+            opener4.prepare_open_batch(0, &[frame0.len(), chunks[1].len()], &[true, false]),
+            Err(FormatError::ChunkAuth)
+        ));
+        assert!(opener4.is_poisoned());
+        assert!(matches!(
+            opener4.prepare_open_batch(0, &[frame0.len()], &[false]),
+            Err(FormatError::ChunkAuth)
+        ));
+        assert!(matches!(
+            opener4.open_chunk(0, frame0, false),
+            Err(FormatError::ChunkAuth)
+        ));
     }
 }

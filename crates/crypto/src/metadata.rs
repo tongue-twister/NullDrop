@@ -565,11 +565,24 @@ pub(crate) fn validate_preamble_any(
     Ok((version, salt, nonce_prefix))
 }
 
-pub(crate) fn derive_cipher_for_version(
+/// Validates a 40-byte v1 or v2 preamble and derives the 32-byte per-stream
+/// AES-256-GCM key using HKDF-SHA256 with the version-matched info string.
+pub fn derive_stream_key_from_preamble(
+    key: &[u8; 32],
+    preamble_bytes: &[u8],
+) -> Result<Zeroizing<[u8; 32]>, FormatError> {
+    let preamble: [u8; HEADER_LEN] = preamble_bytes
+        .try_into()
+        .map_err(|_| FormatError::ChunkAuth)?;
+    let (version, salt, _nonce_prefix) = validate_preamble_any(&preamble)?;
+    derive_stream_key_for_version(key, &salt, version)
+}
+
+pub(crate) fn derive_stream_key_for_version(
     key: &[u8; 32],
     salt: &[u8; SALT_LEN],
     version: u8,
-) -> Result<Aes256Gcm, FormatError> {
+) -> Result<Zeroizing<[u8; 32]>, FormatError> {
     let info = match version {
         VERSION => HKDF_INFO,
         VERSION_V2 => HKDF_INFO_V2,
@@ -579,6 +592,15 @@ pub(crate) fn derive_cipher_for_version(
     let mut stream_key = Zeroizing::new([0u8; 32]);
     hk.expand(info, stream_key.as_mut())
         .map_err(|_| FormatError::ChunkAuth)?;
+    Ok(stream_key)
+}
+
+pub(crate) fn derive_cipher_for_version(
+    key: &[u8; 32],
+    salt: &[u8; SALT_LEN],
+    version: u8,
+) -> Result<Aes256Gcm, FormatError> {
+    let stream_key = derive_stream_key_for_version(key, salt, version)?;
     Aes256Gcm::new_from_slice(stream_key.as_ref()).map_err(|_| FormatError::ChunkAuth)
 }
 

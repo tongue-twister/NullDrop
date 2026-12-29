@@ -5,10 +5,8 @@
 import initWasm, {
   generateFileKey,
   Sha256Stream,
-  StreamOpener,
-  StreamSealer,
-  StreamSealerV2,
 } from "../../crates/crypto/pkg/nulldrop_crypto.js";
+import { AsyncStreamOpener, AsyncStreamSealer } from "./crypto.js";
 import { QrCode } from "../vendor/qrcodegen/qrcodegen";
 import { EFF_LARGE_WORDLIST } from "./assets/eff_wordlist";
 import {
@@ -518,13 +516,12 @@ function ensureWasm(): Promise<void> {
   return wasmReadyPromise;
 }
 
-function hasRequiredCapabilities(): boolean {
+export function hasRequiredCapabilities(): boolean {
   return (
     typeof WebAssembly === "object" &&
     typeof WebAssembly.instantiate === "function" &&
     typeof crypto !== "undefined" &&
     typeof crypto.getRandomValues === "function" &&
-    typeof crypto.subtle !== "undefined" &&
     typeof Worker === "function"
   );
 }
@@ -1063,7 +1060,7 @@ function setActiveTab(mode: "send" | "receive" | "admin"): void {
 export interface PausedUploadState {
   files: File[];
   totalPlaintextBytes: number;
-  sealer: StreamSealer | StreamSealerV2;
+  sealer: AsyncStreamSealer;
   dropId: string;
   shareUrl: string;
   omitFilename: boolean;
@@ -1142,8 +1139,11 @@ async function runUploadChunks(
           } else {
             sliceBytes = new Uint8Array(0);
           }
-          wireChunk = state.sealer.sealNextChunk(sliceBytes);
-          zeroize(sliceBytes);
+          try {
+            wireChunk = await state.sealer.sealNextChunk(sliceBytes);
+          } finally {
+            zeroize(sliceBytes);
+          }
         }
 
         try {
@@ -1221,31 +1221,23 @@ async function runUploadChunks(
           retriedFromPause = isResuming;
         } else {
           startIdx = state.chunkIndex;
-          const batchChunks: Uint8Array[] = [];
-          batchWireBytes = 0;
-          isFinal = false;
-
-          while (
-            !state.sealer.isDone() &&
-            batchChunks.length < state.maxBatchChunks
-          ) {
-            const need = state.sealer.nextPlaintextNeeded();
-            isFinal = state.sealer.nextIsFinal();
-            let sliceBytes: Uint8Array;
-            if (need > 0) {
-              sliceBytes = await readConcatSlice(
+          const sealedBatch = await state.sealer.sealBatchFromReader(
+            state.maxBatchChunks,
+            async (need) => {
+              const slice = await readConcatSlice(
                 state.files,
                 state.fileOffset,
                 need
               );
               state.fileOffset += need;
-            } else {
-              sliceBytes = new Uint8Array(0);
+              return slice;
             }
-            const wireChunk = state.sealer.sealNextChunk(sliceBytes);
-            zeroize(sliceBytes);
-            batchChunks.push(wireChunk);
-            batchWireBytes += wireChunk.length;
+          );
+          const batchChunks = sealedBatch.chunks;
+          isFinal = sealedBatch.isFinal;
+          batchWireBytes = 0;
+          for (const chunk of batchChunks) {
+            batchWireBytes += chunk.length;
           }
 
           count = batchChunks.length;
@@ -1376,13 +1368,17 @@ export async function sendFiles(
   }
 
   let keyBytes: Uint8Array | null = null;
-  let sealer: StreamSealerV2 | null = null;
+  let sealer: AsyncStreamSealer | null = null;
   let handedOffToRunner = false;
 
   try {
     await ensureWasm();
     keyBytes = generateFileKey();
-    sealer = new StreamSealerV2(keyBytes, totalPlaintextBytes, metadataJson);
+    sealer = await AsyncStreamSealer.createV2(
+      keyBytes,
+      totalPlaintextBytes,
+      metadataJson
+    );
     const totalWireBytes = sealer.totalWireBytes();
 
     const trimmedLicense = opts?.license?.trim() || undefined;
@@ -1525,7 +1521,7 @@ export async function receiveFile(
     sanitizeFilename(chosenFilenameRaw) ?? defaultFilename(dropId);
 
   let keyBytes: Uint8Array | null = initialKey;
-  let opener: StreamOpener | null = null;
+  let opener: AsyncStreamOpener | null = null;
   let sha: Sha256Stream | null = null;
   let writable: FsaWritableStream | null = null;
 
@@ -1601,45 +1597,42 @@ export async function receiveFile(
         ? claimed.max_batch_chunks
         : 1;
 
-    const processReceivedChunk = async (
-      idx: number,
-      rawChunk: Uint8Array,
-      currentOpener: StreamOpener | null
-    ): Promise<StreamOpener> => {
-      receivedCipherBytes += rawChunk.length;
-      let frame: Uint8Array;
-      let nextOpener = currentOpener;
-      if (idx === 0) {
-        if (rawChunk.length < HEADER_LEN) {
-          throw new Error("Decryption failed: invalid key or corrupted file.");
-        }
-        const preamble = rawChunk.subarray(0, HEADER_LEN);
-        frame = rawChunk.subarray(HEADER_LEN);
-        const activeKey = keyBytes;
-        keyBytes = null;
-        if (!activeKey) {
-          throw new Error("Decryption failed: invalid key or corrupted file.");
-        }
-        try {
-          nextOpener = new StreamOpener(activeKey, preamble);
-        } finally {
-          // Zeroize JS key buffer immediately after WASM StreamOpener init.
-          zeroize(activeKey);
-        }
+    const emitPlaintext = async (pt: Uint8Array): Promise<void> => {
+      if (pt.length === 0) {
+        return;
+      }
+      sha!.update(pt);
+      if (bundleManifest) {
+        bundleChunks.push(new Uint8Array(pt));
+        bundleTotalBytes += pt.length;
+        zeroize(pt);
       } else {
-        frame = rawChunk;
+        if (!previewOverflow) {
+          if (previewBytes + pt.length < TEXT_PREVIEW_MAX_BYTES) {
+            previewChunks.push(new Uint8Array(pt));
+            previewBytes += pt.length;
+          } else {
+            previewOverflow = true;
+            previewChunks.length = 0;
+          }
+        }
+        if (writable) {
+          await writable.write(new Uint8Array(pt));
+          zeroize(pt);
+        } else {
+          plaintextParts.push(new Uint8Array(pt));
+          zeroize(pt);
+        }
       }
+    };
 
-      if (!nextOpener) {
-        throw new Error("Decryption failed: invalid key or corrupted file.");
-      }
-
-      const isFinal = idx + 1 === chunkCount;
-      const pt = nextOpener.openChunk(idx, frame, isFinal);
-      if (idx === 0 && nextOpener.wireVersion() === 2) {
+    const handleChunk0Metadata = async (
+      activeOpener: AsyncStreamOpener
+    ): Promise<void> => {
+      if (activeOpener.wireVersion() === 2) {
         const parsedMeta = parseV2Metadata(
-          nextOpener.metadataJson(),
-          nextOpener.declaredLen()
+          activeOpener.metadataJson(),
+          activeOpener.declaredLen()
         );
         if (parsedMeta.kind === "bundle") {
           bundleManifest = parsedMeta.manifest;
@@ -1659,31 +1652,47 @@ export async function receiveFile(
           chosenName = parsedMeta.filename;
         }
       }
-      if (pt.length > 0) {
-        sha!.update(pt);
-        if (bundleManifest) {
-          bundleChunks.push(new Uint8Array(pt));
-          bundleTotalBytes += pt.length;
-          zeroize(pt);
-        } else {
-          if (!previewOverflow) {
-            if (previewBytes + pt.length < TEXT_PREVIEW_MAX_BYTES) {
-              previewChunks.push(new Uint8Array(pt));
-              previewBytes += pt.length;
-            } else {
-              previewOverflow = true;
-              previewChunks.length = 0;
-            }
-          }
-          if (writable) {
-            await writable.write(new Uint8Array(pt));
-            zeroize(pt);
-          } else {
-            plaintextParts.push(new Uint8Array(pt));
-            zeroize(pt);
-          }
+    };
+
+    const processReceivedChunk = async (
+      idx: number,
+      rawChunk: Uint8Array,
+      currentOpener: AsyncStreamOpener | null
+    ): Promise<AsyncStreamOpener> => {
+      receivedCipherBytes += rawChunk.length;
+      let frame: Uint8Array;
+      let nextOpener = currentOpener;
+      if (idx === 0) {
+        if (rawChunk.length < HEADER_LEN) {
+          throw new Error("Decryption failed: invalid key or corrupted file.");
         }
+        const preamble = rawChunk.subarray(0, HEADER_LEN);
+        frame = rawChunk.subarray(HEADER_LEN);
+        const activeKey = keyBytes;
+        keyBytes = null;
+        if (!activeKey) {
+          throw new Error("Decryption failed: invalid key or corrupted file.");
+        }
+        try {
+          nextOpener = await AsyncStreamOpener.create(activeKey, preamble);
+        } finally {
+          // Zeroize JS key buffer immediately after AsyncStreamOpener init.
+          zeroize(activeKey);
+        }
+      } else {
+        frame = rawChunk;
       }
+
+      if (!nextOpener) {
+        throw new Error("Decryption failed: invalid key or corrupted file.");
+      }
+
+      const isFinal = idx + 1 === chunkCount;
+      const pt = await nextOpener.openChunk(idx, frame, isFinal);
+      if (idx === 0) {
+        await handleChunk0Metadata(nextOpener);
+      }
+      await emitPlaintext(pt);
       return nextOpener;
     };
 
@@ -1735,6 +1744,8 @@ export async function receiveFile(
           rawBody.byteLength
         );
         let cursor = 0;
+        const frames: Uint8Array[] = [];
+        const finalFlags: boolean[] = [];
         for (let k = 0; k < count; k++) {
           if (rawBody.byteLength - cursor < 4) {
             throw new Error("Decryption failed: invalid key or corrupted file.");
@@ -1746,10 +1757,46 @@ export async function receiveFile(
           }
           const rawChunk = rawBody.subarray(cursor, cursor + chunkLen);
           cursor += chunkLen;
-          opener = await processReceivedChunk(start + k, rawChunk, opener);
+          receivedCipherBytes += rawChunk.length;
+          const idx = start + k;
+          if (idx === 0) {
+            if (rawChunk.length < HEADER_LEN) {
+              throw new Error(
+                "Decryption failed: invalid key or corrupted file."
+              );
+            }
+            const preamble = rawChunk.subarray(0, HEADER_LEN);
+            const activeKey = keyBytes;
+            keyBytes = null;
+            if (!activeKey) {
+              throw new Error(
+                "Decryption failed: invalid key or corrupted file."
+              );
+            }
+            try {
+              opener = await AsyncStreamOpener.create(activeKey, preamble);
+            } finally {
+              zeroize(activeKey);
+            }
+            frames.push(rawChunk.subarray(HEADER_LEN));
+          } else {
+            frames.push(rawChunk);
+          }
+          finalFlags.push(idx + 1 === chunkCount);
         }
         if (cursor !== rawBody.byteLength) {
           throw new Error("Decryption failed: invalid key or corrupted file.");
+        }
+        if (!opener) {
+          throw new Error("Decryption failed: invalid key or corrupted file.");
+        }
+
+        const plaintexts = await opener.openBatch(start, frames, finalFlags);
+        if (start === 0) {
+          await handleChunk0Metadata(opener);
+        }
+        for (const pt of plaintexts) {
+          await emitPlaintext(pt);
         }
 
         start += count;

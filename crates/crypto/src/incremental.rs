@@ -18,6 +18,16 @@ use crate::stream::{
     is_all_zero_nonce_prefix, FRAME_MAX_LEN, LEN_PREFIX_SIZE,
 };
 
+/// Prepared chunk framing and nonce ready for external AES-256-GCM encryption
+/// (e.g., WebCrypto `crypto.subtle.encrypt`).
+pub struct PreparedSealChunk {
+    pub index: u32,
+    pub is_final: bool,
+    pub nonce: [u8; 12],
+    pub framed_plaintext: Zeroizing<Vec<u8>>,
+    pub include_preamble: bool,
+}
+
 /// Stateful incremental sealer producing chunk 0 = `preamble || frame_0`
 /// and subsequent chunks = `frame_i`.
 pub struct StreamSealer {
@@ -229,6 +239,11 @@ impl StreamSealer {
         Ok(sealer)
     }
 
+    /// Returns the 40-byte stream preamble (used as AAD for every chunk).
+    pub fn preamble(&self) -> [u8; HEADER_LEN] {
+        self.preamble
+    }
+
     /// Returns the wire format version (`1` or `2`).
     pub fn wire_version(&self) -> u8 {
         self.wire_version
@@ -292,15 +307,15 @@ impl StreamSealer {
         self.file_bytes_remaining.min(space_for_file as u64) as usize
     }
 
-    /// Seals the next chunk from `plaintext_slice` (which MUST have length
-    /// equal to `next_plaintext_needed()`).
+    /// Prepares the next framed plaintext chunk and 12-byte nonce without
+    /// encrypting, advancing the sealer state identically to [`Self::seal_next_chunk`].
     ///
-    /// Chunk 0 returns `40-byte preamble || frame_0`; subsequent chunks return `frame_i`.
-    /// Also returns `is_final` for this chunk.
-    pub fn seal_next_chunk(
+    /// Intended for external AES-256-GCM encryption (e.g., WebCrypto `crypto.subtle.encrypt`)
+    /// using [`Self::preamble`] as AAD.
+    pub fn prepare_next_chunk(
         &mut self,
         plaintext_slice: &[u8],
-    ) -> Result<(Vec<u8>, bool), FormatError> {
+    ) -> Result<PreparedSealChunk, FormatError> {
         if self.is_done() {
             return Err(FormatError::ChunkAuth);
         }
@@ -331,21 +346,45 @@ impl StreamSealer {
         // Remaining bytes in chunk_buf[offset..this_len] are already 0x00 padding.
         let _ = offset;
 
-        let is_final = self.chunk_idx + 1 == self.total_chunks;
-        let nonce_bytes = build_nonce(&self.nonce_prefix, self.chunk_idx, is_final);
-        let nonce = Nonce::from_slice(&nonce_bytes);
+        let index = self.chunk_idx;
+        let is_final = index + 1 == self.total_chunks;
+        let nonce = build_nonce(&self.nonce_prefix, index, is_final);
+
+        self.chunk_idx += 1;
+        self.remaining_total -= this_len as u64;
+
+        Ok(PreparedSealChunk {
+            index,
+            is_final,
+            nonce,
+            framed_plaintext: chunk_buf,
+            include_preamble: index == 0,
+        })
+    }
+
+    /// Seals the next chunk from `plaintext_slice` (which MUST have length
+    /// equal to `next_plaintext_needed()`).
+    ///
+    /// Chunk 0 returns `40-byte preamble || frame_0`; subsequent chunks return `frame_i`.
+    /// Also returns `is_final` for this chunk.
+    pub fn seal_next_chunk(
+        &mut self,
+        plaintext_slice: &[u8],
+    ) -> Result<(Vec<u8>, bool), FormatError> {
+        let prepared = self.prepare_next_chunk(plaintext_slice)?;
+        let nonce = Nonce::from_slice(&prepared.nonce);
         let ciphertext = self
             .cipher
             .encrypt(
                 nonce,
                 Payload {
-                    msg: &chunk_buf[..this_len],
+                    msg: prepared.framed_plaintext.as_slice(),
                     aad: &self.preamble,
                 },
             )
             .map_err(|_| FormatError::ChunkAuth)?;
 
-        let out = if self.chunk_idx == 0 {
+        let out = if prepared.include_preamble {
             let mut combined = Vec::with_capacity(HEADER_LEN + ciphertext.len());
             combined.extend_from_slice(&self.preamble);
             combined.extend_from_slice(&ciphertext);
@@ -354,10 +393,7 @@ impl StreamSealer {
             ciphertext
         };
 
-        self.chunk_idx += 1;
-        self.remaining_total -= this_len as u64;
-
-        Ok((out, is_final))
+        Ok((out, prepared.is_final))
     }
 }
 
@@ -384,6 +420,7 @@ pub struct StreamOpener {
     wire_version: u8,
     expected_index: u32,
     done: bool,
+    poisoned: bool,
     len_prefix_buf: [u8; LEN_PREFIX_SIZE],
     len_prefix_filled: usize,
     declared_len: Option<u64>,
@@ -410,6 +447,7 @@ impl StreamOpener {
             wire_version,
             expected_index: 0,
             done: false,
+            poisoned: false,
             len_prefix_buf: [0u8; LEN_PREFIX_SIZE],
             len_prefix_filled: 0,
             declared_len: None,
@@ -515,6 +553,22 @@ impl StreamOpener {
         Ok(opener)
     }
 
+    /// Returns the 40-byte stream preamble (used as AAD for every chunk).
+    pub fn preamble(&self) -> [u8; HEADER_LEN] {
+        self.preamble
+    }
+
+    /// Permanently poisons this opener so all subsequent calls fail with
+    /// [`FormatError::ChunkAuth`]. Call this if an external AEAD decrypt fails.
+    pub fn poison(&mut self) {
+        self.poisoned = true;
+    }
+
+    /// Returns `true` if this opener has been poisoned by an earlier error.
+    pub fn is_poisoned(&self) -> bool {
+        self.poisoned
+    }
+
     /// Returns the wire format version (`1` or `2`).
     pub fn wire_version(&self) -> u8 {
         self.wire_version
@@ -556,44 +610,146 @@ impl StreamOpener {
         self.done
     }
 
-    /// Opens and authenticates frame `index`, returning only the file plaintext
-    /// bytes belonging to this chunk (length prefix, v2 metadata, and padding stripped).
-    pub fn open_chunk(
+    /// Validates monotonicity, frame length bounds, and derives the 12-byte
+    /// nonce for opening chunk `index` via an external AES-256-GCM decryptor
+    /// (e.g., WebCrypto `crypto.subtle.decrypt`). Does not advance `expected_index`;
+    /// any validation error permanently poisons the opener.
+    pub fn prepare_open_chunk(
         &mut self,
         index: u32,
-        frame: &[u8],
+        frame_len: usize,
+        is_final: bool,
+    ) -> Result<[u8; 12], FormatError> {
+        match self.prepare_open_chunk_inner(index, frame_len, is_final) {
+            Ok(nonce) => Ok(nonce),
+            Err(e) => {
+                self.poisoned = true;
+                Err(e)
+            }
+        }
+    }
+
+    fn prepare_open_chunk_inner(
+        &self,
+        index: u32,
+        frame_len: usize,
+        is_final: bool,
+    ) -> Result<[u8; 12], FormatError> {
+        if self.poisoned || self.done || index != self.expected_index {
+            return Err(FormatError::ChunkAuth);
+        }
+        if !(TAG_LEN..=FRAME_MAX_LEN).contains(&frame_len) {
+            return Err(FormatError::ChunkAuth);
+        }
+        if !is_final && frame_len != FRAME_MAX_LEN {
+            return Err(FormatError::ChunkAuth);
+        }
+        Ok(build_nonce(&self.nonce_prefix, index, is_final))
+    }
+
+    /// Validates a contiguous batch of frames starting at `expected_index` and
+    /// derives their 12-byte nonces without advancing `expected_index`. Any
+    /// validation error permanently poisons the opener; callers must still feed
+    /// decrypted plaintexts into [`Self::finish_open_chunk`] strictly in index
+    /// order `start_index..start_index + frame_lens.len()`.
+    pub fn prepare_open_batch(
+        &mut self,
+        start_index: u32,
+        frame_lens: &[usize],
+        final_flags: &[bool],
+    ) -> Result<Vec<[u8; 12]>, FormatError> {
+        match self.prepare_open_batch_inner(start_index, frame_lens, final_flags) {
+            Ok(nonces) => Ok(nonces),
+            Err(e) => {
+                self.poisoned = true;
+                Err(e)
+            }
+        }
+    }
+
+    fn prepare_open_batch_inner(
+        &self,
+        start_index: u32,
+        frame_lens: &[usize],
+        final_flags: &[bool],
+    ) -> Result<Vec<[u8; 12]>, FormatError> {
+        if self.poisoned
+            || self.done
+            || start_index != self.expected_index
+            || frame_lens.is_empty()
+            || frame_lens.len() != final_flags.len()
+        {
+            return Err(FormatError::ChunkAuth);
+        }
+        let mut nonces = Vec::with_capacity(frame_lens.len());
+        let mut seen_final = false;
+        for (offset, (&frame_len, &is_final)) in
+            frame_lens.iter().zip(final_flags.iter()).enumerate()
+        {
+            if seen_final {
+                return Err(FormatError::ChunkAuth);
+            }
+            let offset_u32 = u32::try_from(offset).map_err(|_| FormatError::ChunkAuth)?;
+            let index = start_index
+                .checked_add(offset_u32)
+                .ok_or(FormatError::ChunkAuth)?;
+            if !(TAG_LEN..=FRAME_MAX_LEN).contains(&frame_len) {
+                return Err(FormatError::ChunkAuth);
+            }
+            if !is_final && frame_len != FRAME_MAX_LEN {
+                return Err(FormatError::ChunkAuth);
+            }
+            nonces.push(build_nonce(&self.nonce_prefix, index, is_final));
+            if is_final {
+                seen_final = true;
+            }
+        }
+        Ok(nonces)
+    }
+
+    /// Validates an already-authenticated chunk plaintext, parses v1/v2 length
+    /// prefix and metadata, strips padding, and advances opener state.
+    /// Any error permanently poisons the opener.
+    pub fn finish_open_chunk(
+        &mut self,
+        index: u32,
+        plaintext: &[u8],
+        is_final: bool,
+    ) -> Result<Vec<u8>, FormatError> {
+        if self.poisoned {
+            return Err(FormatError::ChunkAuth);
+        }
+        match self.finish_open_chunk_inner(index, plaintext, is_final) {
+            Ok(out) => Ok(out),
+            Err(e) => {
+                self.poisoned = true;
+                Err(e)
+            }
+        }
+    }
+
+    fn finish_open_chunk_inner(
+        &mut self,
+        index: u32,
+        plaintext: &[u8],
         is_final: bool,
     ) -> Result<Vec<u8>, FormatError> {
         if self.done || index != self.expected_index {
             return Err(FormatError::ChunkAuth);
         }
-        if frame.len() < TAG_LEN || frame.len() > FRAME_MAX_LEN {
+        if plaintext.len() > CHUNK_SIZE as usize {
             return Err(FormatError::ChunkAuth);
         }
-        if !is_final && frame.len() != FRAME_MAX_LEN {
+        if !is_final && plaintext.len() != CHUNK_SIZE as usize {
             return Err(FormatError::ChunkAuth);
         }
-
-        let nonce_bytes = build_nonce(&self.nonce_prefix, index, is_final);
-        let nonce = Nonce::from_slice(&nonce_bytes);
-        let plaintext = Zeroizing::new(
-            self.cipher
-                .decrypt(
-                    nonce,
-                    Payload {
-                        msg: frame,
-                        aad: &self.preamble,
-                    },
-                )
-                .map_err(|_| FormatError::ChunkAuth)?,
-        );
 
         self.total_decrypted_bytes = self
             .total_decrypted_bytes
             .checked_add(plaintext.len() as u64)
             .ok_or(FormatError::LengthPrefixInvalid)?;
 
-        let mut slice: &[u8] = &plaintext;
+        let mut slice: &[u8] = plaintext;
         if self.wire_version == VERSION_V2 {
             if index == 0 {
                 if slice.len() < V2_FIXED_PREFIX_SIZE {
@@ -677,5 +833,37 @@ impl StreamOpener {
         }
 
         Ok(out)
+    }
+
+    /// Opens and authenticates frame `index`, returning only the file plaintext
+    /// bytes belonging to this chunk (length prefix, v2 metadata, and padding stripped).
+    pub fn open_chunk(
+        &mut self,
+        index: u32,
+        frame: &[u8],
+        is_final: bool,
+    ) -> Result<Vec<u8>, FormatError> {
+        let nonce_bytes = match self.prepare_open_chunk(index, frame.len(), is_final) {
+            Ok(n) => n,
+            Err(e) => {
+                self.poisoned = true;
+                return Err(e);
+            }
+        };
+        let nonce = Nonce::from_slice(&nonce_bytes);
+        let plaintext = match self.cipher.decrypt(
+            nonce,
+            Payload {
+                msg: frame,
+                aad: &self.preamble,
+            },
+        ) {
+            Ok(pt) => Zeroizing::new(pt),
+            Err(_) => {
+                self.poisoned = true;
+                return Err(FormatError::ChunkAuth);
+            }
+        };
+        self.finish_open_chunk(index, &plaintext, is_final)
     }
 }
