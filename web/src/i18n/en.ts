@@ -65,6 +65,7 @@ export const en = {
   "send.receipt.size": "Size",
   "send.receipt.expires": "Expires",
   "send.receipt.unnamed": "unnamed",
+  "send.receipt.bundle": "{count} files (bundle)",
 
   "split_url.sent_to_relay": "sent to relay",
   "split_url.never_sent": "never sent to relay",
@@ -153,6 +154,15 @@ export const en = {
   "receive.success.saved": "File saved. This link is now dead.",
   "receive.success.saved_unconfirmed":
     "File saved. Could not confirm immediate deletion; this link expires at {ts}.",
+  "receive.success.bundle_ready":
+    "Bundle decrypted ({count} files). This link is now dead.",
+  "receive.success.bundle_ready_unconfirmed":
+    "Bundle decrypted ({count} files). Could not confirm immediate deletion; this link expires at {ts}.",
+  "receive.bundle.summary": "{count} files, {size} total",
+  "receive.bundle.col_file": "File",
+  "receive.bundle.col_size": "Size",
+  "receive.bundle.download": "Download",
+  "receive.bundle.download_all": "Download all",
   "receive.success.copy_hash_aria": "Copy SHA-256 hash",
   "receive.view_as_text": "View as text",
   "receive.text_preview.copy": "Copy text",
@@ -230,6 +240,19 @@ export const en = {
   "error.text_empty": "Enter some text to encrypt first.",
   "error.text_too_large":
     "Text content is too large ({size}). Use a file instead, or raise the relay size limit.",
+  "error.bundle_invalid_filename": "Invalid filename in bundle: {name}",
+  "error.bundle_invalid_filename_detail":
+    "Rename the file to a valid non-empty filename without reserved names or forbidden characters.",
+  "error.bundle_duplicate_filename": "Duplicate filename in bundle: {name}",
+  "error.bundle_duplicate_filename_detail":
+    "All files in a bundle must have unique names (case-insensitive).",
+  "error.bundle_metadata_too_large":
+    "Bundle metadata exceeds 4 KiB limit; send fewer files or shorter filenames.",
+  "error.bundle_metadata_too_large_detail":
+    "Reduce the number of files or shorten their filenames and try again.",
+  "error.bundle_invalid_manifest": "Bundle manifest is invalid or corrupted.",
+  "error.bundle_invalid_manifest_detail":
+    "The decrypted bundle metadata failed validation. No files were exposed.",
 
   "footer.a3_label": "Threat model notice (A3):",
   "footer.a3_text":

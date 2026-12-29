@@ -970,15 +970,18 @@ test("v1.10.0 hungarian_locale_auto_detect opens directly in Hungarian", async (
   await ctx.close();
 });
 
-test("v1.11.0 multi_file_upload_two_files creates two independent downloadable drops", async ({
+test("v2.1.0 bundle_send_and_receive creates 1 link for 3 files (including 0-byte) and downloads exact bytes", async ({
   browser,
 }) => {
-  const f1Path = join(workDir, "multi-a.txt");
-  const f2Path = join(workDir, "multi-b.txt");
-  const content1 = Buffer.from("multi-file payload alpha");
-  const content2 = Buffer.from("multi-file payload beta");
+  const f1Path = join(workDir, "bundle-a.txt");
+  const f2Path = join(workDir, "bundle-empty.bin");
+  const f3Path = join(workDir, "bundle-b.txt");
+  const content1 = Buffer.from("bundle payload alpha");
+  const content2 = Buffer.alloc(0);
+  const content3 = Buffer.from("bundle payload beta ".repeat(5000)); // > 64 KiB across chunks
   writeFileSync(f1Path, content1);
   writeFileSync(f2Path, content2);
+  writeFileSync(f3Path, content3);
 
   const ctx = await browser.newContext({
     acceptDownloads: true,
@@ -987,53 +990,82 @@ test("v1.11.0 multi_file_upload_two_files creates two independent downloadable d
   const page = await ctx.newPage();
   await page.goto(`${baseUrl}/`);
 
-  await page.setInputFiles("#file-input", [f1Path, f2Path]);
+  await page.setInputFiles("#file-input", [f1Path, f2Path, f3Path]);
   await expect(page.locator("#file-list")).toBeVisible();
   await expect(page.locator("#file-chip")).toBeHidden();
 
   await page.click("#send-btn");
-  await expect(page.locator("#upload-result-list")).toBeVisible({
+  await expect(page.locator("#upload-result")).toBeVisible({
     timeout: 45_000,
   });
-  await expect(page.locator("#upload-result")).toBeHidden();
+  await expect(page.locator("#upload-result-list")).toBeHidden();
+  await expect(page.locator("#receipt-file")).toHaveText("3 files (bundle)");
 
-  const rows = page.locator("#upload-result-rows .upload-result-list__row");
-  await expect(rows).toHaveCount(2);
-
-  const url1 = await rows.nth(0).locator("input").inputValue();
-  const url2 = await rows.nth(1).locator("input").inputValue();
-  expect(url1).not.toBe(url2);
-  expect(url1).toMatch(/\/d\/[A-Za-z0-9_-]{22}#[A-Za-z0-9_-]{43}/);
-  expect(url2).toMatch(/\/d\/[A-Za-z0-9_-]{22}#[A-Za-z0-9_-]{43}/);
-
-  // Copy all button feedback
-  await page.click("#copy-all-links-btn");
-  await expect(page.locator("#copy-all-links-btn")).toHaveText("Copied all");
-
+  const shareUrl = await page.locator("#share-url").inputValue();
+  expect(shareUrl).toMatch(
+    /^http:\/\/127\.0\.0\.1:\d+\/d\/[A-Za-z0-9_-]{22}#[A-Za-z0-9_-]{43}$/
+  );
+  expect(shareUrl).not.toContain("&n=");
   await ctx.close();
 
-  // Verify both drops can be claimed and decrypted independently
-  for (const [url, expectedBuf] of [
-    [url1, content1],
-    [url2, content2],
-  ] as const) {
-    const recvCtx = await browser.newContext({ acceptDownloads: true });
-    await recvCtx.addInitScript(() => {
-      delete (window as unknown as Record<string, unknown>).showSaveFilePicker;
-    });
-    const recvPage = await recvCtx.newPage();
-    await recvPage.goto(url);
+  // Receive: claim once, see paper-manifest bundle table, download each file and verify bytes
+  const recvCtx = await browser.newContext({ acceptDownloads: true });
+  const recvPage = await recvCtx.newPage();
+  await recvPage.goto(shareUrl);
+  await recvPage.click("#claim-btn");
+
+  await expect(recvPage.locator("#bundle-manifest")).toBeVisible({
+    timeout: 30_000,
+  });
+  const rows = recvPage.locator("#bundle-manifest-tbody tr");
+  await expect(rows).toHaveCount(3);
+  await expect(rows.nth(0).locator(".bundle-manifest__name")).toHaveText(
+    "bundle-a.txt"
+  );
+  await expect(rows.nth(1).locator(".bundle-manifest__name")).toHaveText(
+    "bundle-empty.bin"
+  );
+  await expect(rows.nth(2).locator(".bundle-manifest__name")).toHaveText(
+    "bundle-b.txt"
+  );
+
+  // Per-file Download buttons produce exact bytes
+  const expectedFiles = [
+    ["bundle-a.txt", content1],
+    ["bundle-empty.bin", content2],
+    ["bundle-b.txt", content3],
+  ] as const;
+  for (let i = 0; i < expectedFiles.length; i++) {
+    const [expectedName, expectedBuf] = expectedFiles[i];
     const dlPromise = recvPage.waitForEvent("download");
-    await recvPage.click("#claim-btn");
+    await rows.nth(i).locator("button").click();
     const dl = await dlPromise;
+    expect(dl.suggestedFilename()).toBe(expectedName);
     const dlPath = await dl.path();
     expect(dlPath).toBeTruthy();
     expect(readFileSync(dlPath!)).toEqual(expectedBuf);
-    await recvCtx.close();
   }
+
+  // Download all button triggers downloads for all 3 files
+  const allDownloads: string[] = [];
+  const allDone = new Promise<void>((resolveAll) => {
+    recvPage.on("download", (dl) => {
+      allDownloads.push(dl.suggestedFilename());
+      if (allDownloads.length === 3) resolveAll();
+    });
+  });
+  await recvPage.click("#bundle-download-all-btn");
+  await allDone;
+  expect(allDownloads.sort()).toEqual([
+    "bundle-a.txt",
+    "bundle-b.txt",
+    "bundle-empty.bin",
+  ]);
+
+  await recvCtx.close();
 });
 
-test("v1.11.0 multi_file_cap_20_files truncates selection and shows notice", async ({
+test("v1.11.0 multi_file_cap_20_files truncates selection and sends 1 bundle of 20 files", async ({
   browser,
 }) => {
   const paths: string[] = [];
@@ -1053,12 +1085,10 @@ test("v1.11.0 multi_file_cap_20_files truncates selection and shows notice", asy
   await expect(page.locator("#file-list .file-list__item")).toHaveCount(20);
 
   await page.click("#send-btn");
-  await expect(page.locator("#upload-result-list")).toBeVisible({
+  await expect(page.locator("#upload-result")).toBeVisible({
     timeout: 60_000,
   });
-  await expect(
-    page.locator("#upload-result-rows .upload-result-list__row")
-  ).toHaveCount(20);
+  await expect(page.locator("#receipt-file")).toHaveText("20 files (bundle)");
 
   await ctx.close();
 });
@@ -1186,39 +1216,27 @@ test("v1.11.0 multi_file_password_warning_shown and dynamic i18n toggle re-trans
     "2 files selected"
   );
 
-  // Enter password and send 2 files
+  // Enter password and send 2 files as 1 password-protected bundle
   await page.fill("#send-password", "batch-secret-pass");
   await page.click("#send-btn");
 
-  await expect(page.locator("#upload-result-list")).toBeVisible({
+  await expect(page.locator("#upload-result")).toBeVisible({
     timeout: 45_000,
   });
-  await expect(
-    page.locator("#upload-result-rows .upload-result-list__row")
-  ).toHaveCount(2);
+  await expect(page.locator("#receipt-file")).toHaveText("2 files (bundle)");
 
-  // Password warning & copy password button visible for multi-file
-  const pwWarn = page.locator("#upload-result-list-password-warning");
+  // Password warning & copy password button visible for bundle
+  const pwWarn = page.locator("#send-password-warning");
   await expect(pwWarn).toBeVisible();
   await expect(pwWarn).toContainText("Share the password separately");
-  await expect(
-    page.locator("#upload-result-list-copy-password-btn")
-  ).toBeVisible();
+  await expect(page.locator("#send-copy-password-btn")).toBeVisible();
 
-  // Toggle EN -> HU after upload: dynamic status badges, Copy buttons, Copy-all, and password warning update
+  // Toggle EN -> HU after upload: bundle receipt & password warning re-translate
   await page.click("#lang-hu");
-  await expect(
-    page.locator("#upload-result-rows .upload-result-list__badge").first()
-  ).toHaveText("Feltöltve");
-  await expect(
-    page.locator("#upload-result-rows .btn--primary").first()
-  ).toHaveText("Link másolása");
-  await expect(page.locator("#copy-all-links-btn")).toHaveText(
-    "Összes link másolása"
+  await expect(page.locator("#receipt-file")).toHaveText("2 fájl (csomag)");
+  await expect(page.locator("#send-copy-password-btn")).toHaveText(
+    "Jelszó másolása"
   );
-  await expect(
-    page.locator("#upload-result-list-copy-password-btn")
-  ).toHaveText("Jelszó másolása");
 
   await ctx.close();
 });
@@ -1350,4 +1368,242 @@ test("v1.14.0 diceware_generate populates password and unlocks protected text dr
     "diceware protected note"
   );
   await recvCtx.close();
+});
+
+test("v2.1.0 licensed bundle send succeeds with 1 single-use license and omit-filename uses synthetic names", async ({
+  browser,
+}) => {
+  // Ensure keypair exists, issue 1 single-use license, enable require_license
+  await fetch(`${baseUrl}/admin/keygen`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
+  const issueResp = await fetch(`${baseUrl}/admin/issue`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      tier: "pro",
+      max_ttl_secs: 7776000,
+      max_drop_bytes: 26843545600,
+      valid_days: 30,
+      max_uses: 1,
+    }),
+  });
+  const issueJson = (await issueResp.json()) as { data: { blob: string } };
+  const licenseBlob = issueJson.data.blob;
+
+  await fetch(`${baseUrl}/admin/config`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ require_license: true }),
+  });
+
+  try {
+    const f1Path = join(workDir, "lic-secret-1.txt");
+    const f2Path = join(workDir, "lic-secret-2.txt");
+    writeFileSync(f1Path, "licensed bundle one");
+    writeFileSync(f2Path, "licensed bundle two");
+
+    const ctx = await browser.newContext();
+    const page = await ctx.newPage();
+    await page.goto(`${baseUrl}/`);
+
+    await expect(page.locator("#license-section")).toBeVisible();
+    await page.fill("#license-input", licenseBlob);
+    await page.setInputFiles("#file-input", [f1Path, f2Path]);
+    await expect(page.locator("#file-list .file-list__item")).toHaveCount(2);
+    await page.check("#omit-filename-checkbox");
+
+    await page.click("#send-btn");
+    await expect(page.locator("#upload-result")).toBeVisible({
+      timeout: 45_000,
+    });
+    const shareUrl = await page.locator("#share-url").inputValue();
+    await ctx.close();
+
+    // Receive shows synthetic names file-01.bin and file-02.bin
+    const recvCtx = await browser.newContext();
+    const recvPage = await recvCtx.newPage();
+    await recvPage.goto(shareUrl);
+    await recvPage.click("#claim-btn");
+    await expect(recvPage.locator("#bundle-manifest")).toBeVisible({
+      timeout: 30_000,
+    });
+    const names = recvPage.locator("#bundle-manifest-tbody .bundle-manifest__name");
+    await expect(names).toHaveCount(2);
+    await expect(names.nth(0)).toHaveText("file-01.bin");
+    await expect(names.nth(1)).toHaveText("file-02.bin");
+    await recvCtx.close();
+  } finally {
+    await fetch(`${baseUrl}/admin/config`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ require_license: false }),
+    });
+  }
+});
+
+test("v2.1.0 bundle send rejects case-insensitive duplicate filenames before PoW or drop creation", async ({
+  browser,
+}) => {
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  let dropCalls = 0;
+  page.on("request", (req) => {
+    if (req.url().includes("/v1/pow/") || req.url().includes("/v1/drops")) {
+      dropCalls += 1;
+    }
+  });
+
+  await page.goto(`${baseUrl}/`);
+  await page.setInputFiles("#file-input", [
+    { name: "Report.txt", mimeType: "text/plain", buffer: Buffer.from("one") },
+    { name: "report.txt", mimeType: "text/plain", buffer: Buffer.from("two") },
+  ]);
+  await page.click("#send-btn");
+
+  await expect(page.locator("#send-error")).toBeVisible();
+  await expect(page.locator("#send-error-title")).toContainText("Duplicate");
+  expect(dropCalls).toBe(0);
+  await ctx.close();
+});
+
+test("v2.1.0 bundle receive rejects tampered/traversal manifest without exposing files", async ({
+  browser,
+}) => {
+  // Create a real v2 drop with a malicious traversal manifest using the built WASM module
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  await page.goto(`${baseUrl}/`);
+
+  const evilShareUrl = await page.evaluate(async () => {
+    // Load the built WASM module directly from /assets/nulldrop_crypto_bg.wasm via app bundle
+    const resp = await fetch("/v1/pow/challenge", { method: "POST" });
+    const chalEnv = (await resp.json()) as {
+      data: { nonce: string; difficulty: number };
+    };
+    const { nonce, difficulty } = chalEnv.data;
+
+    // Solve PoW via the app's own pow-worker.js
+    const counter = await new Promise<number>((resolvePow, rejectPow) => {
+      const w = new Worker("/assets/pow-worker.js", { type: "module" });
+      w.onmessage = (ev: MessageEvent<{ ok: boolean; counter?: number }>) => {
+        w.terminate();
+        if (ev.data.ok && typeof ev.data.counter === "number") {
+          resolvePow(ev.data.counter);
+        } else {
+          rejectPow(new Error("pow failed"));
+        }
+      };
+      w.postMessage({ nonce, difficulty });
+    });
+
+    const createResp = await fetch("/v1/drops", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pow: { nonce, counter } }),
+    });
+    const createEnv = (await createResp.json()) as {
+      data: { drop_id: string };
+    };
+    const dropId = createEnv.data.drop_id;
+
+    // Craft a valid v2 AES-GCM stream with traversal filename "../evil.txt"
+    const dek = new Uint8Array(32);
+    crypto.getRandomValues(dek);
+    const salt = new Uint8Array(20);
+    crypto.getRandomValues(salt);
+    const noncePrefix = new Uint8Array(7);
+    crypto.getRandomValues(noncePrefix);
+    noncePrefix[0] |= 1;
+
+    const preamble = new Uint8Array(40);
+    preamble.set([0x4e, 0x44, 0x52, 0x50], 0); // NDRP
+    preamble[4] = 0x02; // v2
+    preamble.set([0x01, 0x00, 0x00], 5); // 65536
+    preamble.set(salt, 8);
+    preamble.set(noncePrefix, 32);
+
+    const hkdfKey = await crypto.subtle.importKey(
+      "raw",
+      dek,
+      "HKDF",
+      false,
+      ["deriveKey"]
+    );
+    const streamKey = await crypto.subtle.deriveKey(
+      {
+        name: "HKDF",
+        hash: "SHA-256",
+        salt,
+        info: new TextEncoder().encode("nulldrop/v2/segment"),
+      },
+      hkdfKey,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt"]
+    );
+
+    const payload = new TextEncoder().encode("pwned");
+    const metaBytes = new TextEncoder().encode(
+      JSON.stringify({
+        kind: "bundle",
+        files: [{ name: "../evil.txt", size: payload.length }],
+      })
+    );
+    const pt = new Uint8Array(8 + 4 + metaBytes.length + payload.length);
+    const dv = new DataView(pt.buffer);
+    dv.setBigUint64(0, BigInt(payload.length), false);
+    dv.setUint32(8, metaBytes.length, false);
+    pt.set(metaBytes, 12);
+    pt.set(payload, 12 + metaBytes.length);
+
+    const iv = new Uint8Array(12);
+    iv.set(noncePrefix, 0);
+    iv[11] = 1; // index 0, final_flag = 1
+
+    const ctBuf = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv, additionalData: preamble },
+      streamKey,
+      pt
+    );
+    const wireChunk = new Uint8Array(40 + ctBuf.byteLength);
+    wireChunk.set(preamble, 0);
+    wireChunk.set(new Uint8Array(ctBuf), 40);
+
+    const putResp = await fetch(`/v1/drops/${dropId}/chunks/0?final=true`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: wireChunk,
+    });
+    if (!putResp.ok) {
+      throw new Error(`put failed: ${putResp.status}`);
+    }
+
+    const alpha =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let b64 = "";
+    for (let i = 0; i < dek.length; i += 3) {
+      const rem = dek.length - i;
+      const n =
+        (dek[i] << 16) |
+        ((rem > 1 ? dek[i + 1] : 0) << 8) |
+        (rem > 2 ? dek[i + 2] : 0);
+      b64 += alpha[(n >>> 18) & 63] + alpha[(n >>> 12) & 63];
+      if (rem > 1) b64 += alpha[(n >>> 6) & 63];
+      if (rem > 2) b64 += alpha[n & 63];
+    }
+    return `${location.origin}/d/${dropId}#${b64}`;
+  });
+
+  await page.goto(evilShareUrl);
+  await page.click("#claim-btn");
+
+  await expect(page.locator("#result-error")).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator("#result-error-title")).toContainText("invalid");
+  await expect(page.locator("#bundle-manifest")).toBeHidden();
+  await expect(page.locator("#result-success")).toBeHidden();
+
+  await ctx.close();
 });

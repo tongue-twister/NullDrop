@@ -891,6 +891,32 @@
                 Copy
               </button>
             </div>
+            <div id="bundle-manifest" class="bundle-manifest hidden">
+              <div class="bundle-manifest__header">
+                <span
+                  id="bundle-manifest-summary"
+                  class="bundle-manifest__summary"
+                ></span>
+                <button
+                  id="bundle-download-all-btn"
+                  type="button"
+                  class="btn btn--primary btn--tiny"
+                  data-i18n="receive.bundle.download_all"
+                >
+                  Download all
+                </button>
+              </div>
+              <table class="bundle-manifest__table" id="bundle-manifest-table">
+                <thead>
+                  <tr>
+                    <th data-i18n="receive.bundle.col_file">File</th>
+                    <th data-i18n="receive.bundle.col_size">Size</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="bundle-manifest-tbody"></tbody>
+              </table>
+            </div>
             <div class="text-preview-actions">
               <button
                 id="view-as-text-btn"
@@ -1136,7 +1162,7 @@
           >
         </p>
         <p class="app-footer__meta">
-          <span>NullDrop v2.0.0</span>
+          <span>NullDrop v2.1.0</span>
           <span>Apache-2.0</span>
           <a
             href="/assets/fonts/OFL-IBMPlexSans.txt"

@@ -14,6 +14,14 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::CliError;
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BundleUploadFileState {
+    pub path: String,
+    pub name: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UploadState {
     pub host: String,
@@ -40,6 +48,8 @@ pub struct UploadState {
     pub metadata_bytes: Option<String>,
     #[serde(default)]
     pub omit_filename: Option<bool>,
+    #[serde(default)]
+    pub bundle_files: Option<Vec<BundleUploadFileState>>,
 }
 
 impl Drop for UploadState {
@@ -70,6 +80,14 @@ pub struct DownloadState {
     pub metadata_len: Option<u32>,
     #[serde(default)]
     pub metadata_bytes: Option<String>,
+    #[serde(default)]
+    pub is_bundle: Option<bool>,
+    #[serde(default)]
+    pub bundle_created_dir: Option<bool>,
+    #[serde(default)]
+    pub bundle_file_index: Option<usize>,
+    #[serde(default)]
+    pub bundle_file_offset: Option<u64>,
 }
 
 /// Resolves the state directory:
@@ -277,8 +295,21 @@ pub fn remove_states_for_drop(state_dir: &Path, host: &str, drop_id: &str) {
     }
 }
 
+fn reject_if_symlink(path: &Path) -> Result<(), CliError> {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(CliError::General(format!(
+                "refusing to open symlink '{}'",
+                path.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Creates or truncates an owner-only (`0600` on Unix) file.
 pub fn create_owner_only_file(path: &Path) -> Result<File, CliError> {
+    reject_if_symlink(path)?;
     let mut opts = OpenOptions::new();
     opts.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -299,6 +330,7 @@ pub fn create_owner_only_file(path: &Path) -> Result<File, CliError> {
 
 /// Opens an existing owner-only (`0600` on Unix) `.part` file for resumed writing.
 pub fn open_part_for_resume(path: &Path) -> Result<File, CliError> {
+    reject_if_symlink(path)?;
     let mut opts = OpenOptions::new();
     opts.read(true).write(true).create(true);
     #[cfg(unix)]

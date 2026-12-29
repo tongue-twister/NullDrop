@@ -51,7 +51,320 @@ const PROGRESS_THROTTLE_MS = 150;
 const LARGE_FILE_FALLBACK_WARN_BYTES = 500 * 1024 * 1024;
 const COPY_FEEDBACK_MS = 2000;
 export const MAX_WEB_MULTI_FILES = 20;
+export const MAX_METADATA_BYTES = 4096;
 export const TEXT_PREVIEW_MAX_BYTES = 1024 * 1024;
+
+export interface BundleFileEntry {
+  name: string;
+  size: number;
+  mime?: string;
+}
+
+export interface BundleManifest {
+  kind: "bundle";
+  files: BundleFileEntry[];
+}
+
+export interface DecryptedBundleFile {
+  name: string;
+  size: number;
+  mime: string;
+  blob: Blob;
+}
+
+export type BundleValidationCode =
+  | "invalid_filename"
+  | "duplicate_filename"
+  | "metadata_too_large"
+  | "invalid_manifest";
+
+export class BundleValidationError extends Error {
+  public readonly code: BundleValidationCode;
+  public readonly title: string;
+  public readonly detail: string;
+
+  constructor(code: BundleValidationCode, title: string, detail: string) {
+    super(title);
+    this.name = "BundleValidationError";
+    this.code = code;
+    this.title = title;
+    this.detail = detail;
+  }
+}
+
+export function syntheticBundleFilename(index: number): string {
+  return `file-${String(index + 1).padStart(2, "0")}.bin`;
+}
+
+export function buildBundleMetadataJson(
+  files: ReadonlyArray<{ name: string; size: number; type?: string }>,
+  omitFilename = false
+): { metadataJson: string; manifest: BundleManifest; totalSize: number } {
+  if (files.length === 0) {
+    throw new BundleValidationError(
+      "invalid_manifest",
+      t("error.bundle_invalid_manifest"),
+      t("error.bundle_invalid_manifest_detail")
+    );
+  }
+
+  const seenLower = new Set<string>();
+  const entries: BundleFileEntry[] = [];
+  let totalSize = 0;
+
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    if (!Number.isSafeInteger(f.size) || f.size < 0) {
+      throw new BundleValidationError(
+        "invalid_manifest",
+        t("error.bundle_invalid_manifest"),
+        t("error.bundle_invalid_manifest_detail")
+      );
+    }
+
+    const safeName = omitFilename
+      ? syntheticBundleFilename(i)
+      : sanitizeFilename(f.name);
+    if (!safeName) {
+      throw new BundleValidationError(
+        "invalid_filename",
+        t("error.bundle_invalid_filename", { name: f.name }),
+        t("error.bundle_invalid_filename_detail")
+      );
+    }
+
+    const lower = safeName.toLowerCase();
+    if (seenLower.has(lower)) {
+      throw new BundleValidationError(
+        "duplicate_filename",
+        t("error.bundle_duplicate_filename", { name: safeName }),
+        t("error.bundle_duplicate_filename_detail")
+      );
+    }
+    seenLower.add(lower);
+
+    totalSize += f.size;
+    if (!Number.isSafeInteger(totalSize)) {
+      throw new BundleValidationError(
+        "invalid_manifest",
+        t("error.bundle_invalid_manifest"),
+        t("error.bundle_invalid_manifest_detail")
+      );
+    }
+
+    const entry: BundleFileEntry = { name: safeName, size: f.size };
+    if (!omitFilename && f.type && f.type.length > 0) {
+      entry.mime = f.type;
+    }
+    entries.push(entry);
+  }
+
+  const manifest: BundleManifest = { kind: "bundle", files: entries };
+  const metadataJson = JSON.stringify(manifest);
+  const utf8Len = new TextEncoder().encode(metadataJson).length;
+  if (utf8Len > MAX_METADATA_BYTES) {
+    throw new BundleValidationError(
+      "metadata_too_large",
+      t("error.bundle_metadata_too_large"),
+      t("error.bundle_metadata_too_large_detail")
+    );
+  }
+
+  return { metadataJson, manifest, totalSize };
+}
+
+export function parseBundleManifest(
+  metadataJson: string,
+  declaredLen: number | undefined
+): BundleManifest {
+  const invalid = (): BundleValidationError =>
+    new BundleValidationError(
+      "invalid_manifest",
+      t("error.bundle_invalid_manifest"),
+      t("error.bundle_invalid_manifest_detail")
+    );
+
+  if (
+    typeof declaredLen !== "number" ||
+    !Number.isSafeInteger(declaredLen) ||
+    declaredLen < 0
+  ) {
+    throw invalid();
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(metadataJson);
+  } catch {
+    throw invalid();
+  }
+
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw invalid();
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (obj.kind !== "bundle" || !Array.isArray(obj.files) || obj.files.length === 0) {
+    throw invalid();
+  }
+
+  const seenLower = new Set<string>();
+  const validated: BundleFileEntry[] = [];
+  let sum = 0;
+
+  for (const raw of obj.files) {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+      throw invalid();
+    }
+    const item = raw as Record<string, unknown>;
+    if (typeof item.name !== "string" || item.name.length === 0) {
+      throw invalid();
+    }
+    const safeName = sanitizeFilename(item.name);
+    if (!safeName || safeName !== item.name) {
+      throw invalid();
+    }
+    const lower = safeName.toLowerCase();
+    if (seenLower.has(lower)) {
+      throw invalid();
+    }
+    seenLower.add(lower);
+
+    if (
+      typeof item.size !== "number" ||
+      !Number.isSafeInteger(item.size) ||
+      item.size < 0
+    ) {
+      throw invalid();
+    }
+    sum += item.size;
+    if (!Number.isSafeInteger(sum)) {
+      throw invalid();
+    }
+
+    if (item.mime !== undefined && typeof item.mime !== "string") {
+      throw invalid();
+    }
+
+    const entry: BundleFileEntry = { name: safeName, size: item.size };
+    if (typeof item.mime === "string" && item.mime.length > 0) {
+      entry.mime = item.mime;
+    }
+    validated.push(entry);
+  }
+
+  if (sum !== declaredLen) {
+    throw invalid();
+  }
+
+  return { kind: "bundle", files: validated };
+}
+
+export type ParsedV2Metadata =
+  | { kind: "none" }
+  | { kind: "single"; filename: string | null }
+  | { kind: "bundle"; manifest: BundleManifest };
+
+export function parseV2Metadata(
+  metadataJson: string | undefined,
+  declaredLen?: number
+): ParsedV2Metadata {
+  if (!metadataJson) {
+    return { kind: "none" };
+  }
+  const parsed = JSON.parse(metadataJson) as Record<string, unknown>;
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("Invalid metadata JSON");
+  }
+  if (parsed.kind === "bundle") {
+    return {
+      kind: "bundle",
+      manifest: parseBundleManifest(metadataJson, declaredLen),
+    };
+  }
+  if (parsed.kind !== undefined) {
+    throw new BundleValidationError(
+      "invalid_manifest",
+      t("error.bundle_invalid_manifest"),
+      t("error.bundle_invalid_manifest_detail")
+    );
+  }
+  const filename =
+    typeof parsed.filename === "string"
+      ? sanitizeFilename(parsed.filename)
+      : null;
+  return { kind: "single", filename };
+}
+
+export function sliceBundleBlobs(
+  chunks: readonly Uint8Array[],
+  manifest: BundleManifest
+): DecryptedBundleFile[] {
+  const expectedTotal = manifest.files.reduce((acc, f) => acc + f.size, 0);
+  const actualTotal = chunks.reduce((acc, c) => acc + c.byteLength, 0);
+  if (actualTotal !== expectedTotal) {
+    throw new BundleValidationError(
+      "invalid_manifest",
+      t("error.bundle_invalid_manifest"),
+      t("error.bundle_invalid_manifest_detail")
+    );
+  }
+
+  const masterBlob = new Blob(chunks.map((c) => new Uint8Array(c)));
+  const out: DecryptedBundleFile[] = [];
+  let offset = 0;
+  for (const entry of manifest.files) {
+    const mime = entry.mime || "application/octet-stream";
+    const blob = masterBlob.slice(
+      offset,
+      offset + entry.size,
+      "application/octet-stream"
+    );
+    offset += entry.size;
+    out.push({
+      name: entry.name,
+      size: entry.size,
+      mime,
+      blob,
+    });
+  }
+  return out;
+}
+
+export async function readConcatSlice(
+  files: readonly File[],
+  offset: number,
+  length: number
+): Promise<Uint8Array> {
+  if (length === 0) {
+    return new Uint8Array(0);
+  }
+  const out = new Uint8Array(length);
+  let remaining = length;
+  let outPos = 0;
+  let skip = offset;
+
+  for (const f of files) {
+    if (remaining === 0) break;
+    if (skip >= f.size) {
+      skip -= f.size;
+      continue;
+    }
+    const take = Math.min(remaining, f.size - skip);
+    if (take > 0) {
+      const buf = await f.slice(skip, skip + take).arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      out.set(bytes, outPos);
+      outPos += bytes.length;
+      remaining -= bytes.length;
+    }
+    skip = 0;
+  }
+
+  if (remaining !== 0) {
+    throw new Error("Unexpected EOF while reading files");
+  }
+  return out;
+}
 
 export function generatePassphrase(words: 4 | 5 | 6 = 5): {
   passphrase: string;
@@ -135,17 +448,10 @@ export interface FileSelectionResult {
 
 export function selectFilesWithRules(
   rawFiles: readonly File[],
-  licenseActive: boolean
+  _licenseActive: boolean
 ): FileSelectionResult {
   if (rawFiles.length === 0) {
     return { files: [], capped: false, licenseForcedSingle: false };
-  }
-  if (licenseActive && rawFiles.length > 1) {
-    return {
-      files: [rawFiles[0]],
-      capped: false,
-      licenseForcedSingle: true,
-    };
   }
   if (rawFiles.length > MAX_WEB_MULTI_FILES) {
     return {
@@ -755,7 +1061,8 @@ function setActiveTab(mode: "send" | "receive" | "admin"): void {
 }
 
 export interface PausedUploadState {
-  file: File;
+  files: File[];
+  totalPlaintextBytes: number;
   sealer: StreamSealer | StreamSealerV2;
   dropId: string;
   shareUrl: string;
@@ -826,10 +1133,11 @@ async function runUploadChunks(
           isFinal = state.sealer.nextIsFinal();
           let sliceBytes: Uint8Array;
           if (need > 0) {
-            const buf = await state.file
-              .slice(state.fileOffset, state.fileOffset + need)
-              .arrayBuffer();
-            sliceBytes = new Uint8Array(buf);
+            sliceBytes = await readConcatSlice(
+              state.files,
+              state.fileOffset,
+              need
+            );
             state.fileOffset += need;
           } else {
             sliceBytes = new Uint8Array(0);
@@ -925,10 +1233,11 @@ async function runUploadChunks(
             isFinal = state.sealer.nextIsFinal();
             let sliceBytes: Uint8Array;
             if (need > 0) {
-              const buf = await state.file
-                .slice(state.fileOffset, state.fileOffset + need)
-                .arrayBuffer();
-              sliceBytes = new Uint8Array(buf);
+              sliceBytes = await readConcatSlice(
+                state.files,
+                state.fileOffset,
+                need
+              );
               state.fileOffset += need;
             } else {
               sliceBytes = new Uint8Array(0);
@@ -1032,9 +1341,9 @@ async function runUploadChunks(
   }
 }
 
-export async function sendFile(
+export async function sendFiles(
   client: RelayClient,
-  file: File,
+  files: readonly File[],
   signal: AbortSignal,
   onActiveDropId: (dropId: string | null) => void,
   opts?: {
@@ -1051,6 +1360,21 @@ export async function sendFile(
 
   setProgress(progressFill, progressLabel, 0, t("progress.initializing"));
 
+  // Validate bundle metadata (unique sanitized names + <= 4 KiB) BEFORE PoW or drop creation.
+  let metadataJson: string;
+  let totalPlaintextBytes: number;
+  if (files.length >= 2) {
+    const built = buildBundleMetadataJson(files, Boolean(opts?.omitFilename));
+    metadataJson = built.metadataJson;
+    totalPlaintextBytes = built.totalSize;
+  } else {
+    const file = files[0];
+    metadataJson = opts?.omitFilename
+      ? ""
+      : buildV2MetadataJson(file.name, file.type || undefined);
+    totalPlaintextBytes = file.size;
+  }
+
   let keyBytes: Uint8Array | null = null;
   let sealer: StreamSealerV2 | null = null;
   let handedOffToRunner = false;
@@ -1058,10 +1382,7 @@ export async function sendFile(
   try {
     await ensureWasm();
     keyBytes = generateFileKey();
-    const metadataJson = opts?.omitFilename
-      ? ""
-      : buildV2MetadataJson(file.name, file.type || undefined);
-    sealer = new StreamSealerV2(keyBytes, file.size, metadataJson);
+    sealer = new StreamSealerV2(keyBytes, totalPlaintextBytes, metadataJson);
     const totalWireBytes = sealer.totalWireBytes();
 
     const trimmedLicense = opts?.license?.trim() || undefined;
@@ -1129,7 +1450,8 @@ export async function sendFile(
     keyBytes = null;
 
     const uploadState: PausedUploadState = {
-      file,
+      files: Array.from(files),
+      totalPlaintextBytes,
       sealer,
       dropId,
       shareUrl,
@@ -1165,6 +1487,23 @@ export async function sendFile(
   }
 }
 
+export async function sendFile(
+  client: RelayClient,
+  file: File,
+  signal: AbortSignal,
+  onActiveDropId: (dropId: string | null) => void,
+  opts?: {
+    ttlSecs?: number;
+    license?: string;
+    capabilities?: Capabilities;
+    password?: string;
+    allowPause?: boolean;
+    omitFilename?: boolean;
+  }
+): Promise<SendFileOutcome> {
+  return sendFiles(client, [file], signal, onActiveDropId, opts);
+}
+
 export async function receiveFile(
   client: RelayClient,
   dropId: string,
@@ -1174,6 +1513,7 @@ export async function receiveFile(
   opts?: {
     hasFragmentFilename?: boolean;
     userEditedFilename?: boolean;
+    onBundleReady?: (files: DecryptedBundleFile[]) => void;
   }
 ): Promise<"completed" | "cancelled"> {
   const receiveWarning = byId<HTMLElement>("receive-warning");
@@ -1247,6 +1587,9 @@ export async function receiveFile(
 
     const tracker = createThroughputTracker();
     const plaintextParts: BlobPart[] = [];
+    let bundleManifest: BundleManifest | null = null;
+    const bundleChunks: Uint8Array[] = [];
+    let bundleTotalBytes = 0;
     const previewChunks: Uint8Array[] = [];
     let previewBytes = 0;
     let previewOverflow = false;
@@ -1294,28 +1637,51 @@ export async function receiveFile(
       const isFinal = idx + 1 === chunkCount;
       const pt = nextOpener.openChunk(idx, frame, isFinal);
       if (idx === 0 && nextOpener.wireVersion() === 2) {
-        const metaName = parseV2MetadataFilename(nextOpener.metadataJson());
-        if (metaName && !opts?.userEditedFilename) {
-          chosenName = metaName;
+        const parsedMeta = parseV2Metadata(
+          nextOpener.metadataJson(),
+          nextOpener.declaredLen()
+        );
+        if (parsedMeta.kind === "bundle") {
+          bundleManifest = parsedMeta.manifest;
+          if (writable) {
+            try {
+              await writable.abort();
+            } catch {
+              // Ignore abort cleanup error
+            }
+            writable = null;
+          }
+        } else if (
+          parsedMeta.kind === "single" &&
+          parsedMeta.filename &&
+          !opts?.userEditedFilename
+        ) {
+          chosenName = parsedMeta.filename;
         }
       }
       if (pt.length > 0) {
         sha!.update(pt);
-        if (!previewOverflow) {
-          if (previewBytes + pt.length < TEXT_PREVIEW_MAX_BYTES) {
-            previewChunks.push(new Uint8Array(pt));
-            previewBytes += pt.length;
-          } else {
-            previewOverflow = true;
-            previewChunks.length = 0;
-          }
-        }
-        if (writable) {
-          await writable.write(new Uint8Array(pt));
+        if (bundleManifest) {
+          bundleChunks.push(new Uint8Array(pt));
+          bundleTotalBytes += pt.length;
           zeroize(pt);
         } else {
-          plaintextParts.push(new Uint8Array(pt));
-          zeroize(pt);
+          if (!previewOverflow) {
+            if (previewBytes + pt.length < TEXT_PREVIEW_MAX_BYTES) {
+              previewChunks.push(new Uint8Array(pt));
+              previewBytes += pt.length;
+            } else {
+              previewOverflow = true;
+              previewChunks.length = 0;
+            }
+          }
+          if (writable) {
+            await writable.write(new Uint8Array(pt));
+            zeroize(pt);
+          } else {
+            plaintextParts.push(new Uint8Array(pt));
+            zeroize(pt);
+          }
         }
       }
       return nextOpener;
@@ -1412,51 +1778,93 @@ export async function receiveFile(
     const sha256Hex = sha.finalizeHex();
     sha = null;
 
-    // Only finalize file output after final chunk AEAD + length-prefix check succeed.
-    if (writable) {
-      await writable.close();
-      writable = null;
-    } else {
-      const blob = new Blob(plaintextParts, { type: "application/octet-stream" });
-      const objectUrl = URL.createObjectURL(blob);
-
-      const a = document.createElement("a");
-      a.href = objectUrl;
-      a.download = chosenName;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
-    }
-
-    // Delete drop after save
-    let deleteStatus = 0;
-    try {
-      deleteStatus = await client.deleteDrop(dropId);
-    } catch {
-      deleteStatus = 0;
-    }
-
-    hide(receiveWarning);
-    if (deleteStatus === 200 || deleteStatus === 404) {
-      showSuccess(t("receive.success.saved"), sha256Hex);
-    } else {
-      showSuccess(
-        t("receive.success.saved_unconfirmed", { ts: claimed.expires_at }),
-        sha256Hex
-      );
-    }
-
-    if (onTextPreview && !previewOverflow) {
-      const merged = new Uint8Array(previewBytes);
-      let off = 0;
-      for (const c of previewChunks) {
-        merged.set(c, off);
-        off += c.length;
+    if (bundleManifest) {
+      const declared = opener.declaredLen();
+      if (declared === undefined || bundleTotalBytes !== declared) {
+        throw new BundleValidationError(
+          "invalid_manifest",
+          t("error.bundle_invalid_manifest"),
+          t("error.bundle_invalid_manifest_detail")
+        );
       }
-      const decoded = decodeTextPreview(merged);
-      if (decoded !== null) {
-        onTextPreview(decoded);
+      const decryptedFiles = sliceBundleBlobs(bundleChunks, bundleManifest);
+      for (const c of bundleChunks) {
+        c.fill(0);
+      }
+      bundleChunks.length = 0;
+
+      let deleteStatus = 0;
+      try {
+        deleteStatus = await client.deleteDrop(dropId);
+      } catch {
+        deleteStatus = 0;
+      }
+
+      hide(receiveWarning);
+      if (deleteStatus === 200 || deleteStatus === 404) {
+        showSuccess(
+          t("receive.success.bundle_ready", { count: decryptedFiles.length }),
+          sha256Hex
+        );
+      } else {
+        showSuccess(
+          t("receive.success.bundle_ready_unconfirmed", {
+            count: decryptedFiles.length,
+            ts: claimed.expires_at,
+          }),
+          sha256Hex
+        );
+      }
+      opts?.onBundleReady?.(decryptedFiles);
+    } else {
+      // Only finalize file output after final chunk AEAD + length-prefix check succeed.
+      if (writable) {
+        await writable.close();
+        writable = null;
+      } else {
+        const blob = new Blob(plaintextParts, {
+          type: "application/octet-stream",
+        });
+        const objectUrl = URL.createObjectURL(blob);
+
+        const a = document.createElement("a");
+        a.href = objectUrl;
+        a.download = chosenName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      }
+
+      // Delete drop after save
+      let deleteStatus = 0;
+      try {
+        deleteStatus = await client.deleteDrop(dropId);
+      } catch {
+        deleteStatus = 0;
+      }
+
+      hide(receiveWarning);
+      if (deleteStatus === 200 || deleteStatus === 404) {
+        showSuccess(t("receive.success.saved"), sha256Hex);
+      } else {
+        showSuccess(
+          t("receive.success.saved_unconfirmed", { ts: claimed.expires_at }),
+          sha256Hex
+        );
+      }
+
+      if (onTextPreview && !previewOverflow) {
+        const merged = new Uint8Array(previewBytes);
+        let off = 0;
+        for (const c of previewChunks) {
+          merged.set(c, off);
+          off += c.length;
+        }
+        const decoded = decodeTextPreview(merged);
+        if (decoded !== null) {
+          onTextPreview(decoded);
+        }
       }
     }
   } catch (err) {
@@ -1469,8 +1877,12 @@ export async function receiveFile(
       writable = null;
     }
     hide(receiveWarning);
-    const ux = mapErrorToUx(err, "receive");
-    showError(ux.title, ux.detail, ux.code);
+    if (err instanceof BundleValidationError) {
+      showError(err.title, err.detail, err.code);
+    } else {
+      const ux = mapErrorToUx(err, "receive");
+      showError(ux.title, ux.detail, ux.code);
+    }
   } finally {
     setStatusPixelBusy(false);
     if (sha) {
@@ -1602,9 +2014,10 @@ function initSendView(client: RelayClient): void {
   let currentTtlSecs: number | undefined;
   let lastDropExpiresAt: string | null = null;
   let lastReceiptFileName: string | null = null;
+  let lastReceiptBundleCount: number | null = null;
   let lastDicewareEntropyBits: number | null = null;
   let sendMode: "file" | "text" = "file";
-  let activeMultiFileNotice: "license" | "cap" | null = null;
+  let activeMultiFileNotice: "cap" | null = null;
 
   const showSendError = (title: string, detail: string, code?: string) => {
     sendErrorTitle.textContent = title;
@@ -1736,8 +2149,14 @@ function initSendView(client: RelayClient): void {
     if (receiptExpiresEl && lastDropExpiresAt) {
       receiptExpiresEl.textContent = formatExpiryRelative(lastDropExpiresAt).text;
     }
-    if (receiptFileEl && lastReceiptFileName === null && !uploadResult.classList.contains("hidden")) {
-      receiptFileEl.textContent = t("send.receipt.unnamed");
+    if (receiptFileEl && !uploadResult.classList.contains("hidden")) {
+      if (lastReceiptBundleCount !== null) {
+        receiptFileEl.textContent = t("send.receipt.bundle", {
+          count: lastReceiptBundleCount,
+        });
+      } else if (lastReceiptFileName === null) {
+        receiptFileEl.textContent = t("send.receipt.unnamed");
+      }
     }
     if (toggleQrBtn && qrWrapEl) {
       const qrHidden = qrWrapEl.classList.contains("hidden");
@@ -1768,11 +2187,6 @@ function initSendView(client: RelayClient): void {
         ttlSelector.value = "";
         currentTtlSecs = undefined;
       }
-      if (hasLicense && selectedFiles.length > 1) {
-        setSelectedFiles([selectedFiles[0]], "license");
-      } else if (!hasLicense && !currentCapabilities.require_license) {
-        clearMultiFileNotice();
-      }
     });
     ttlSelector.addEventListener("change", () => {
       const parsed = Number.parseInt(ttlSelector.value, 10);
@@ -1788,14 +2202,6 @@ function initSendView(client: RelayClient): void {
       caps.require_license || caps.licensed_max_ttl_secs > caps.free_max_ttl_secs;
     if (licenseSection) {
       licenseSection.hidden = !showLicense;
-    }
-    if (caps.require_license) {
-      if (selectedFiles.length > 1) {
-        setSelectedFiles([selectedFiles[0]], "license");
-      } else {
-        activeMultiFileNotice = "license";
-        renderMultifileNotice();
-      }
     }
     refreshLicensePlaceholders();
     if (tabAdmin) {
@@ -2185,19 +2591,9 @@ function initSendView(client: RelayClient): void {
   let onlineResumeHandler: (() => void) | null = null;
   let lastMultiShareUrls: string[] = [];
 
-  const isLicenseActive = (): boolean =>
-    currentCapabilities.require_license ||
-    Boolean(licenseInput && licenseInput.value.trim().length > 0);
-
   const renderMultifileNotice = () => {
     if (!multiFileNoticeEl) return;
-    const noticeKind =
-      activeMultiFileNotice ??
-      (currentCapabilities.require_license ? "license" : null);
-    if (noticeKind === "license") {
-      multiFileNoticeEl.textContent = t("send.multifile.license_notice");
-      show(multiFileNoticeEl);
-    } else if (noticeKind === "cap") {
+    if (activeMultiFileNotice === "cap") {
       multiFileNoticeEl.textContent = t("send.multifile.cap_notice", {
         max: MAX_WEB_MULTI_FILES,
       });
@@ -2206,11 +2602,6 @@ function initSendView(client: RelayClient): void {
       multiFileNoticeEl.textContent = "";
       hide(multiFileNoticeEl);
     }
-  };
-
-  const clearMultiFileNotice = () => {
-    activeMultiFileNotice = currentCapabilities.require_license ? "license" : null;
-    renderMultifileNotice();
   };
 
   const setFormLocked = (locked: boolean) => {
@@ -2411,17 +2802,15 @@ function initSendView(client: RelayClient): void {
 
   const setSelectedFiles = (
     rawFiles: readonly File[],
-    forcedNotice?: "license" | "cap"
+    forcedNotice?: "cap"
   ) => {
-    const res = selectFilesWithRules(rawFiles, isLicenseActive());
+    const res = selectFilesWithRules(rawFiles, false);
     selectedFiles = res.files;
     hide(sendError);
-    if (res.licenseForcedSingle || forcedNotice === "license") {
-      activeMultiFileNotice = "license";
-    } else if (res.capped || forcedNotice === "cap") {
+    if (res.capped || forcedNotice === "cap") {
       activeMultiFileNotice = "cap";
     } else {
-      activeMultiFileNotice = currentCapabilities.require_license ? "license" : null;
+      activeMultiFileNotice = null;
     }
     renderMultifileNotice();
     renderSelectedFiles();
@@ -2554,6 +2943,7 @@ function initSendView(client: RelayClient): void {
     lastQrSvg = null;
     lastMultiShareUrls = [];
     lastReceiptFileName = null;
+    lastReceiptBundleCount = null;
     if (uploadResultRows) uploadResultRows.textContent = "";
     if (uploadResultList) hide(uploadResultList);
     clearLastSentPassword();
@@ -2591,8 +2981,9 @@ function initSendView(client: RelayClient): void {
     sendAnotherMultiBtn.addEventListener("click", resetSendView);
   }
 
-  const finishSingleFileSuccess = (
-    file: File,
+  const finishSendSuccess = (
+    files: readonly File[],
+    totalPlaintextBytes: number,
     omitFilename: boolean,
     shareUrl: string,
     qrSvg: string,
@@ -2600,17 +2991,29 @@ function initSendView(client: RelayClient): void {
     activePassword: string | undefined
   ) => {
     lastDropExpiresAt = expiresAt;
-    lastReceiptFileName = omitFilename ? null : file.name;
+    if (files.length >= 2) {
+      lastReceiptBundleCount = files.length;
+      lastReceiptFileName = null;
+    } else {
+      lastReceiptBundleCount = null;
+      lastReceiptFileName = omitFilename ? null : files[0].name;
+    }
     shareUrlInput.value = shareUrl;
     lastQrSvg = qrSvg;
 
     if (receiptFileEl) {
-      receiptFileEl.textContent = omitFilename
-        ? t("send.receipt.unnamed")
-        : file.name;
+      if (files.length >= 2) {
+        receiptFileEl.textContent = t("send.receipt.bundle", {
+          count: files.length,
+        });
+      } else {
+        receiptFileEl.textContent = omitFilename
+          ? t("send.receipt.unnamed")
+          : files[0].name;
+      }
     }
     if (receiptSizeEl) {
-      receiptSizeEl.textContent = formatBytes(file.size);
+      receiptSizeEl.textContent = formatBytes(totalPlaintextBytes);
     }
     if (receiptExpiresRow && receiptExpiresEl) {
       if (expiresAt) {
@@ -2698,8 +3101,9 @@ function initSendView(client: RelayClient): void {
         return;
       }
       activeDropId = null;
-      finishSingleFileSuccess(
-        state.file,
+      finishSendSuccess(
+        state.files,
+        state.totalPlaintextBytes,
         state.omitFilename,
         outcome.shareUrl,
         outcome.qrSvg,
@@ -2952,125 +3356,55 @@ function initSendView(client: RelayClient): void {
 
     const omitFilename = Boolean(omitFilenameCheckbox?.checked);
 
-    if (files.length === 1) {
-      try {
-        const outcome = await sendFile(
-          client,
-          files[0],
-          abortController.signal,
-          (dropId) => {
-            activeDropId = dropId;
-          },
-          {
-            license: activeLicense,
-            ttlSecs: activeTtl,
-            capabilities: currentCapabilities,
-            password: activePassword,
-            allowPause: true,
-            omitFilename,
-          }
-        );
-
-        if (outcome.kind === "paused") {
-          enterPausedState(outcome.state);
-          return;
-        }
-        finishSingleFileSuccess(
-          files[0],
-          omitFilename,
-          outcome.shareUrl,
-          outcome.qrSvg,
-          outcome.expiresAt,
-          activePassword
-        );
-      } catch (err) {
-        if (err instanceof DOMException && err.name === "AbortError") {
-          progressLabel.textContent = t("progress.cancelled");
-        } else {
-          const ux = mapErrorToUx(err, "send");
-          showSendError(ux.title, ux.detail, ux.code);
-        }
-      } finally {
-        abortController = null;
-        if (!pausedUpload) {
-          hide(cancelBtn);
-          hide(sendWarning);
-          setFormLocked(false);
-        }
-      }
-      return;
-    }
-
-    // Multi-file sequential path (no pause/resume; independent per-file drops).
     try {
-      let lastExpiresAt: string | null = null;
-      for (let i = 0; i < files.length; i++) {
-        if (abortController.signal.aborted) break;
-        const file = files[i];
-        progressLabel.textContent = t("send.multifile.uploading_item", {
-          current: i + 1,
-          total: files.length,
-          name: file.name,
-        });
-        try {
-          const outcome = await sendFile(
-            client,
-            file,
-            abortController.signal,
-            (dropId) => {
-              activeDropId = dropId;
-            },
-            {
-              ttlSecs: activeTtl,
-              capabilities: currentCapabilities,
-              password: activePassword,
-              allowPause: false,
-              omitFilename,
-            }
-          );
-          if (outcome.kind === "completed") {
-            lastMultiShareUrls.push(outcome.shareUrl);
-            lastExpiresAt = outcome.expiresAt;
-            appendMultiResultRow(file, Boolean(activePassword), {
-              ok: true,
-              shareUrl: outcome.shareUrl,
-              qrSvg: outcome.qrSvg,
-            });
-          }
-        } catch (err) {
-          if (err instanceof DOMException && err.name === "AbortError") {
-            progressLabel.textContent = t("progress.cancelled");
-            break;
-          }
-          const ux = mapErrorToUx(err, "send");
-          appendMultiResultRow(file, Boolean(activePassword), {
-            ok: false,
-            title: ux.title,
-            detail: ux.detail,
-          });
+      const outcome = await sendFiles(
+        client,
+        files,
+        abortController.signal,
+        (dropId) => {
+          activeDropId = dropId;
+        },
+        {
+          license: activeLicense,
+          ttlSecs: activeTtl,
+          capabilities: currentCapabilities,
+          password: activePassword,
+          allowPause: true,
+          omitFilename,
         }
-      }
+      );
 
-      if (uploadResultList && uploadResultRows && uploadResultRows.childElementCount > 0) {
-        show(uploadResultList);
+      if (outcome.kind === "paused") {
+        enterPausedState(outcome.state);
+        return;
       }
-      if (copyAllLinksBtn) {
-        copyAllLinksBtn.disabled = lastMultiShareUrls.length === 0;
-      }
-      if (lastMultiShareUrls.length > 0) {
-        if (activePassword && multiPasswordWarning) {
-          lastSentPassword = activePassword;
-          show(multiPasswordWarning);
-        }
-        lastDropExpiresAt = lastExpiresAt;
-        showSendWarning(lastExpiresAt);
+      const totalPlaintextBytes = files.reduce((acc, f) => acc + f.size, 0);
+      finishSendSuccess(
+        files,
+        totalPlaintextBytes,
+        omitFilename,
+        outcome.shareUrl,
+        outcome.qrSvg,
+        outcome.expiresAt,
+        activePassword
+      );
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        progressLabel.textContent = t("progress.cancelled");
+      } else if (err instanceof BundleValidationError) {
+        hide(progressWrap);
+        showSendError(err.title, err.detail, err.code);
+      } else {
+        const ux = mapErrorToUx(err, "send");
+        showSendError(ux.title, ux.detail, ux.code);
       }
     } finally {
       abortController = null;
-      activeDropId = null;
-      hide(cancelBtn);
-      hide(sendWarning);
-      setFormLocked(false);
+      if (!pausedUpload) {
+        hide(cancelBtn);
+        hide(sendWarning);
+        setFormLocked(false);
+      }
     }
   });
 }
@@ -3093,7 +3427,78 @@ function initReceiveView(client: RelayClient): void {
   const textPreviewCopyBtn = document.getElementById(
     "text-preview-copy-btn"
   ) as HTMLButtonElement | null;
+  const bundleManifestEl = document.getElementById("bundle-manifest");
+  const bundleManifestSummaryEl = document.getElementById(
+    "bundle-manifest-summary"
+  );
+  const bundleDownloadAllBtn = document.getElementById(
+    "bundle-download-all-btn"
+  ) as HTMLButtonElement | null;
+  const bundleManifestTbody = document.getElementById("bundle-manifest-tbody");
   let decodedPreviewText: string | null = null;
+  let decryptedBundleFiles: DecryptedBundleFile[] = [];
+
+  const triggerBlobDownload = (blob: Blob, filename: string) => {
+    const objectUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = objectUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  };
+
+  const renderBundleManifest = (files: DecryptedBundleFile[]) => {
+    decryptedBundleFiles = files;
+    if (!bundleManifestEl || !bundleManifestTbody) return;
+    const totalSize = files.reduce((acc, f) => acc + f.size, 0);
+    if (bundleManifestSummaryEl) {
+      bundleManifestSummaryEl.textContent = t("receive.bundle.summary", {
+        count: files.length,
+        size: formatBytes(totalSize),
+      });
+    }
+    bundleManifestTbody.textContent = "";
+    for (const entry of files) {
+      const tr = document.createElement("tr");
+      const tdName = document.createElement("td");
+      tdName.className = "bundle-manifest__name";
+      tdName.textContent = entry.name;
+
+      const tdSize = document.createElement("td");
+      tdSize.className = "bundle-manifest__size";
+      tdSize.textContent = formatBytes(entry.size);
+
+      const tdAct = document.createElement("td");
+      tdAct.className = "bundle-manifest__action";
+      const dlBtn = document.createElement("button");
+      dlBtn.type = "button";
+      dlBtn.className = "btn btn--ghost btn--tiny";
+      dlBtn.dataset.i18n = "receive.bundle.download";
+      dlBtn.textContent = t("receive.bundle.download");
+      dlBtn.addEventListener("click", () => {
+        triggerBlobDownload(entry.blob, entry.name);
+      });
+      tdAct.appendChild(dlBtn);
+
+      tr.appendChild(tdName);
+      tr.appendChild(tdSize);
+      tr.appendChild(tdAct);
+      bundleManifestTbody.appendChild(tr);
+    }
+    show(bundleManifestEl);
+  };
+
+  if (bundleDownloadAllBtn) {
+    bundleDownloadAllBtn.addEventListener("click", () => {
+      decryptedBundleFiles.forEach((entry, idx) => {
+        setTimeout(() => {
+          triggerBlobDownload(entry.blob, entry.name);
+        }, idx * 150);
+      });
+    });
+  }
 
   if (viewAsTextBtn && textPreviewWrap && textPreviewContent) {
     viewAsTextBtn.addEventListener("click", () => {
@@ -3202,6 +3607,13 @@ function initReceiveView(client: RelayClient): void {
   onLangChangeCallbacks.push(() => {
     renderReceiveManifest();
     updateRelayStatusUI();
+    if (bundleManifestSummaryEl && decryptedBundleFiles.length > 0) {
+      const totalSize = decryptedBundleFiles.reduce((acc, f) => acc + f.size, 0);
+      bundleManifestSummaryEl.textContent = t("receive.bundle.summary", {
+        count: decryptedBundleFiles.length,
+        size: formatBytes(totalSize),
+      });
+    }
     if (pwInput && pwToggle) {
       const isText = pwInput.type === "text";
       pwToggle.textContent = isText
@@ -3317,6 +3729,9 @@ function initReceiveView(client: RelayClient): void {
       {
         hasFragmentFilename: parsed.filename !== null,
         userEditedFilename,
+        onBundleReady: (bundleFiles) => {
+          renderBundleManifest(bundleFiles);
+        },
       }
     );
     if (outcome === "cancelled") {

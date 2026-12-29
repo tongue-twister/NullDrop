@@ -233,6 +233,9 @@ enum Command {
         /// Wire format version to emit (default: v2 with encrypted metadata; v1 for legacy compat)
         #[arg(long, value_enum, default_value_t = WireFormat::V2)]
         wire_format: WireFormat,
+        /// Send each file as a separate independent drop (legacy behavior; incompatible with --license)
+        #[arg(long, conflicts_with = "stdin")]
+        separate: bool,
         /// Override chunks per batch request (capped at relay's max_batch_chunks)
         #[arg(long)]
         batch_size: Option<u32>,
@@ -525,6 +528,7 @@ fn main() -> ExitCode {
                 fresh,
                 no_name_in_url,
                 wire_format,
+                separate,
                 batch_size,
                 no_batch,
                 license,
@@ -545,6 +549,7 @@ fn main() -> ExitCode {
                     fresh,
                     no_name_in_url,
                     wire_format,
+                    separate,
                     batch_size,
                     no_batch,
                     license,

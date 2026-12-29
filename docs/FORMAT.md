@@ -424,12 +424,45 @@ unchanged except for the version byte (`0x02`) and HKDF info string.
   UTF-8 (`FormatError::MetadataInvalidUtf8`) and treats the bytes as
   opaque UTF-8; JSON parsing and filename sanitization happen in the CLI
   (`serde_json`) and Web (`JSON.parse`) clients.
-- JSON schema:
+- JSON schema (single-file drop):
   ```json
   {"filename": "<str>", "mime": "<str>"}
   ```
-  Both fields are optional. Receivers MUST run `sanitize_filename` on
-  `filename` before saving or displaying it.
+  Both fields are optional, and `kind` is omitted. Receivers MUST run
+  `sanitize_filename` on `filename` before saving or displaying it.
+- JSON schema (multi-file bundle, v2.1.0+):
+  ```json
+  {
+    "kind": "bundle",
+    "files": [
+      {"name": "<sanitized_filename>", "size": 123, "mime": "<optional>"}
+    ]
+  }
+  ```
+  Bundles reuse `version = 0x02` unchanged. The payload `file_bytes` is the
+  raw concatenation `file_0 || file_1 || ... || file_{N-1}` with
+  `original_len = sum(file_i.size)` and standard v2 PURB padding (§10.3).
+  Bundle validation rules:
+  - `kind` MUST equal `"bundle"`.
+  - `files` MUST be a non-empty array (`len >= 1`). Each entry MUST carry a
+    non-empty string `name` and an integer `size >= 0` (0-byte files are
+    permitted); `mime` is optional.
+  - Total size invariant: the checked sum of `entry.size` across all entries
+    MUST equal `original_len` (`StreamOpener::declared_len()`). Any mismatch
+    or `u64` overflow MUST cause the receiver to reject the stream before
+    writing or exposing any file.
+  - Filename validation: every `entry.name` MUST pass `sanitize_filename`
+    (flat filenames only; no directory separators, `..`, reserved names, or
+    control/NUL characters). Reject if any entry sanitizes to `None`/empty.
+  - Duplicate rejection: both senders and receivers MUST reject bundles where
+    any two sanitized filenames collide case-insensitively
+    (Unicode case-folding via `to_lowercase()` / `.toLowerCase()`).
+  - 4 KiB cap: senders MUST serialize the bundle metadata JSON and verify
+    `metadata_bytes.len() <= 4096` *before* creating a drop on the relay.
+  - Omit-filename mode (`--no-name-in-url` / web omit-filename): for bundles,
+    senders replace real filenames with synthetic names `file-01.bin`,
+    `file-02.bin`, ... so the manifest remains valid while omitting original
+    filenames from encrypted metadata.
 - Receiver validation: `8 + 4 + metadata_len + original_len` MUST NOT
   exceed the total decrypted plaintext length (else
   `FormatError::LengthPrefixInvalid`).

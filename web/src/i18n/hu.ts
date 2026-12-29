@@ -68,6 +68,7 @@ export const hu: Record<MessageKey, string> = {
   "send.receipt.size": "Méret",
   "send.receipt.expires": "Lejárat",
   "send.receipt.unnamed": "névtelen",
+  "send.receipt.bundle": "{count} fájl (csomag)",
 
   "split_url.sent_to_relay": "a relay-nek küldve",
   "split_url.never_sent": "soha nem jut el a relay-hez",
@@ -155,6 +156,15 @@ export const hu: Record<MessageKey, string> = {
   "receive.success.saved": "Fájl mentve. Ez a link mostantól érvénytelen.",
   "receive.success.saved_unconfirmed":
     "Fájl mentve. Az azonnali törlés nem erősíthető meg; a link lejár: {ts}.",
+  "receive.success.bundle_ready":
+    "Csomag visszafejtve ({count} fájl). Ez a link mostantól érvénytelen.",
+  "receive.success.bundle_ready_unconfirmed":
+    "Csomag visszafejtve ({count} fájl). Az azonnali törlés nem erősíthető meg; a link lejár: {ts}.",
+  "receive.bundle.summary": "{count} fájl, összesen {size}",
+  "receive.bundle.col_file": "Fájl",
+  "receive.bundle.col_size": "Méret",
+  "receive.bundle.download": "Letöltés",
+  "receive.bundle.download_all": "Összes letöltése",
   "receive.success.copy_hash_aria": "SHA-256 hash másolása",
   "receive.view_as_text": "Megtekintés szövegként",
   "receive.text_preview.copy": "Szöveg másolása",
@@ -230,6 +240,19 @@ export const hu: Record<MessageKey, string> = {
   "error.text_empty": "Először írj be szöveget a titkosításhoz.",
   "error.text_too_large":
     "A szöveg túl nagy ({size}). Használj fájlt helyette, vagy emeld a relay méretkorlátját.",
+  "error.bundle_invalid_filename": "Érvénytelen fájlnév a csomagban: {name}",
+  "error.bundle_invalid_filename_detail":
+    "Nevezd át a fájlt érvényes, nem üres fájlnévre, fenntartott nevek és tiltott karakterek nélkül.",
+  "error.bundle_duplicate_filename": "Duplikált fájlnév a csomagban: {name}",
+  "error.bundle_duplicate_filename_detail":
+    "A csomagban minden fájlnak egyedi névvel kell rendelkeznie (kis- és nagybetűtől függetlenül).",
+  "error.bundle_metadata_too_large":
+    "A csomag metaadata meghaladja a 4 KiB-os korlátot; küldj kevesebb fájlt vagy rövidebb fájlneveket.",
+  "error.bundle_metadata_too_large_detail":
+    "Csökkentsd a fájlok számát vagy rövidítsd a fájlneveket, majd próbáld újra.",
+  "error.bundle_invalid_manifest": "A csomag jegyzéke érvénytelen vagy sérült.",
+  "error.bundle_invalid_manifest_detail":
+    "A visszafejtett csomag metaadata megbukott az ellenőrzésen. Egyetlen fájl sem lett kiadva.",
 
   "footer.a3_label": "Fenyegetési modell figyelmeztetés (A3):",
   "footer.a3_text":

@@ -242,6 +242,11 @@ impl WasmStreamOpener {
             .and_then(|b| std::str::from_utf8(b).ok())
             .map(ToString::to_string)
     }
+
+    #[wasm_bindgen(js_name = declaredLen)]
+    pub fn declared_len(&self) -> Option<f64> {
+        self.inner.declared_len().map(|n| n as f64)
+    }
 }
 
 /// Incremental streaming SHA-256 hasher for O(chunk) memory verification in the browser.

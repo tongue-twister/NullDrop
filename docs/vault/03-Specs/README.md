@@ -10,10 +10,11 @@ tags:
 Specs in `docs/vault/03-Specs/` are authored by the **NullDrop Advisor** (`.agents/skills/nulldrop-advisor/SKILL.md`) during Preflight before any application code is written.
 
 ## Active Specs
-*(None yet — next up: `v2.1` Multi-file Bundles & Package Managers after `v2.0.0` polish.)*
+*(None currently active — start a new preflight with `nulldrop-advisor`.)*
 
 ## Completed Specs
-*(Phases 00–17 live in `harness/phase-00-foundation.md` through `harness/phase-17-metadata.md`.)*
+- [[03-Specs/v2-1-multi-file-bundles|v2.1 — Multi-File Bundles & cargo-binstall Metadata]] (`status: done`, Phase 18)
+- *(Phases 00–17 live in `harness/phase-00-foundation.md` through `harness/phase-17-metadata.md`.)*
 
 ---
 

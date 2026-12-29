@@ -11,7 +11,7 @@ tags:
 > **Read order for agents:** Start here (`00-Index.md`) and [[05-Now]], then pull only the 1–3 notes relevant to your task. Normative specs live in `docs/THREAT_MODEL.md`, `docs/FORMAT.md`, and `docs/API.md` (never duplicate them here).
 
 ## Current State
-- [[05-Now]] — Rolling `< 40`-line status: shipped baseline (`v2.0.0`), open tech debt, and next 3 priorities.
+- [[05-Now]] — Rolling `< 40`-line status: shipped baseline (`v2.1.0`), open tech debt, and next 3 priorities.
 
 ## 01 — Architecture
 - [[01-Architecture/System-Overview|System Overview]] — Crate DAG (`crypto`, `relay`, `cli`, `license`, `loadtest`), vanilla TS + WASM web client, blind-relay boundaries, and wire format v1/v2 summary.
@@ -21,9 +21,11 @@ tags:
 - [[02-ADRs/ADR-002-Blind-Relay-and-Batching|ADR-002: Blind Relay & Batching]] — `axum` + SQLite, state machine, sliding grace, 64-chunk batching, adaptive PoW.
 - [[02-ADRs/ADR-003-Single-Binary-and-Web-UI|ADR-003: Single Binary & Web UI]] — Embedded single-binary distribution, vanilla TS + WASM, paper manifest UI, text mode & Diceware.
 - [[02-ADRs/ADR-004-Tor-Licenses-Admin-Passwords|ADR-004: Tor, Licenses, Admin & Passwords]] — Fail-closed `socks5h://`, Ed25519 single-use licenses, `/admin/*` auth, `#p1.` Argon2id unwrap-before-claim.
+- [[02-ADRs/ADR-005-Multi-File-Bundles|ADR-005: Multi-File Bundles]] — Raw concatenated v2 stream + encrypted `kind: "bundle"` metadata manifest, flat sanitized filenames, 1 link / 1 license.
 
 ## 03 — Active Specs
 - [[03-Specs/README|Specs Index & Template]] — Spec authoring rules, lifecycle statuses, and active feature specs.
+- [[03-Specs/v2-1-multi-file-bundles|v2.1 Multi-File Bundles Spec]] — Completed Phase 18 spec (1 link, 1 drop, 1 license + `cargo-binstall` metadata).
 
 ## 04 — Gotchas
 - [[04-Gotchas/Engineering-Gotchas|Engineering Gotchas]] — Windows PowerShell, CI/Docker, Browser/WASM, SQLite/axum, Crypto, and Packaging traps.

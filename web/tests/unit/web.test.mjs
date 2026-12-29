@@ -902,14 +902,12 @@ describe("v1.11.0 multi-file selection and pause helpers", () => {
     assert.equal(res.licenseForcedSingle, false);
   });
 
-  it("forces single file when license is required or provided", () => {
+  it("allows multi-file bundle selection even when license is required or provided (v2.1.0)", () => {
     const res = mainMod.selectFilesWithRules(makeFakeFiles(3), true);
-    assert.equal(res.files.length, 1);
-    assert.equal(res.files[0].name, "file-1.bin");
-    assert.equal(res.licenseForcedSingle, true);
+    assert.equal(res.files.length, 3);
+    assert.equal(res.licenseForcedSingle, false);
     assert.equal(res.capped, false);
 
-    // Single file with license does not trigger licenseForcedSingle notice
     const single = mainMod.selectFilesWithRules(makeFakeFiles(1), true);
     assert.equal(single.files.length, 1);
     assert.equal(single.licenseForcedSingle, false);
@@ -1050,5 +1048,204 @@ describe("v1.14.0 text mode, diceware generator, and text preview", () => {
     );
     assert.equal(ux.code, "version");
     assert.ok(ux.detail.toLowerCase().includes("update"));
+  });
+});
+
+describe("v2.1.0 multi-file bundles", () => {
+  it("serializes valid bundle metadata JSON with optional mime and 0-byte files", () => {
+    const { metadataJson, manifest, totalSize } = mainMod.buildBundleMetadataJson(
+      [
+        { name: "report.pdf", size: 1024, type: "application/pdf" },
+        { name: "empty.txt", size: 0, type: "" },
+        { name: "notes.txt", size: 512, type: "text/plain" },
+      ],
+      false
+    );
+    assert.equal(totalSize, 1536);
+    assert.deepEqual(JSON.parse(metadataJson), {
+      kind: "bundle",
+      files: [
+        { name: "report.pdf", size: 1024, mime: "application/pdf" },
+        { name: "empty.txt", size: 0 },
+        { name: "notes.txt", size: 512, mime: "text/plain" },
+      ],
+    });
+    assert.deepEqual(manifest, JSON.parse(metadataJson));
+  });
+
+  it("replaces real filenames with synthetic file-01.bin.. when omitFilename is true", () => {
+    const { metadataJson, totalSize } = mainMod.buildBundleMetadataJson(
+      [
+        { name: "secret-a.pdf", size: 10, type: "application/pdf" },
+        { name: "secret-b.txt", size: 20, type: "text/plain" },
+      ],
+      true
+    );
+    assert.equal(totalSize, 30);
+    assert.equal(metadataJson.includes("secret-a"), false);
+    assert.equal(metadataJson.includes("secret-b"), false);
+    assert.deepEqual(JSON.parse(metadataJson), {
+      kind: "bundle",
+      files: [
+        { name: "file-01.bin", size: 10 },
+        { name: "file-02.bin", size: 20 },
+      ],
+    });
+  });
+
+  it("rejects case-insensitive duplicate filenames on send", () => {
+    assert.throws(
+      () =>
+        mainMod.buildBundleMetadataJson([
+          { name: "Report.pdf", size: 10 },
+          { name: "report.pdf", size: 20 },
+        ]),
+      (err) => err.code === "duplicate_filename"
+    );
+  });
+
+  it("rejects invalid/reserved filenames on send", () => {
+    assert.throws(
+      () =>
+        mainMod.buildBundleMetadataJson([
+          { name: "good.txt", size: 10 },
+          { name: "CON.txt", size: 20 },
+        ]),
+      (err) => err.code === "invalid_filename"
+    );
+  });
+
+  it("rejects bundle metadata exceeding 4096 UTF-8 bytes", () => {
+    const manyFiles = Array.from({ length: 45 }, (_, i) => ({
+      name: `${"a".repeat(85)}-${String(i).padStart(2, "0")}.txt`,
+      size: 1,
+      type: "application/octet-stream",
+    }));
+    assert.throws(
+      () => mainMod.buildBundleMetadataJson(manyFiles),
+      (err) =>
+        err.code === "metadata_too_large" &&
+        err.title.toLowerCase().includes("4 kib")
+    );
+  });
+
+  it("parseV2Metadata validates valid bundle manifest and rejects traversal, duplicates, and size-sum mismatch", () => {
+    const validJson = JSON.stringify({
+      kind: "bundle",
+      files: [
+        { name: "a.txt", size: 5, mime: "text/plain" },
+        { name: "zero.bin", size: 0 },
+        { name: "b.bin", size: 7 },
+      ],
+    });
+    const parsed = mainMod.parseV2Metadata(validJson, 12);
+    assert.equal(parsed.kind, "bundle");
+    assert.equal(parsed.manifest.files.length, 3);
+
+    // Size-sum mismatch
+    assert.throws(
+      () => mainMod.parseV2Metadata(validJson, 13),
+      (err) => err.code === "invalid_manifest"
+    );
+
+    // Missing declaredLen
+    assert.throws(
+      () => mainMod.parseV2Metadata(validJson, undefined),
+      (err) => err.code === "invalid_manifest"
+    );
+
+    // Empty files array
+    assert.throws(
+      () => mainMod.parseV2Metadata(JSON.stringify({ kind: "bundle", files: [] }), 0),
+      (err) => err.code === "invalid_manifest"
+    );
+
+    // Path traversal rejected strictly
+    assert.throws(
+      () =>
+        mainMod.parseV2Metadata(
+          JSON.stringify({
+            kind: "bundle",
+            files: [{ name: "../evil.txt", size: 5 }],
+          }),
+          5
+        ),
+      (err) => err.code === "invalid_manifest"
+    );
+    assert.throws(
+      () =>
+        mainMod.parseV2Metadata(
+          JSON.stringify({
+            kind: "bundle",
+            files: [{ name: "sub/evil.txt", size: 5 }],
+          }),
+          5
+        ),
+      (err) => err.code === "invalid_manifest"
+    );
+
+    // Windows reserved name rejected
+    assert.throws(
+      () =>
+        mainMod.parseV2Metadata(
+          JSON.stringify({
+            kind: "bundle",
+            files: [{ name: "NUL.txt", size: 5 }],
+          }),
+          5
+        ),
+      (err) => err.code === "invalid_manifest"
+    );
+
+    // Case-insensitive duplicate rejected
+    assert.throws(
+      () =>
+        mainMod.parseV2Metadata(
+          JSON.stringify({
+            kind: "bundle",
+            files: [
+              { name: "Dup.txt", size: 2 },
+              { name: "dup.txt", size: 3 },
+            ],
+          }),
+          5
+        ),
+      (err) => err.code === "invalid_manifest"
+    );
+  });
+
+  it("sliceBundleBlobs slices decrypted chunks into per-file Blobs including 0-byte files and forces application/octet-stream", async () => {
+    const manifest = {
+      kind: "bundle",
+      files: [
+        { name: "first.txt", size: 5, mime: "text/html" },
+        { name: "empty.bin", size: 0 },
+        { name: "second.txt", size: 6, mime: "text/plain" },
+      ],
+    };
+    const chunkA = new TextEncoder().encode("hell");
+    const chunkB = new TextEncoder().encode("oWORLD!");
+    const blobs = mainMod.sliceBundleBlobs([chunkA, chunkB], manifest);
+    assert.equal(blobs.length, 3);
+    assert.equal(blobs[0].blob.type, "application/octet-stream");
+    assert.equal(blobs[1].blob.type, "application/octet-stream");
+    assert.equal(blobs[2].blob.type, "application/octet-stream");
+    assert.equal(await blobs[0].blob.text(), "hello");
+    assert.equal(blobs[1].blob.size, 0);
+    assert.equal(await blobs[2].blob.text(), "WORLD!");
+
+    // Rejects total length mismatch
+    assert.throws(
+      () => mainMod.sliceBundleBlobs([chunkA], manifest),
+      (err) => err.code === "invalid_manifest"
+    );
+  });
+
+  it("readConcatSlice reads across multiple File boundaries and 0-byte files", async () => {
+    const f1 = new File(["abc"], "a.txt");
+    const f2 = new File([], "empty.txt");
+    const f3 = new File(["defgh"], "b.txt");
+    const slice = await mainMod.readConcatSlice([f1, f2, f3], 1, 5);
+    assert.equal(new TextDecoder().decode(slice), "bcdef");
   });
 });

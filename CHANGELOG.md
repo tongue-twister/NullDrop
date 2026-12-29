@@ -5,6 +5,50 @@ All notable changes to NullDrop are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-29
+
+### Added
+- Multi-file bundles (1 link, 1 drop, 1 single-use license) using wire format
+  `v2` encrypted metadata (`{"kind":"bundle","files":[...]}`) and a raw
+  concatenated payload (`file_0 || ... || file_{N-1}`) with zero new
+  dependencies and zero relay changes (`docs/FORMAT.md §10.2`).
+- CLI: `--separate` flag on `send` to opt into legacy independent per-file
+  drops when sending multiple files; `ConcatReader` zero-copy streaming upload
+  and bundle-aware upload/download resume; optional `bundle_files` field in
+  `--json` output.
+- CLI: `[package.metadata.binstall]` metadata in `crates/cli/Cargo.toml` for
+  `cargo binstall nulldrop-cli`.
+- Crypto WASM: `WasmStreamOpener::declared_len()` read-only getter for
+  verifying bundle manifest total size against `original_len`.
+- Web UI: multi-file bundle send (`2..=20` files streamed sequentially into
+  `WasmStreamSealerV2`, compatible with a single license) and receive bundle
+  manifest table with per-file **Download** and **Download all** buttons.
+
+### Changed
+- CLI `send` (with default `--wire-format v2`) and Web send now bundle `2+`
+  files into a single drop by default instead of creating N separate drops.
+- CLI `receive` extracts bundles into `./nulldrop-<drop_id_8>/` by default (or
+  `-o <dir>`), refusing non-empty target directories without `--force` and
+  rejecting `-o -`.
+- `--no-name-in-url` / web omit-filename mode on bundles substitutes synthetic
+  filenames (`file-01.bin`, `file-02.bin`, ...) inside encrypted metadata.
+
+### Security
+- Bundle metadata is strictly validated on both send and receive: `kind ==
+  "bundle"`, non-empty `files`, `size >= 0`, checked `sum(size) ==
+  original_len`, flat `sanitize_filename` per entry, case-insensitive
+  duplicate rejection (`to_ascii_lowercase()`), and 4 KiB cap checked before
+  drop creation.
+- CLI bundle extraction streams every file to an owner-only (`0600`) `.part`
+  file, renames all files only after `final_flag = 1` authenticates, and
+  unlinks all `.part` files (plus any newly created directory) on any
+  `FormatError`.
+- Web bundle manifest renders all filenames via `.textContent` only (no
+  `innerHTML`, zero browser storage).
+- Wire format version (`0x02`), `crates/crypto/src/format.rs`, `crates/relay/`,
+  `crates/license/`, `docs/FORMAT.md §9`, and `web/package-lock.json`
+  untouched. No new dependencies; `Cargo.lock` workspace version bump only.
+
 ## [2.0.0] - 2026-12-27
 
 ### Added
