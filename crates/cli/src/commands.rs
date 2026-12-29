@@ -5,6 +5,8 @@ use std::fs::{self, File};
 use std::io::{self, IsTerminal, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -20,7 +22,7 @@ use time::OffsetDateTime;
 use zeroize::Zeroizing;
 
 use crate::error::CliError;
-use crate::http::{PutChunkBatchOutcome, PutChunkOutcome, RelayHttpClient};
+use crate::http::{GetChunkResponse, PutChunkBatchOutcome, PutChunkOutcome, RelayHttpClient};
 
 const STATE_WRITE_CHUNK_INTERVAL: u32 = 64;
 const STATE_WRITE_TIME_INTERVAL: Duration = Duration::from_secs(5);
@@ -1163,7 +1165,57 @@ struct UploadLoopParams<'a, S: PayloadSource> {
     interrupted: &'a AtomicBool,
 }
 
-fn upload_stream_chunks<S: PayloadSource>(p: &mut UploadLoopParams<'_, S>) -> Result<(), CliError> {
+struct SealedBatch {
+    start_idx: u32,
+    count: u32,
+    is_final: bool,
+    body: Vec<u8>,
+    wire_bytes: u64,
+    next_chunk_index: u32,
+}
+
+fn seal_next_batch<S: PayloadSource>(
+    source: &mut S,
+    sealer: &mut StreamSealer,
+    batch_size: u32,
+    total_chunks: u32,
+) -> Result<SealedBatch, CliError> {
+    let start_idx = sealer.current_chunk_index();
+    let count = batch_size.min(total_chunks - start_idx);
+    let is_final = start_idx + count == total_chunks;
+
+    let mut batch_body = Vec::with_capacity((count as usize) * (4 + 65_552) + HEADER_LEN);
+    let mut batch_wire_bytes: u64 = 0;
+    for _ in 0..count {
+        let need = sealer.next_plaintext_needed();
+        let mut slice_buf = Zeroizing::new(vec![0u8; need]);
+        if need > 0 {
+            source.read_exact_bytes(&mut slice_buf)?;
+        }
+        let (wire_chunk, _) = sealer
+            .seal_next_chunk(&slice_buf)
+            .map_err(CliError::from_format_error)?;
+        drop(slice_buf);
+        let len_u32 = u32::try_from(wire_chunk.len())
+            .map_err(|_| CliError::General("chunk length overflow".to_string()))?;
+        batch_body.extend_from_slice(&len_u32.to_be_bytes());
+        batch_body.extend_from_slice(&wire_chunk);
+        batch_wire_bytes = batch_wire_bytes.saturating_add(wire_chunk.len() as u64);
+    }
+
+    Ok(SealedBatch {
+        start_idx,
+        count,
+        is_final,
+        body: batch_body,
+        wire_bytes: batch_wire_bytes,
+        next_chunk_index: sealer.current_chunk_index(),
+    })
+}
+
+fn upload_stream_chunks<S: PayloadSource + Send>(
+    p: &mut UploadLoopParams<'_, S>,
+) -> Result<(), CliError> {
     let total_wire_bytes = p.sealer.total_wire_bytes();
     let total_chunks = p.sealer.total_chunks();
     let progress = ProgressBar::new("Uploading", total_wire_bytes, p.opts.json);
@@ -1332,7 +1384,9 @@ fn upload_stream_chunks<S: PayloadSource>(p: &mut UploadLoopParams<'_, S>) -> Re
             }
         }
     } else {
-        while !p.sealer.is_done() {
+        // Step A: Run the first resumed batch synchronously so 409 OutOfOrder seek
+        // recovery stays deterministic and zero-waste before entering the pipeline.
+        while !p.sealer.is_done() && first_resumed_chunk {
             if p.interrupted.load(Ordering::SeqCst) {
                 if chunks_since_state_write > 0 {
                     if let (Some(dir), Some(st)) = (p.state_dir, p.upload_state_opt.as_ref()) {
@@ -1343,52 +1397,23 @@ fn upload_stream_chunks<S: PayloadSource>(p: &mut UploadLoopParams<'_, S>) -> Re
                 return Err(CliError::Interrupted);
             }
 
-            let start_idx = p.sealer.current_chunk_index();
-            let count = batch_size.min(total_chunks - start_idx);
-            let is_final = start_idx + count == total_chunks;
-
-            let mut batch_body = Vec::with_capacity((count as usize) * (4 + 65_552) + HEADER_LEN);
-            let mut batch_wire_bytes: u64 = 0;
-            for _ in 0..count {
-                let need = p.sealer.next_plaintext_needed();
-                let mut slice_buf = Zeroizing::new(vec![0u8; need]);
-                if need > 0 {
-                    if let Err(e) = p.source.read_exact_bytes(&mut slice_buf) {
-                        if let Some(dir) = p.state_dir {
-                            remove_state(dir, p.state_key);
-                        }
-                        progress.finish();
-                        return Err(e);
+            let batch = match seal_next_batch(p.source, p.sealer, batch_size, total_chunks) {
+                Ok(b) => b,
+                Err(e) => {
+                    if let Some(dir) = p.state_dir {
+                        remove_state(dir, p.state_key);
                     }
+                    progress.finish();
+                    return Err(e);
                 }
-                let (wire_chunk, _) = match p
-                    .sealer
-                    .seal_next_chunk(&slice_buf)
-                    .map_err(CliError::from_format_error)
-                {
-                    Ok(v) => v,
-                    Err(e) => {
-                        if let Some(dir) = p.state_dir {
-                            remove_state(dir, p.state_key);
-                        }
-                        progress.finish();
-                        return Err(e);
-                    }
-                };
-                drop(slice_buf);
-                let len_u32 = u32::try_from(wire_chunk.len())
-                    .map_err(|_| CliError::General("chunk length overflow".to_string()))?;
-                batch_body.extend_from_slice(&len_u32.to_be_bytes());
-                batch_body.extend_from_slice(&wire_chunk);
-                batch_wire_bytes = batch_wire_bytes.saturating_add(wire_chunk.len() as u64);
-            }
+            };
 
             match p.client.batch_put_chunks(
                 p.drop_id,
-                start_idx,
-                count,
-                &batch_body,
-                is_final,
+                batch.start_idx,
+                batch.count,
+                &batch.body,
+                batch.is_final,
                 p.interrupted,
             ) {
                 Ok(PutChunkBatchOutcome::Ok(put_resp)) => {
@@ -1396,12 +1421,13 @@ fn upload_stream_chunks<S: PayloadSource>(p: &mut UploadLoopParams<'_, S>) -> Re
                     if let Some(exp) = put_resp.expires_at {
                         *p.drop_expires_at = Some(exp);
                     }
-                    acked_wire_bytes = acked_wire_bytes.saturating_add(batch_wire_bytes);
+                    acked_wire_bytes = acked_wire_bytes.saturating_add(batch.wire_bytes);
                     progress.update(acked_wire_bytes);
 
                     if let (Some(dir), Some(st)) = (p.state_dir, p.upload_state_opt.as_mut()) {
-                        st.next_chunk_index = p.sealer.current_chunk_index();
-                        chunks_since_state_write = chunks_since_state_write.saturating_add(count);
+                        st.next_chunk_index = batch.next_chunk_index;
+                        chunks_since_state_write =
+                            chunks_since_state_write.saturating_add(batch.count);
                         if chunks_since_state_write >= STATE_WRITE_CHUNK_INTERVAL
                             || last_state_write.elapsed() >= STATE_WRITE_TIME_INTERVAL
                         {
@@ -1413,10 +1439,10 @@ fn upload_stream_chunks<S: PayloadSource>(p: &mut UploadLoopParams<'_, S>) -> Re
                 }
                 Ok(PutChunkBatchOutcome::OutOfOrder {
                     expected_index: Some(exp),
-                    retried,
-                }) if exp == start_idx + count && (retried || first_resumed_chunk) => {
+                    ..
+                }) if exp == batch.start_idx + batch.count => {
                     first_resumed_chunk = false;
-                    acked_wire_bytes = acked_wire_bytes.saturating_add(batch_wire_bytes);
+                    acked_wire_bytes = acked_wire_bytes.saturating_add(batch.wire_bytes);
                     progress.update(acked_wire_bytes);
                     if let (Some(dir), Some(st)) = (p.state_dir, p.upload_state_opt.as_mut()) {
                         st.next_chunk_index = exp;
@@ -1425,12 +1451,10 @@ fn upload_stream_chunks<S: PayloadSource>(p: &mut UploadLoopParams<'_, S>) -> Re
                         last_state_write = Instant::now();
                     }
                 }
-                Ok(PutChunkBatchOutcome::OutOfOrder { expected_index, .. })
-                    if first_resumed_chunk =>
-                {
+                Ok(PutChunkBatchOutcome::OutOfOrder { expected_index, .. }) => {
                     first_resumed_chunk = false;
                     let target_idx = match expected_index {
-                        Some(exp) if exp > start_idx && exp <= total_chunks => exp,
+                        Some(exp) if exp > batch.start_idx && exp <= total_chunks => exp,
                         _ => {
                             if let Some(dir) = p.state_dir {
                                 remove_state(dir, p.state_key);
@@ -1444,7 +1468,8 @@ fn upload_stream_chunks<S: PayloadSource>(p: &mut UploadLoopParams<'_, S>) -> Re
                         }
                     };
                     if target_idx == total_chunks {
-                        break;
+                        progress.finish();
+                        return Ok(());
                     }
                     let salt = p.sealer.salt();
                     let nonce_prefix = p.sealer.nonce_prefix();
@@ -1472,29 +1497,15 @@ fn upload_stream_chunks<S: PayloadSource>(p: &mut UploadLoopParams<'_, S>) -> Re
                         chunks_since_state_write = 0;
                         last_state_write = Instant::now();
                     }
-                    continue;
                 }
-                Ok(PutChunkBatchOutcome::OutOfOrder { .. }) => {
-                    if let Some(dir) = p.state_dir {
-                        remove_state(dir, p.state_key);
-                    }
-                    progress.finish();
-                    return Err(CliError::from_relay_status(
-                        409,
-                        "CHUNK_OUT_OF_ORDER".to_string(),
-                        "chunk index out of order".to_string(),
-                    ));
-                }
-                Ok(PutChunkBatchOutcome::DropFinalized {
-                    expires_at,
-                    retried,
-                }) if is_final && (retried || first_resumed_chunk) => {
+                Ok(PutChunkBatchOutcome::DropFinalized { expires_at, .. }) if batch.is_final => {
                     if let Some(exp) = expires_at {
                         *p.drop_expires_at = Some(exp);
                     }
-                    acked_wire_bytes = acked_wire_bytes.saturating_add(batch_wire_bytes);
+                    acked_wire_bytes = acked_wire_bytes.saturating_add(batch.wire_bytes);
                     progress.update(acked_wire_bytes);
-                    break;
+                    progress.finish();
+                    return Ok(());
                 }
                 Ok(PutChunkBatchOutcome::DropFinalized { .. }) => {
                     if let Some(dir) = p.state_dir {
@@ -1517,6 +1528,304 @@ fn upload_stream_chunks<S: PayloadSource>(p: &mut UploadLoopParams<'_, S>) -> Re
                             let _ = write_state_atomic(dir, p.state_key, st);
                         }
                     }
+                    progress.finish();
+                    return Err(err);
+                }
+            }
+        }
+
+        // Step B: Remaining batches. Bypass threading when <= 1 batch remains.
+        if !p.sealer.is_done() {
+            let remaining_chunks = total_chunks.saturating_sub(p.sealer.current_chunk_index());
+            if remaining_chunks <= batch_size {
+                if p.interrupted.load(Ordering::SeqCst) {
+                    if chunks_since_state_write > 0 {
+                        if let (Some(dir), Some(st)) = (p.state_dir, p.upload_state_opt.as_ref()) {
+                            let _ = write_state_atomic(dir, p.state_key, st);
+                        }
+                    }
+                    progress.finish();
+                    return Err(CliError::Interrupted);
+                }
+                let batch = match seal_next_batch(p.source, p.sealer, batch_size, total_chunks) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        if let Some(dir) = p.state_dir {
+                            remove_state(dir, p.state_key);
+                        }
+                        progress.finish();
+                        return Err(e);
+                    }
+                };
+                match p.client.batch_put_chunks(
+                    p.drop_id,
+                    batch.start_idx,
+                    batch.count,
+                    &batch.body,
+                    batch.is_final,
+                    p.interrupted,
+                ) {
+                    Ok(PutChunkBatchOutcome::Ok(put_resp)) => {
+                        if let Some(exp) = put_resp.expires_at {
+                            *p.drop_expires_at = Some(exp);
+                        }
+                        acked_wire_bytes = acked_wire_bytes.saturating_add(batch.wire_bytes);
+                        progress.update(acked_wire_bytes);
+                        if let (Some(dir), Some(st)) = (p.state_dir, p.upload_state_opt.as_mut()) {
+                            st.next_chunk_index = batch.next_chunk_index;
+                            chunks_since_state_write =
+                                chunks_since_state_write.saturating_add(batch.count);
+                            if chunks_since_state_write >= STATE_WRITE_CHUNK_INTERVAL
+                                || last_state_write.elapsed() >= STATE_WRITE_TIME_INTERVAL
+                            {
+                                write_state_atomic(dir, p.state_key, st)?;
+                            }
+                        }
+                    }
+                    Ok(PutChunkBatchOutcome::OutOfOrder {
+                        expected_index: Some(exp),
+                        retried: true,
+                    }) if exp == batch.start_idx + batch.count => {
+                        acked_wire_bytes = acked_wire_bytes.saturating_add(batch.wire_bytes);
+                        progress.update(acked_wire_bytes);
+                        if let (Some(dir), Some(st)) = (p.state_dir, p.upload_state_opt.as_mut()) {
+                            st.next_chunk_index = exp;
+                            write_state_atomic(dir, p.state_key, st)?;
+                        }
+                    }
+                    Ok(PutChunkBatchOutcome::OutOfOrder { .. }) => {
+                        if let Some(dir) = p.state_dir {
+                            remove_state(dir, p.state_key);
+                        }
+                        progress.finish();
+                        return Err(CliError::from_relay_status(
+                            409,
+                            "CHUNK_OUT_OF_ORDER".to_string(),
+                            "chunk index out of order".to_string(),
+                        ));
+                    }
+                    Ok(PutChunkBatchOutcome::DropFinalized {
+                        expires_at,
+                        retried: true,
+                    }) if batch.is_final => {
+                        if let Some(exp) = expires_at {
+                            *p.drop_expires_at = Some(exp);
+                        }
+                        acked_wire_bytes = acked_wire_bytes.saturating_add(batch.wire_bytes);
+                        progress.update(acked_wire_bytes);
+                    }
+                    Ok(PutChunkBatchOutcome::DropFinalized { .. }) => {
+                        if let Some(dir) = p.state_dir {
+                            remove_state(dir, p.state_key);
+                        }
+                        progress.finish();
+                        return Err(CliError::from_relay_status(
+                            409,
+                            "DROP_FINALIZED".to_string(),
+                            "drop is already finalized".to_string(),
+                        ));
+                    }
+                    Err(err) => {
+                        if is_unrecoverable_upload_error(&err) {
+                            if let Some(dir) = p.state_dir {
+                                remove_state(dir, p.state_key);
+                            }
+                        } else if chunks_since_state_write > 0 {
+                            if let (Some(dir), Some(st)) =
+                                (p.state_dir, p.upload_state_opt.as_ref())
+                            {
+                                let _ = write_state_atomic(dir, p.state_key, st);
+                            }
+                        }
+                        progress.finish();
+                        return Err(err);
+                    }
+                }
+            } else {
+                // Bounded 1-deep pipeline: producer thread reads & seals batch N+1
+                // while main thread uploads batch N sequentially.
+                let stop_flag = AtomicBool::new(false);
+                let mut completed_final = false;
+                let pipeline_res: Result<(), CliError> = thread::scope(|scope| {
+                    let (tx, rx) = mpsc::sync_channel::<Result<SealedBatch, CliError>>(1);
+                    let sealer = &mut *p.sealer;
+                    let source = &mut *p.source;
+                    let interrupted = p.interrupted;
+                    let stop_ref = &stop_flag;
+
+                    scope.spawn(move || {
+                        while !sealer.is_done() {
+                            if stop_ref.load(Ordering::SeqCst) || interrupted.load(Ordering::SeqCst)
+                            {
+                                break;
+                            }
+                            let res = seal_next_batch(source, sealer, batch_size, total_chunks);
+                            let is_err = res.is_err();
+                            if tx.send(res).is_err() || is_err {
+                                break;
+                            }
+                        }
+                    });
+
+                    while let Ok(item) = rx.recv() {
+                        if p.interrupted.load(Ordering::SeqCst) {
+                            stop_flag.store(true, Ordering::SeqCst);
+                            drop(rx);
+                            if chunks_since_state_write > 0 {
+                                if let (Some(dir), Some(st)) =
+                                    (p.state_dir, p.upload_state_opt.as_ref())
+                                {
+                                    let _ = write_state_atomic(dir, p.state_key, st);
+                                }
+                            }
+                            return Err(CliError::Interrupted);
+                        }
+
+                        let batch = match item {
+                            Ok(b) => b,
+                            Err(err) => {
+                                stop_flag.store(true, Ordering::SeqCst);
+                                drop(rx);
+                                if let Some(dir) = p.state_dir {
+                                    remove_state(dir, p.state_key);
+                                }
+                                return Err(err);
+                            }
+                        };
+
+                        match p.client.batch_put_chunks(
+                            p.drop_id,
+                            batch.start_idx,
+                            batch.count,
+                            &batch.body,
+                            batch.is_final,
+                            p.interrupted,
+                        ) {
+                            Ok(PutChunkBatchOutcome::Ok(put_resp)) => {
+                                if let Some(exp) = put_resp.expires_at {
+                                    *p.drop_expires_at = Some(exp);
+                                }
+                                acked_wire_bytes =
+                                    acked_wire_bytes.saturating_add(batch.wire_bytes);
+                                progress.update(acked_wire_bytes);
+
+                                if let (Some(dir), Some(st)) =
+                                    (p.state_dir, p.upload_state_opt.as_mut())
+                                {
+                                    st.next_chunk_index = batch.next_chunk_index;
+                                    chunks_since_state_write =
+                                        chunks_since_state_write.saturating_add(batch.count);
+                                    if chunks_since_state_write >= STATE_WRITE_CHUNK_INTERVAL
+                                        || last_state_write.elapsed() >= STATE_WRITE_TIME_INTERVAL
+                                    {
+                                        if let Err(e) = write_state_atomic(dir, p.state_key, st) {
+                                            stop_flag.store(true, Ordering::SeqCst);
+                                            drop(rx);
+                                            return Err(e);
+                                        }
+                                        chunks_since_state_write = 0;
+                                        last_state_write = Instant::now();
+                                    }
+                                }
+                                if batch.is_final {
+                                    completed_final = true;
+                                }
+                            }
+                            Ok(PutChunkBatchOutcome::OutOfOrder {
+                                expected_index: Some(exp),
+                                retried: true,
+                            }) if exp == batch.start_idx + batch.count => {
+                                acked_wire_bytes =
+                                    acked_wire_bytes.saturating_add(batch.wire_bytes);
+                                progress.update(acked_wire_bytes);
+                                if let (Some(dir), Some(st)) =
+                                    (p.state_dir, p.upload_state_opt.as_mut())
+                                {
+                                    st.next_chunk_index = exp;
+                                    if let Err(e) = write_state_atomic(dir, p.state_key, st) {
+                                        stop_flag.store(true, Ordering::SeqCst);
+                                        drop(rx);
+                                        return Err(e);
+                                    }
+                                    chunks_since_state_write = 0;
+                                    last_state_write = Instant::now();
+                                }
+                                if batch.is_final {
+                                    completed_final = true;
+                                }
+                            }
+                            Ok(PutChunkBatchOutcome::OutOfOrder { .. }) => {
+                                stop_flag.store(true, Ordering::SeqCst);
+                                drop(rx);
+                                if let Some(dir) = p.state_dir {
+                                    remove_state(dir, p.state_key);
+                                }
+                                return Err(CliError::from_relay_status(
+                                    409,
+                                    "CHUNK_OUT_OF_ORDER".to_string(),
+                                    "chunk index out of order".to_string(),
+                                ));
+                            }
+                            Ok(PutChunkBatchOutcome::DropFinalized {
+                                expires_at,
+                                retried: true,
+                            }) if batch.is_final => {
+                                if let Some(exp) = expires_at {
+                                    *p.drop_expires_at = Some(exp);
+                                }
+                                acked_wire_bytes =
+                                    acked_wire_bytes.saturating_add(batch.wire_bytes);
+                                progress.update(acked_wire_bytes);
+                                completed_final = true;
+                                stop_flag.store(true, Ordering::SeqCst);
+                                drop(rx);
+                                break;
+                            }
+                            Ok(PutChunkBatchOutcome::DropFinalized { .. }) => {
+                                stop_flag.store(true, Ordering::SeqCst);
+                                drop(rx);
+                                if let Some(dir) = p.state_dir {
+                                    remove_state(dir, p.state_key);
+                                }
+                                return Err(CliError::from_relay_status(
+                                    409,
+                                    "DROP_FINALIZED".to_string(),
+                                    "drop is already finalized".to_string(),
+                                ));
+                            }
+                            Err(err) => {
+                                stop_flag.store(true, Ordering::SeqCst);
+                                drop(rx);
+                                if is_unrecoverable_upload_error(&err) {
+                                    if let Some(dir) = p.state_dir {
+                                        remove_state(dir, p.state_key);
+                                    }
+                                } else if chunks_since_state_write > 0 {
+                                    if let (Some(dir), Some(st)) =
+                                        (p.state_dir, p.upload_state_opt.as_ref())
+                                    {
+                                        let _ = write_state_atomic(dir, p.state_key, st);
+                                    }
+                                }
+                                return Err(err);
+                            }
+                        }
+                    }
+
+                    if !completed_final {
+                        if chunks_since_state_write > 0 {
+                            if let (Some(dir), Some(st)) =
+                                (p.state_dir, p.upload_state_opt.as_ref())
+                            {
+                                let _ = write_state_atomic(dir, p.state_key, st);
+                            }
+                        }
+                        return Err(CliError::Interrupted);
+                    }
+                    Ok(())
+                });
+
+                if let Err(err) = pipeline_res {
                     progress.finish();
                     return Err(err);
                 }
@@ -3091,61 +3400,31 @@ pub fn run_receive(mut opts: ReceiveOptions, interrupted: &AtomicBool) -> Result
             progress.update(downloaded_cipher_bytes);
         }
     } else {
-        while u64::from(dl_state.next_chunk_index) < dl_state.chunk_count {
-            if interrupted.load(Ordering::SeqCst) {
-                if state_dir.is_none() {
-                    sink.cleanup(None, &state_key);
-                } else {
-                    sink.flush();
-                    if chunks_since_state_write > 0 {
-                        if let Some(dir) = &state_dir {
-                            let _ = write_state_atomic(dir, &state_key, &dl_state);
-                        }
-                    }
-                }
-                progress.finish();
-                return Err(CliError::Interrupted);
-            }
+        struct FetchedBatch {
+            start_idx: u32,
+            count: u32,
+            resp: GetChunkResponse,
+        }
 
-            let start_idx = dl_state.next_chunk_index;
-            let remaining = dl_state.chunk_count - u64::from(start_idx);
-            let count = u64::from(batch_size).min(remaining) as u32;
-
-            let batch_resp =
-                match client.batch_get_chunks(&parsed.drop_id, start_idx, count, interrupted) {
-                    Ok(resp) => resp,
-                    Err(err) => {
-                        if matches!(
-                            err,
-                            CliError::Relay {
-                                status: 404 | 410,
-                                ..
-                            }
-                        ) || state_dir.is_none()
-                        {
-                            sink.cleanup(state_dir.as_deref(), &state_key);
-                        } else if chunks_since_state_write > 0 {
-                            sink.flush();
-                            if let Some(dir) = &state_dir {
-                                let _ = write_state_atomic(dir, &state_key, &dl_state);
-                            }
-                        }
-                        progress.finish();
-                        return Err(err);
-                    }
-                };
-            if let Some(exp) = batch_resp.expires_at {
+        let process_fetched_batch = |batch: FetchedBatch,
+                                     opener_opt: &mut Option<StreamOpener>,
+                                     sink: &mut ReceiveSink,
+                                     dl_state: &mut DownloadState,
+                                     dl_hasher: &mut Sha256,
+                                     chunks_since_state_write: &mut u32,
+                                     last_state_write: &mut Instant,
+                                     downloaded_cipher_bytes: &mut u64|
+         -> Result<(), CliError> {
+            if let Some(exp) = batch.resp.expires_at {
                 if exp > dl_state.expires_at {
                     dl_state.expires_at = exp;
                 }
             }
 
-            let raw_body = batch_resp.bytes;
+            let raw_body = batch.resp.bytes;
             let mut cursor = 0usize;
-            for i in 0..count {
+            for i in 0..batch.count {
                 if raw_body.len().saturating_sub(cursor) < 4 {
-                    sink.cleanup(state_dir.as_deref(), &state_key);
-                    progress.finish();
                     return Err(CliError::Crypto(
                         crate::error::NON_ORACLE_CRYPTO_MSG.to_string(),
                     ));
@@ -3158,8 +3437,6 @@ pub fn run_receive(mut opts: ReceiveOptions, interrupted: &AtomicBool) -> Result
                 ]) as usize;
                 cursor += 4;
                 if chunk_len == 0 || raw_body.len().saturating_sub(cursor) < chunk_len {
-                    sink.cleanup(state_dir.as_deref(), &state_key);
-                    progress.finish();
                     return Err(CliError::Crypto(
                         crate::error::NON_ORACLE_CRYPTO_MSG.to_string(),
                     ));
@@ -3167,79 +3444,50 @@ pub fn run_receive(mut opts: ReceiveOptions, interrupted: &AtomicBool) -> Result
                 let raw_chunk = &raw_body[cursor..cursor + chunk_len];
                 cursor += chunk_len;
 
-                let idx = start_idx + i;
+                let idx = batch.start_idx + i;
                 let is_final = u64::from(idx) + 1 == dl_state.chunk_count;
 
                 let frame: &[u8] = if idx == 0 {
                     if raw_chunk.len() < HEADER_LEN {
-                        sink.cleanup(state_dir.as_deref(), &state_key);
-                        progress.finish();
                         return Err(CliError::Crypto(
                             crate::error::NON_ORACLE_CRYPTO_MSG.to_string(),
                         ));
                     }
                     let (preamble, frame0) = raw_chunk.split_at(HEADER_LEN);
-                    let opener = match StreamOpener::new(&dek, preamble) {
-                        Ok(op) => op,
-                        Err(e) => {
-                            sink.cleanup(state_dir.as_deref(), &state_key);
-                            progress.finish();
-                            return Err(CliError::from_format_error(e));
-                        }
-                    };
+                    let opener =
+                        StreamOpener::new(&dek, preamble).map_err(CliError::from_format_error)?;
                     dl_state.preamble_hex = hex::encode(preamble);
-                    opener_opt = Some(opener);
+                    *opener_opt = Some(opener);
                     frame0
                 } else {
                     raw_chunk
                 };
 
-                let opener = match opener_opt.as_mut() {
-                    Some(op) => op,
-                    None => {
-                        sink.cleanup(state_dir.as_deref(), &state_key);
-                        progress.finish();
-                        return Err(CliError::Crypto(
-                            crate::error::NON_ORACLE_CRYPTO_MSG.to_string(),
-                        ));
-                    }
-                };
+                let opener = opener_opt.as_mut().ok_or_else(|| {
+                    CliError::Crypto(crate::error::NON_ORACLE_CRYPTO_MSG.to_string())
+                })?;
 
-                let plaintext = match opener.open_chunk(idx, frame, is_final) {
-                    Ok(pt) => Zeroizing::new(pt),
-                    Err(e) => {
-                        sink.cleanup(state_dir.as_deref(), &state_key);
-                        progress.finish();
-                        return Err(CliError::from_format_error(e));
-                    }
-                };
+                let plaintext = Zeroizing::new(
+                    opener
+                        .open_chunk(idx, frame, is_final)
+                        .map_err(CliError::from_format_error)?,
+                );
 
                 if idx == 0 {
-                    match init_receive_sink_after_chunk0(Chunk0InitParams {
+                    *sink = init_receive_sink_after_chunk0(Chunk0InitParams {
                         opener,
-                        dl_state: &mut dl_state,
+                        dl_state,
                         drop_id: &parsed.drop_id,
                         initial_target_path: &initial_target_path,
                         explicit_output,
                         has_fragment_filename,
                         force: opts.force,
-                    }) {
-                        Ok(initialized_sink) => sink = initialized_sink,
-                        Err(e) => {
-                            sink.cleanup(state_dir.as_deref(), &state_key);
-                            progress.finish();
-                            return Err(e);
-                        }
-                    }
+                    })?;
                 }
 
                 if !plaintext.is_empty() {
                     dl_hasher.update(&plaintext);
-                    if let Err(e) = sink.write_bytes(&plaintext) {
-                        sink.cleanup(state_dir.as_deref(), &state_key);
-                        progress.finish();
-                        return Err(e);
-                    }
+                    sink.write_bytes(&plaintext)?;
                 }
 
                 dl_state.next_chunk_index = idx + 1;
@@ -3250,30 +3498,215 @@ pub fn run_receive(mut opts: ReceiveOptions, interrupted: &AtomicBool) -> Result
                     dl_state.bundle_file_index = Some(bw.current_idx);
                     dl_state.bundle_file_offset = Some(bw.current_offset);
                 }
-                downloaded_cipher_bytes = downloaded_cipher_bytes.saturating_add(chunk_len as u64);
+                *downloaded_cipher_bytes = downloaded_cipher_bytes.saturating_add(chunk_len as u64);
             }
 
             if cursor != raw_body.len() {
-                sink.cleanup(state_dir.as_deref(), &state_key);
-                progress.finish();
                 return Err(CliError::Crypto(
                     crate::error::NON_ORACLE_CRYPTO_MSG.to_string(),
                 ));
             }
 
             if let Some(dir) = &state_dir {
-                chunks_since_state_write = chunks_since_state_write.saturating_add(count);
-                if chunks_since_state_write >= STATE_WRITE_CHUNK_INTERVAL
+                *chunks_since_state_write = chunks_since_state_write.saturating_add(batch.count);
+                if *chunks_since_state_write >= STATE_WRITE_CHUNK_INTERVAL
                     || last_state_write.elapsed() >= STATE_WRITE_TIME_INTERVAL
                 {
                     sink.flush();
-                    write_state_atomic(dir, &state_key, &dl_state)?;
-                    chunks_since_state_write = 0;
-                    last_state_write = Instant::now();
+                    write_state_atomic(dir, &state_key, dl_state)?;
+                    *chunks_since_state_write = 0;
+                    *last_state_write = Instant::now();
                 }
             }
 
-            progress.update(downloaded_cipher_bytes);
+            progress.update(*downloaded_cipher_bytes);
+            Ok(())
+        };
+
+        let remaining_total = dl_state
+            .chunk_count
+            .saturating_sub(u64::from(dl_state.next_chunk_index));
+
+        if remaining_total <= u64::from(batch_size) {
+            // Single remaining batch: bypass threading.
+            if remaining_total > 0 {
+                if interrupted.load(Ordering::SeqCst) {
+                    if state_dir.is_none() {
+                        sink.cleanup(None, &state_key);
+                    } else {
+                        sink.flush();
+                        if chunks_since_state_write > 0 {
+                            if let Some(dir) = &state_dir {
+                                let _ = write_state_atomic(dir, &state_key, &dl_state);
+                            }
+                        }
+                    }
+                    progress.finish();
+                    return Err(CliError::Interrupted);
+                }
+                let start_idx = dl_state.next_chunk_index;
+                let count = remaining_total as u32;
+                let resp =
+                    match client.batch_get_chunks(&parsed.drop_id, start_idx, count, interrupted) {
+                        Ok(r) => r,
+                        Err(err) => {
+                            if matches!(
+                                err,
+                                CliError::Relay {
+                                    status: 404 | 410,
+                                    ..
+                                }
+                            ) || state_dir.is_none()
+                            {
+                                sink.cleanup(state_dir.as_deref(), &state_key);
+                            } else if chunks_since_state_write > 0 {
+                                sink.flush();
+                                if let Some(dir) = &state_dir {
+                                    let _ = write_state_atomic(dir, &state_key, &dl_state);
+                                }
+                            }
+                            progress.finish();
+                            return Err(err);
+                        }
+                    };
+                if let Err(err) = process_fetched_batch(
+                    FetchedBatch {
+                        start_idx,
+                        count,
+                        resp,
+                    },
+                    &mut opener_opt,
+                    &mut sink,
+                    &mut dl_state,
+                    &mut dl_hasher,
+                    &mut chunks_since_state_write,
+                    &mut last_state_write,
+                    &mut downloaded_cipher_bytes,
+                ) {
+                    sink.cleanup(state_dir.as_deref(), &state_key);
+                    progress.finish();
+                    return Err(err);
+                }
+            }
+        } else {
+            // Bounded 1-deep pipeline: fetcher thread fetches batch N+1 while
+            // main thread decrypts, hashes, writes, and checkpoints batch N.
+            let fetch_cancel = AtomicBool::new(false);
+            let initial_start = dl_state.next_chunk_index;
+            let total_chunk_count = dl_state.chunk_count;
+            let drop_id_ref = parsed.drop_id.as_str();
+
+            let pipeline_res: Result<(), CliError> = thread::scope(|scope| {
+                let (tx, rx) = mpsc::sync_channel::<Result<FetchedBatch, CliError>>(1);
+                let client_ref = &client;
+                let cancel_ref = &fetch_cancel;
+
+                scope.spawn(move || {
+                    let mut next_start = initial_start;
+                    while u64::from(next_start) < total_chunk_count {
+                        if cancel_ref.load(Ordering::SeqCst) || interrupted.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let rem = total_chunk_count - u64::from(next_start);
+                        let count = u64::from(batch_size).min(rem) as u32;
+                        let res = client_ref
+                            .batch_get_chunks(drop_id_ref, next_start, count, cancel_ref)
+                            .map(|resp| FetchedBatch {
+                                start_idx: next_start,
+                                count,
+                                resp,
+                            });
+                        let is_err = res.is_err();
+                        if tx.send(res).is_err() || is_err {
+                            break;
+                        }
+                        next_start = next_start.saturating_add(count);
+                    }
+                });
+
+                while u64::from(dl_state.next_chunk_index) < total_chunk_count {
+                    let item = loop {
+                        if interrupted.load(Ordering::SeqCst) {
+                            fetch_cancel.store(true, Ordering::SeqCst);
+                            drop(rx);
+                            if state_dir.is_none() {
+                                sink.cleanup(None, &state_key);
+                            } else {
+                                sink.flush();
+                                if chunks_since_state_write > 0 {
+                                    if let Some(dir) = &state_dir {
+                                        let _ = write_state_atomic(dir, &state_key, &dl_state);
+                                    }
+                                }
+                            }
+                            return Err(CliError::Interrupted);
+                        }
+                        match rx.recv_timeout(Duration::from_millis(50)) {
+                            Ok(v) => break v,
+                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                                if state_dir.is_none() {
+                                    sink.cleanup(None, &state_key);
+                                } else {
+                                    sink.flush();
+                                    if chunks_since_state_write > 0 {
+                                        if let Some(dir) = &state_dir {
+                                            let _ = write_state_atomic(dir, &state_key, &dl_state);
+                                        }
+                                    }
+                                }
+                                return Err(CliError::Interrupted);
+                            }
+                        }
+                    };
+
+                    let batch = match item {
+                        Ok(b) => b,
+                        Err(err) => {
+                            fetch_cancel.store(true, Ordering::SeqCst);
+                            drop(rx);
+                            if matches!(
+                                err,
+                                CliError::Relay {
+                                    status: 404 | 410,
+                                    ..
+                                }
+                            ) || state_dir.is_none()
+                            {
+                                sink.cleanup(state_dir.as_deref(), &state_key);
+                            } else if chunks_since_state_write > 0 {
+                                sink.flush();
+                                if let Some(dir) = &state_dir {
+                                    let _ = write_state_atomic(dir, &state_key, &dl_state);
+                                }
+                            }
+                            return Err(err);
+                        }
+                    };
+
+                    if let Err(err) = process_fetched_batch(
+                        batch,
+                        &mut opener_opt,
+                        &mut sink,
+                        &mut dl_state,
+                        &mut dl_hasher,
+                        &mut chunks_since_state_write,
+                        &mut last_state_write,
+                        &mut downloaded_cipher_bytes,
+                    ) {
+                        fetch_cancel.store(true, Ordering::SeqCst);
+                        drop(rx);
+                        sink.cleanup(state_dir.as_deref(), &state_key);
+                        return Err(err);
+                    }
+                }
+                Ok(())
+            });
+
+            if let Err(err) = pipeline_res {
+                progress.finish();
+                return Err(err);
+            }
         }
     }
 
@@ -3739,9 +4172,9 @@ fn is_unrecoverable_upload_error(err: &CliError) -> bool {
     matches!(
         err,
         CliError::Relay {
-            status: 404 | 409 | 410 | 413,
+            status,
             ..
-        }
+        } if (400..=499).contains(status) && *status != 429
     )
 }
 

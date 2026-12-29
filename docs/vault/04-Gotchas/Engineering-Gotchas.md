@@ -15,7 +15,7 @@ tags:
 
 ## CI & Docker
 - **macOS runner flakiness:** `macos-latest` GitHub runners were flaky on capacity/timing -> macOS CI moved to manual `.github/workflows/ci-macos.yml`.
-- **Pinned `rust-toolchain@1.100.1` in CI (`8208674`):** `.github/workflows/{ci,ci-macos,release}.yml` are pinned to `dtolnay/rust-toolchain@1.100.1` so new Rust clippy lints (e.g., `manual_checked_ops`, `result_large_err`) cannot unexpectedly break `-D warnings` or make SLSA release builds non-deterministic. `Dockerfile` remains pinned at `rust:1.89.0-bookworm` until the next Docker build pass.
+- **Pinned `rust-toolchain@1.100.1` in CI & `Dockerfile` (`8208674`, `v2.3.0`):** `.github/workflows/{ci,ci-macos,release}.yml` (`dtolnay/rust-toolchain@1.100.1`) and `Dockerfile` (`rust:1.100.1-bookworm`) are aligned so new Rust clippy lints (e.g., `manual_checked_ops`, `result_large_err`) cannot unexpectedly break `-D warnings` or cause toolchain drift.
 - **Docker build pins:** Set `CARGO_TARGET_DIR=/tmp/target`, `CARGO_BUILD_JOBS=2`, and pin `cargo-audit` (`0.23.0`) + `wasm-pack` (`0.13.1`).
 - **Playwright e2e:** Uses `mcr.microsoft.com/playwright:v1.50.0-noble`, deletes `window.showSaveFilePicker` where needed, sets `locale: "en-US"`, and uses route interception for `410` (never wall-clock sleeps).
 

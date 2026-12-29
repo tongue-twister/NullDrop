@@ -1,7 +1,7 @@
 # Multi-stage build for the NullDrop single binary (CLI + blind relay + embedded web client).
 # Compatible with docker-compose.yml (read_only: true, rw /data volume).
 
-FROM rust:1.89.0-bookworm AS wasm-build
+FROM rust:1.100.1-bookworm AS wasm-build
 WORKDIR /src
 
 # Pinned wasm-pack version (documented in web/README.md)

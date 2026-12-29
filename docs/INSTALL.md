@@ -226,7 +226,7 @@ docker compose --profile tor logs tor | grep -i hostname
 
 ## From source
 
-Requirements: Rust (stable; CI image `rust:1.89.0-bookworm`) with the
+Requirements: Rust (stable; CI image `rust:1.100.1-bookworm`) with the
 `wasm32-unknown-unknown` target, `wasm-pack` `0.13.1`, and Node.js 22.
 
 ```sh

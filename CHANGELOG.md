@@ -5,6 +5,39 @@ All notable changes to NullDrop are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.0] - 2026-12-29
+
+### Added
+- Pipelined CLI batching (`crates/cli/src/commands.rs`) using stdlib
+  `std::thread::scope` + bounded `std::sync::mpsc::sync_channel(1)`:
+  - Batched uploads overlap reading & AES-256-GCM sealing of batch `N+1` with
+    HTTP `PUT` of batch `N` (bypassed for `batch_size <= 1`, `<= 1` remaining
+    batch, and the first resumed batch).
+  - Batched downloads overlap HTTP `GET` of batch `N+1` with decrypting,
+    hashing, and writing batch `N` (bypassed for `batch_size <= 1` or `<= 1`
+    remaining batch).
+- Integration tests in `crates/cli/tests/batch_transfer.rs` covering
+  multi-batch (`>= 4` batches) pipelined v2 single-file and bundle round-trips,
+  mid-pipeline fault-injected TCP proxy resume, `--no-resume` cleanup,
+  mid-pipeline tampered chunk cleanup, and mid-pipeline source truncation
+  DEK state unlink.
+
+### Changed
+- `Dockerfile` and `docs/INSTALL.md`: aligned Rust base image with CI's pinned
+  `rust:1.100.1-bookworm`.
+
+### Security
+- Extra in-flight RAM strictly bounded to up to 2 extra batches (~8.4 MiB);
+  `web/package-lock.json` untouched. No new dependencies; `Cargo.lock`
+  workspace version bump only.
+- Preserves Rule 1 (`Zeroizing` plaintext slice buffers; `UploadState` DEK
+  unlinked on any unrecoverable producer or sender error), Rule 8 (all `0600`
+  `.part` files unlinked and fetcher cancelled/joined on any `FormatError`,
+  `404`/`410`, or `--no-resume` error), and Rule 9 (Tor `socks5h://`
+  fail-closed).
+- Zero changes to `crates/crypto/**`, `crates/relay/**`, `crates/license/**`,
+  `web/**`, `docs/THREAT_MODEL.md`, or `docs/FORMAT.md`.
+
 ## [2.2.0] - 2026-12-29
 
 ### Added

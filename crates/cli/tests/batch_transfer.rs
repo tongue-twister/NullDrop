@@ -983,3 +983,586 @@ async fn batch_retried_409_treated_as_success() {
     assert!(recv_out.status.success());
     assert_eq!(sha256_file(&dst), expected_sha);
 }
+
+/// Fault-injecting TCP proxy (`std::net` only) that forwards the first `allow_count`
+/// requests matching `match_substring`, then drops the connection for all subsequent
+/// matching requests so retries exhaust cleanly mid-pipeline.
+struct FailAfterNProxy {
+    addr: SocketAddr,
+    matched: Arc<AtomicUsize>,
+    bypass: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl FailAfterNProxy {
+    fn start(upstream: SocketAddr, match_substring: &'static str, allow_count: usize) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind fail-after-n proxy");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let addr = listener.local_addr().expect("proxy addr");
+        let matched = Arc::new(AtomicUsize::new(0));
+        let bypass = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let matched_c = Arc::clone(&matched);
+        let bypass_c = Arc::clone(&bypass);
+        let stop_c = Arc::clone(&stop);
+
+        let handle = thread::spawn(move || {
+            while !stop_c.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut client, _)) => {
+                        let m = Arc::clone(&matched_c);
+                        let bp = Arc::clone(&bypass_c);
+                        thread::spawn(move || {
+                            let _ = client.set_nonblocking(false);
+                            let Ok(mut up) = TcpStream::connect(upstream) else {
+                                return;
+                            };
+                            loop {
+                                let Ok((req_hdr, req_len)) = read_http_headers(&mut client) else {
+                                    return;
+                                };
+                                let mut req_body = vec![0u8; req_len];
+                                if req_len > 0 && client.read_exact(&mut req_body).is_err() {
+                                    return;
+                                }
+                                let first_line = String::from_utf8_lossy(&req_hdr)
+                                    .lines()
+                                    .next()
+                                    .unwrap_or("")
+                                    .to_string();
+                                if !bp.load(Ordering::SeqCst)
+                                    && first_line.contains(match_substring)
+                                {
+                                    let prev = m.fetch_add(1, Ordering::SeqCst);
+                                    if prev >= allow_count {
+                                        let _ = client.shutdown(Shutdown::Both);
+                                        return;
+                                    }
+                                }
+                                if up.write_all(&req_hdr).is_err()
+                                    || (!req_body.is_empty() && up.write_all(&req_body).is_err())
+                                    || up.flush().is_err()
+                                {
+                                    return;
+                                }
+                                let Ok((resp_hdr, resp_len)) = read_http_headers(&mut up) else {
+                                    return;
+                                };
+                                let mut resp_body = vec![0u8; resp_len];
+                                if resp_len > 0 && up.read_exact(&mut resp_body).is_err() {
+                                    return;
+                                }
+                                if client.write_all(&resp_hdr).is_err()
+                                    || (!resp_body.is_empty()
+                                        && client.write_all(&resp_body).is_err())
+                                    || client.flush().is_err()
+                                {
+                                    return;
+                                }
+                            }
+                        });
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        Self {
+            addr,
+            matched,
+            bypass,
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    fn base_url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    fn disable_faults(&self) {
+        self.bypass.store(true, Ordering::SeqCst);
+    }
+}
+
+impl Drop for FailAfterNProxy {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pipelined_multi_batch_single_and_bundle_roundtrip() {
+    let relay = TestRelay::start(4, 16 * 1024 * 1024).await;
+    let tmp = TempDir::new().unwrap();
+    let state_dir = tmp.path().join("state");
+    let host = relay.base_url();
+
+    // 1. Single-file v2 (~1.5 MiB => 24+ chunks => 6+ batches of 4)
+    let src = tmp.path().join("pipe_single.bin");
+    let dst = tmp.path().join("pipe_single_out.bin");
+    let expected_sha = write_test_file(&src, 1_500_000);
+
+    let send_out = run_cli(
+        &[
+            "send",
+            src.to_str().unwrap(),
+            "--host",
+            &host,
+            "--no-tor",
+            "--batch-size",
+            "4",
+            "--json",
+        ],
+        &state_dir,
+    );
+    assert!(
+        send_out.status.success(),
+        "pipelined single send failed: {}",
+        String::from_utf8_lossy(&send_out.stderr)
+    );
+    let send_json: Value = serde_json::from_slice(&send_out.stdout).unwrap();
+    let share_url = send_json["url"].as_str().unwrap().to_string();
+
+    let recv_out = run_cli(
+        &[
+            "receive",
+            &share_url,
+            "-o",
+            dst.to_str().unwrap(),
+            "--no-tor",
+            "--batch-size",
+            "4",
+            "--json",
+        ],
+        &state_dir,
+    );
+    assert!(
+        recv_out.status.success(),
+        "pipelined single receive failed: {}",
+        String::from_utf8_lossy(&recv_out.stderr)
+    );
+    assert_eq!(sha256_file(&dst), expected_sha);
+
+    // 2. Multi-file bundle (3 files incl. 0-byte, ~1.5 MiB total => 6+ batches of 4)
+    let b1 = tmp.path().join("alpha.bin");
+    let b2 = tmp.path().join("empty.txt");
+    let b3 = tmp.path().join("beta.bin");
+    let sha1 = write_test_file(&b1, 700_000);
+    let sha2 = write_test_file(&b2, 0);
+    let sha3 = write_test_file(&b3, 800_000);
+    let out_dir = tmp.path().join("bundle_out");
+
+    let b_send = run_cli(
+        &[
+            "send",
+            b1.to_str().unwrap(),
+            b2.to_str().unwrap(),
+            b3.to_str().unwrap(),
+            "--host",
+            &host,
+            "--no-tor",
+            "--batch-size",
+            "4",
+            "--json",
+        ],
+        &state_dir,
+    );
+    assert!(
+        b_send.status.success(),
+        "pipelined bundle send failed: {}",
+        String::from_utf8_lossy(&b_send.stderr)
+    );
+    let b_json: Value = serde_json::from_slice(&b_send.stdout).unwrap();
+    let b_url = b_json["url"].as_str().unwrap().to_string();
+
+    let b_recv = run_cli(
+        &[
+            "receive",
+            &b_url,
+            "-o",
+            out_dir.to_str().unwrap(),
+            "--no-tor",
+            "--batch-size",
+            "4",
+            "--json",
+        ],
+        &state_dir,
+    );
+    assert!(
+        b_recv.status.success(),
+        "pipelined bundle receive failed: {}",
+        String::from_utf8_lossy(&b_recv.stderr)
+    );
+    assert_eq!(sha256_file(&out_dir.join("alpha.bin")), sha1);
+    assert_eq!(sha256_file(&out_dir.join("empty.txt")), sha2);
+    assert_eq!(sha256_file(&out_dir.join("beta.bin")), sha3);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pipelined_mid_transfer_fault_injection_and_resume() {
+    let relay = TestRelay::start(4, 16 * 1024 * 1024).await;
+    let tmp = TempDir::new().unwrap();
+    let state_dir = tmp.path().join("state");
+    let src = tmp.path().join("pipe_resume.bin");
+    let dst = tmp.path().join("pipe_resume_out.bin");
+    // ~1.5 MiB => 24+ chunks => 6+ batches of 4
+    let expected_sha = write_test_file(&src, 1_500_000);
+
+    // Phase 1: Fail upload mid-pipeline after 2 PUT batches
+    let put_proxy = FailAfterNProxy::start(relay.addr, "PUT /v1/drops/", 2);
+    let put_host = put_proxy.base_url();
+    let failed_send = run_cli(
+        &[
+            "send",
+            src.to_str().unwrap(),
+            "--host",
+            &put_host,
+            "--no-tor",
+            "--batch-size",
+            "4",
+            "--json",
+        ],
+        &state_dir,
+    );
+    assert!(
+        !failed_send.status.success(),
+        "mid-pipeline faulted upload must fail"
+    );
+    assert!(put_proxy.matched.load(Ordering::SeqCst) > 2);
+
+    // Resume upload through the same host (now with faults disabled) -> must resume & complete
+    put_proxy.disable_faults();
+    let resumed_send = run_cli(
+        &[
+            "send",
+            src.to_str().unwrap(),
+            "--host",
+            &put_host,
+            "--no-tor",
+            "--batch-size",
+            "4",
+            "--json",
+        ],
+        &state_dir,
+    );
+    assert!(
+        resumed_send.status.success(),
+        "resumed pipelined upload failed: {}",
+        String::from_utf8_lossy(&resumed_send.stderr)
+    );
+    let send_json: Value = serde_json::from_slice(&resumed_send.stdout).unwrap();
+    let share_url = send_json["url"].as_str().unwrap().to_string();
+    drop(put_proxy);
+
+    // Phase 2: Fail download mid-pipeline after 2 GET batches
+    let get_proxy = FailAfterNProxy::start(relay.addr, "GET /v1/drops/", 2);
+    let proxy_url = share_url.replace(&put_host, &get_proxy.base_url());
+    let failed_recv = run_cli(
+        &[
+            "receive",
+            &proxy_url,
+            "-o",
+            dst.to_str().unwrap(),
+            "--no-tor",
+            "--batch-size",
+            "4",
+            "--json",
+        ],
+        &state_dir,
+    );
+    assert!(
+        !failed_recv.status.success(),
+        "mid-pipeline faulted download must fail"
+    );
+    assert!(get_proxy.matched.load(Ordering::SeqCst) > 2);
+
+    // Resume download through the same URL (now with faults disabled) -> must resume without re-claiming
+    get_proxy.disable_faults();
+    let resumed_recv = run_cli(
+        &[
+            "receive",
+            &proxy_url,
+            "-o",
+            dst.to_str().unwrap(),
+            "--no-tor",
+            "--batch-size",
+            "4",
+            "--json",
+        ],
+        &state_dir,
+    );
+    drop(get_proxy);
+    assert!(
+        resumed_recv.status.success(),
+        "resumed pipelined download failed: {}",
+        String::from_utf8_lossy(&resumed_recv.stderr)
+    );
+    assert_eq!(sha256_file(&dst), expected_sha);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pipelined_no_resume_failure_cleans_part_and_bundle_dir() {
+    let relay = TestRelay::start(4, 16 * 1024 * 1024).await;
+    let tmp = TempDir::new().unwrap();
+    let state_dir = tmp.path().join("state");
+    let host = relay.base_url();
+
+    let f1 = tmp.path().join("part1.bin");
+    let f2 = tmp.path().join("part2.bin");
+    write_test_file(&f1, 600_000);
+    write_test_file(&f2, 600_000);
+
+    let send_out = run_cli(
+        &[
+            "send",
+            f1.to_str().unwrap(),
+            f2.to_str().unwrap(),
+            "--host",
+            &host,
+            "--no-tor",
+            "--batch-size",
+            "4",
+            "--json",
+        ],
+        &state_dir,
+    );
+    assert!(send_out.status.success());
+    let share_url = serde_json::from_slice::<Value>(&send_out.stdout).unwrap()["url"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let get_proxy = FailAfterNProxy::start(relay.addr, "GET /v1/drops/", 2);
+    let proxy_url = share_url.replace(&host, &get_proxy.base_url());
+    let out_dir = tmp.path().join("no_resume_bundle");
+
+    let recv_out = run_cli(
+        &[
+            "receive",
+            &proxy_url,
+            "-o",
+            out_dir.to_str().unwrap(),
+            "--no-tor",
+            "--no-resume",
+            "--batch-size",
+            "4",
+            "--json",
+        ],
+        &state_dir,
+    );
+    assert!(!recv_out.status.success());
+    assert!(
+        !out_dir.exists(),
+        "newly created bundle dir and .part files must be removed on --no-resume failure"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pipelined_mid_transfer_tampered_chunk_cleans_part_files() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let cfg = RelayConfig {
+        data_dir: data_dir.path().to_path_buf(),
+        pow_difficulty: 4,
+        pow_adaptive_threshold: 10_000,
+        pow_max_difficulty: 8,
+        max_batch_chunks: 4,
+        max_drop_bytes: 16 * 1024 * 1024,
+        disable_ip_rate_limit: true,
+        ..RelayConfig::default()
+    };
+    cfg.validate().expect("valid config");
+    let state = AppState::new(cfg, Arc::new(SystemClock)).expect("AppState::new");
+
+    // Middleware that flips 1 byte in the 2nd GET batch response (start=4&count=4)
+    let router = build_router(state).layer(middleware::from_fn(
+        move |req: Request, next: Next| async move {
+            let tamper = req.method() == axum::http::Method::GET
+                && req
+                    .uri()
+                    .path_and_query()
+                    .map(|pq| pq.as_str().contains("/chunks?start=4&count=4"))
+                    .unwrap_or(false);
+            let resp = next.run(req).await;
+            if tamper && resp.status().is_success() {
+                let (parts, body) = resp.into_parts();
+                let mut bytes = axum::body::to_bytes(body, 2 * 1024 * 1024)
+                    .await
+                    .unwrap()
+                    .to_vec();
+                if bytes.len() > 20 {
+                    bytes[20] ^= 0xFF;
+                }
+                let mut new_resp = Response::from_parts(parts, Body::from(bytes));
+                new_resp.headers_mut().remove("content-length");
+                return new_resp;
+            }
+            resp
+        },
+    ));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async {
+            let _ = rx.await;
+        })
+        .await;
+    });
+
+    let tmp = TempDir::new().unwrap();
+    let state_dir = tmp.path().join("state");
+    let src = tmp.path().join("tamper_src.bin");
+    let dst = tmp.path().join("tamper_dst.bin");
+    write_test_file(&src, 1_500_000);
+    let host = format!("http://{addr}");
+
+    let send_out = run_cli(
+        &[
+            "send",
+            src.to_str().unwrap(),
+            "--host",
+            &host,
+            "--no-tor",
+            "--batch-size",
+            "4",
+            "--json",
+        ],
+        &state_dir,
+    );
+    assert!(send_out.status.success());
+    let share_url = serde_json::from_slice::<Value>(&send_out.stdout).unwrap()["url"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let recv_out = run_cli(
+        &[
+            "receive",
+            &share_url,
+            "-o",
+            dst.to_str().unwrap(),
+            "--no-tor",
+            "--batch-size",
+            "4",
+            "--json",
+        ],
+        &state_dir,
+    );
+    let _ = tx.send(());
+
+    assert_eq!(
+        recv_out.status.code(),
+        Some(4),
+        "tampered chunk must exit 4"
+    );
+    assert!(!dst.exists(), "final target file must not exist");
+    let part_files: Vec<_> = std::fs::read_dir(tmp.path())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().contains(".part"))
+        .collect();
+    assert!(
+        part_files.is_empty(),
+        "all .part files must be unlinked on FormatError, found: {part_files:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pipelined_mid_upload_source_truncation_unlinks_state() {
+    let data_dir = TempDir::new().expect("temp data dir");
+    let cfg = RelayConfig {
+        data_dir: data_dir.path().to_path_buf(),
+        pow_difficulty: 4,
+        pow_adaptive_threshold: 10_000,
+        pow_max_difficulty: 8,
+        max_batch_chunks: 4,
+        max_drop_bytes: 16 * 1024 * 1024,
+        disable_ip_rate_limit: true,
+        ..RelayConfig::default()
+    };
+    cfg.validate().expect("valid config");
+    let state = AppState::new(cfg, Arc::new(SystemClock)).expect("AppState::new");
+
+    let tmp = TempDir::new().unwrap();
+    let state_dir = tmp.path().join("state");
+    let src = tmp.path().join("truncate_src.bin");
+    // ~2 MiB => 32+ chunks => 8+ batches of 4 so producer is still reading when batch 0 hits relay
+    write_test_file(&src, 2_000_000);
+    let src_to_trunc = src.clone();
+
+    let router = build_router(state).layer(middleware::from_fn(move |req: Request, next: Next| {
+        let p = src_to_trunc.clone();
+        async move {
+            if req.method() == axum::http::Method::PUT
+                && req
+                    .uri()
+                    .path_and_query()
+                    .map(|pq| pq.as_str().contains("/chunks?start=0&count=4"))
+                    .unwrap_or(false)
+            {
+                let f = std::fs::OpenOptions::new().write(true).open(&p).unwrap();
+                f.set_len(1024).unwrap();
+            }
+            next.run(req).await
+        }
+    }));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async {
+            let _ = rx.await;
+        })
+        .await;
+    });
+
+    let host = format!("http://{addr}");
+    let send_out = run_cli(
+        &[
+            "send",
+            src.to_str().unwrap(),
+            "--host",
+            &host,
+            "--no-tor",
+            "--batch-size",
+            "4",
+            "--json",
+        ],
+        &state_dir,
+    );
+    let _ = tx.send(());
+
+    assert!(
+        !send_out.status.success(),
+        "truncated source file must fail upload"
+    );
+    let leftover_states: Vec<_> = std::fs::read_dir(&state_dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".json"))
+        .collect();
+    assert!(
+        leftover_states.is_empty(),
+        "UploadState (DEK) must be unlinked on local source truncation, found: {leftover_states:?}"
+    );
+}
