@@ -22,7 +22,7 @@ tokio           = { workspace = true }
 axum            = { workspace = true }
 ureq            = { workspace = true }
 qrcodegen       = { workspace = true }
-rpassword       = "7"
+rpassword       = "8"
 ctrlc           = { workspace = true }
 clap            = { workspace = true }
 serde           = { workspace = true }

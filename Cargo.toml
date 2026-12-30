@@ -9,15 +9,15 @@ rust-version = "1.75"
 license = "Apache-2.0"
 
 [workspace.dependencies]
-aes-gcm            = "0.10"
-hkdf               = "0.12"
-sha2               = "0.10"
+aes-gcm            = "0.11"
+hkdf               = "0.13"
+sha2               = "0.11"
 getrandom          = "0.2"
-thiserror          = "1"
+thiserror          = "2"
 zeroize            = "1"
 subtle             = "2"
 hex                = "0.4"
-axum               = "0.7"
+axum               = "0.8"
 tokio              = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time"] }
 rusqlite           = { version = "0.44", features = ["bundled"] }
 serde              = { version = "1", features = ["derive"] }
@@ -25,10 +25,10 @@ serde_json         = "1"
 clap               = { version = "4", features = ["derive"] }
 tracing            = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-base64             = "0.22"
+base64             = "0.23"
 time               = { version = "0.3", features = ["formatting", "parsing", "macros"] }
 tower              = { version = "0.5", features = ["util"] }
-tower-http         = { version = "0.6", features = ["fs"] }
+tower-http         = { version = "0.7", features = ["fs"] }
 tempfile           = "3"
 wasm-bindgen       = "0.2"
 ureq               = { version = "2", default-features = false, features = ["tls", "socks-proxy"] }
