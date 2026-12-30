@@ -16,6 +16,16 @@ NullDrop is free to self-host and Apache-2.0 licensed; a hosted tier with larger
 
 ---
 
+## Interface
+
+Paper Manifest UI — adapts automatically to light and dark mode, with zero browser storage, zero cookies, and a split URL that visually separates what goes to the relay from the `#` key that stays in your browser.
+
+| Send (multi-file bundle) | Receipt (split URL & QR) |
+|---|---|
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/send-dark.png" /><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/send-light.png" /><img alt="NullDrop Paper Manifest — Send view" src="docs/screenshots/send-light.png" width="100%" /></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/receipt-dark.png" /><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/receipt-light.png" /><img alt="NullDrop Paper Manifest — Share receipt with split URL and QR code" src="docs/screenshots/receipt-light.png" width="100%" /></picture> |
+
+---
+
 ## Try it free
 
 - **Hosted free tier**: <https://nulldrop.com> — files up to 1 GB, 48h retention, no account, no email.
