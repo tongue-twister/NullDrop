@@ -1,0 +1,31 @@
+name: Feature Request
+description: Propose a feature or improvement consistent with NullDrop's threat model
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement
+      description: What user or operator problem does this solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the desired behavior and any CLI/Web/Relay impact.
+    validations:
+      required: true
+
+  - type: textarea
+    id: threat_model
+    attributes:
+      label: Threat model & dependency impact
+      description: |
+        Does this affect `docs/THREAT_MODEL.md`, `docs/FORMAT.md`, zero browser
+        storage (Rule 7), blind-relay guarantees (Rules 1-2), or require new
+        dependencies?
+    validations:
+      required: true

@@ -26,7 +26,7 @@ fn keygen_creates_valid_keypair() {
     let kp = load_keypair_from_pkcs8_der(&der).unwrap();
     let pem = der_to_pem("PRIVATE KEY", &der);
     let roundtrip_der = pem_to_der(&pem).unwrap();
-    assert_eq!(roundtrip_der, *der);
+    assert_eq!(roundtrip_der, der);
     let _kp2 = load_keypair_from_pkcs8_der(&roundtrip_der).unwrap();
     let b64_pub = URL_SAFE_NO_PAD.encode(pubkey);
     assert_eq!(b64_pub.len(), 43);
@@ -194,4 +194,19 @@ fn duration_parsing_works_and_rejects_zero() {
     assert_eq!(parse_duration_secs("7776000s").unwrap(), 7_776_000);
     assert!(parse_duration_secs("0s").is_err());
     assert!(parse_duration_secs("0d").is_err());
+}
+
+#[test]
+fn verify_and_parse_reject_oversized_blob() {
+    let (_, pubkey) = generate_keypair().unwrap();
+    let huge_payload = "A".repeat(nulldrop_license::MAX_LICENSE_BLOB_LEN + 1);
+    let huge_sig = "B".repeat(86);
+    let oversized = format!("ndl1.{huge_payload}.{huge_sig}");
+    assert!(oversized.len() > nulldrop_license::MAX_LICENSE_BLOB_LEN);
+
+    let err = verify_blob(&oversized, &pubkey, 1_780_000_000).unwrap_err();
+    assert!(matches!(err, LicenseError::Malformed(_)), "got {err:?}");
+
+    let err2 = parse_blob_unverified(&oversized).unwrap_err();
+    assert!(matches!(err2, LicenseError::Malformed(_)), "got {err2:?}");
 }

@@ -1780,3 +1780,54 @@ describe("v2.2.0 hybrid WebCrypto AES-GCM engine", () => {
     }
   });
 });
+
+describe("Phase 21 Wave 21A Web Hardening (M-7, M-10, M-12, L-13)", () => {
+  it("M-7: sanitizeFilename strips Unicode bidi/C1 controls and rejects trailing-space Windows reserved stems", () => {
+    assert.equal(
+      urlMod.sanitizeFilename("report\u202Efdp.exe"),
+      "reportfdp.exe"
+    );
+    assert.equal(
+      urlMod.sanitizeFilename("hello\u0085\u009Bworld.txt"),
+      "helloworld.txt"
+    );
+    assert.equal(
+      urlMod.sanitizeFilename("a\u061C\u200E\u200F\u2066\u2069b.pdf"),
+      "ab.pdf"
+    );
+    assert.equal(urlMod.sanitizeFilename("CON .txt"), null);
+    assert.equal(urlMod.sanitizeFilename("nul   .pdf"), null);
+    assert.equal(urlMod.sanitizeFilename("lpt1\t.bin"), null);
+  });
+
+  it("M-10: solvePow rejects negative, non-integer, NaN, and >28 difficulties", () => {
+    const nonce = "00".repeat(32);
+    assert.equal(shaMod.isValidPowDifficulty(0), true);
+    assert.equal(shaMod.isValidPowDifficulty(28), true);
+    assert.equal(shaMod.isValidPowDifficulty(-1), false);
+    assert.equal(shaMod.isValidPowDifficulty(29), false);
+    assert.equal(shaMod.isValidPowDifficulty(16.5), false);
+    assert.equal(shaMod.isValidPowDifficulty(Number.NaN), false);
+    assert.equal(shaMod.isValidPowDifficulty(Number.POSITIVE_INFINITY), false);
+
+    assert.throws(() => shaMod.solvePow(nonce, -1), /invalid PoW difficulty/);
+    assert.throws(() => shaMod.solvePow(nonce, 29), /invalid PoW difficulty/);
+    assert.throws(() => shaMod.solvePow(nonce, 1.5), /invalid PoW difficulty/);
+    assert.throws(() => shaMod.solvePow(nonce, Number.NaN), /invalid PoW difficulty/);
+  });
+
+  it("M-12 & L-13: no window.prompt in main.ts, inline password token input present, and v2 metadata labels updated", () => {
+    const mainTs = readFileSync(resolve(webRoot, "src", "main.ts"), "utf8");
+    const html = readFileSync(resolve(webRoot, "src", "index.html"), "utf8");
+    assert.equal(mainTs.includes("window.prompt"), false);
+    assert.ok(html.includes('id="admin-token-input"'));
+    assert.ok(html.includes('type="password"'));
+    assert.ok(html.includes('id="admin-lock-btn"'));
+    assert.equal(html.includes("shown to receiver in the link"), false);
+    assert.equal(html.includes("Omit filename from link"), false);
+    assert.equal(
+      Object.keys(enDict).sort().join(","),
+      Object.keys(huDict).sort().join(",")
+    );
+  });
+});

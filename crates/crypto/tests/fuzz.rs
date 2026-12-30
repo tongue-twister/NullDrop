@@ -8,7 +8,8 @@ use std::io::Cursor;
 use std::time::Instant;
 
 use nulldrop_crypto::{
-    open_stream, unwrap_dek_with_password, wrap_dek_with_password_and_salt, StreamOpener,
+    open_stream, open_stream_auto, unwrap_dek_with_password, wrap_dek_with_password_and_salt,
+    StreamOpener, StreamSealer,
 };
 
 const FUZZ_ITERS: usize = 10_000;
@@ -189,5 +190,204 @@ fn fuzz_wrap_dek_random_params_no_panic() {
     assert!(
         elapsed.as_secs() < 120,
         "fuzz_wrap_dek_random_params_no_panic exceeded time bound: {elapsed:?}"
+    );
+}
+
+#[test]
+fn fuzz_open_stream_auto_v2_preambles_no_panic() {
+    let mut rng = XorShift64::new(0xDEAD_BEEF_CAFE_0004);
+    let started = Instant::now();
+
+    for _ in 0..FUZZ_ITERS {
+        let key: [u8; 32] = rng.fixed();
+        let len = (rng.next() as usize) % (MAX_INPUT_LEN + 1);
+        let mut input = rng.bytes(len);
+
+        // Frequently inject valid v1 or v2 preambles to exercise version detection and AEAD.
+        if len >= 40 && (rng.next() & 1) == 0 {
+            input[0..4].copy_from_slice(b"NDRP");
+            input[4] = if (rng.next() & 3) == 0 { 0x01 } else { 0x02 };
+            input[5..8].copy_from_slice(&[0x01, 0x00, 0x00]);
+            input[28..32].copy_from_slice(&[0, 0, 0, 0]);
+            if input[32..39] == [0u8; 7] {
+                input[32] = 1;
+            }
+            input[39] = 0;
+        }
+
+        let mut out = Vec::new();
+        let res = open_stream_auto(&key, Cursor::new(&input), &mut out);
+        assert!(
+            res.is_err(),
+            "random v1/v2 garbage must never decrypt as Ok"
+        );
+    }
+
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed.as_secs() < 30,
+        "fuzz_open_stream_auto_v2_preambles_no_panic exceeded time bound: {elapsed:?}"
+    );
+}
+
+#[test]
+fn fuzz_stream_opener_and_sealer_resume_v2_no_panic() {
+    let mut rng = XorShift64::new(0xDEAD_BEEF_CAFE_0005);
+    let started = Instant::now();
+
+    for _ in 0..FUZZ_ITERS {
+        let key: [u8; 32] = rng.fixed();
+        let preamble_len = if (rng.next() & 1) == 0 {
+            40
+        } else {
+            (rng.next() as usize) % 96
+        };
+        let mut preamble = rng.bytes(preamble_len);
+        if preamble_len == 40 && (rng.next() & 1) == 0 {
+            preamble[0..4].copy_from_slice(b"NDRP");
+            preamble[4] = 0x02;
+            preamble[5..8].copy_from_slice(&[0x01, 0x00, 0x00]);
+            preamble[28..32].copy_from_slice(&[0, 0, 0, 0]);
+            if preamble[32..39] == [0u8; 7] {
+                preamble[32] = 1;
+            }
+            preamble[39] = 0;
+        }
+        let next_index = (rng.next() & 0xFFFF) as u32;
+        let declared_len = rng.next();
+        let meta_len = (rng.next() % 5000) as usize;
+        let meta_bytes = if (rng.next() & 1) == 0 {
+            vec![b'a'; meta_len.min(4100)]
+        } else {
+            rng.bytes(meta_len.min(256))
+        };
+        let emitted = rng.next();
+        let total_decrypted = rng.next();
+
+        if let Ok(mut opener) = StreamOpener::resume_v2(
+            &key,
+            &preamble,
+            next_index,
+            declared_len,
+            meta_bytes.len() as u32,
+            meta_bytes.clone(),
+            emitted,
+            total_decrypted,
+        ) {
+            let chunk_len = (rng.next() as usize) % 256;
+            let frame = rng.bytes(chunk_len);
+            let is_final = (rng.next() & 1) == 1;
+            let _ = opener.open_chunk(next_index, &frame, is_final);
+        }
+
+        // Also fuzz StreamSealer::resume_v2 with arbitrary lengths, metadata, and start indices.
+        let salt: [u8; 20] = rng.fixed();
+        let nonce_prefix: [u8; 7] = rng.fixed();
+        let orig_len = if (rng.next() & 1) == 0 {
+            rng.next() % (256 * 1024)
+        } else {
+            rng.next()
+        };
+        let start_idx = (rng.next() & 0xFF) as u32;
+        if let Ok(mut sealer) =
+            StreamSealer::resume_v2(&key, orig_len, &meta_bytes, salt, nonce_prefix, start_idx)
+        {
+            if !sealer.is_done() {
+                let need = sealer.next_plaintext_needed();
+                let pt = vec![0x42u8; need];
+                let _ = sealer.prepare_next_chunk(&pt);
+            }
+        }
+    }
+
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed.as_secs() < 30,
+        "fuzz_stream_opener_and_sealer_resume_v2_no_panic exceeded time bound: {elapsed:?}"
+    );
+}
+
+#[test]
+fn fuzz_split_step_prepare_open_batch_finish_and_poison_no_panic() {
+    let mut rng = XorShift64::new(0xDEAD_BEEF_CAFE_0006);
+    let started = Instant::now();
+
+    for _ in 0..FUZZ_ITERS {
+        let key: [u8; 32] = rng.fixed();
+        let mut preamble = [0u8; 40];
+        preamble[0..4].copy_from_slice(b"NDRP");
+        preamble[4] = if (rng.next() & 1) == 0 { 0x01 } else { 0x02 };
+        preamble[5..8].copy_from_slice(&[0x01, 0x00, 0x00]);
+        preamble[8..28].copy_from_slice(&rng.fixed::<20>());
+        let mut np: [u8; 7] = rng.fixed();
+        if np == [0u8; 7] {
+            np[0] = 1;
+        }
+        preamble[32..39].copy_from_slice(&np);
+
+        let mut opener = StreamOpener::new(&key, &preamble).expect("valid preamble");
+
+        let batch_len = (rng.next() as usize) % 6;
+        let flags_len = if (rng.next() & 7) == 0 {
+            (rng.next() as usize) % 6
+        } else {
+            batch_len
+        };
+        let lens: Vec<usize> = (0..batch_len)
+            .map(|_| match rng.next() % 5 {
+                0 => 65_552,
+                1 => 16,
+                2 => 0,
+                3 => 70_000,
+                _ => (rng.next() as usize) % 65_600,
+            })
+            .collect();
+        let flags: Vec<bool> = (0..flags_len).map(|_| (rng.next() & 1) == 1).collect();
+        let start_idx = if (rng.next() & 3) == 0 {
+            (rng.next() % 4) as u32
+        } else {
+            0
+        };
+
+        let prep = opener.prepare_open_batch(start_idx, &lens, &flags);
+        if prep.is_err() {
+            assert!(
+                opener.is_poisoned(),
+                "failed prepare_open_batch must permanently poison opener"
+            );
+            assert!(opener.prepare_open_chunk(0, 65_552, false).is_err());
+            continue;
+        }
+
+        if (rng.next() & 3) == 0 {
+            opener.poison();
+            assert!(opener.is_poisoned());
+            assert!(opener.finish_open_chunk(0, &[0u8; 16], true).is_err());
+            continue;
+        }
+
+        for (offset, &is_final) in flags.iter().enumerate() {
+            let pt_len = if is_final {
+                (rng.next() as usize) % 512
+            } else {
+                65_536
+            };
+            let pt = rng.bytes(pt_len);
+            let res = opener.finish_open_chunk(start_idx + offset as u32, &pt, is_final);
+            if res.is_err() {
+                assert!(opener.is_poisoned());
+                assert!(
+                    !opener.is_done(),
+                    "failed finish_open_chunk must not mark opener done"
+                );
+                break;
+            }
+        }
+    }
+
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed.as_secs() < 30,
+        "fuzz_split_step_prepare_open_batch_finish_and_poison_no_panic exceeded time bound: {elapsed:?}"
     );
 }

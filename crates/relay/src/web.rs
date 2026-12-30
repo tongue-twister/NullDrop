@@ -11,7 +11,7 @@ use axum::extract::{Request, State};
 use axum::http::header::{
     ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
     ACCESS_CONTROL_EXPOSE_HEADERS, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, REFERRER_POLICY,
-    VARY, X_CONTENT_TYPE_OPTIONS,
+    VARY, X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS,
 };
 use axum::http::{HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
@@ -172,6 +172,7 @@ pub fn apply_web_security_headers(resp: &mut Response, no_store: bool) {
     let headers = resp.headers_mut();
     headers.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     headers.insert(
         X_ROBOTS_TAG.clone(),
         HeaderValue::from_static("noindex, nofollow"),
@@ -217,6 +218,12 @@ pub async fn cors_and_cache_middleware(
         let mut resp = StatusCode::NO_CONTENT.into_response();
         resp.headers_mut()
             .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        if is_api || is_admin {
+            let h = resp.headers_mut();
+            h.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+            h.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+            h.insert(X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+        }
         if cors_active {
             resp.headers_mut()
                 .insert(VARY, HeaderValue::from_static("Origin"));
@@ -229,8 +236,11 @@ pub async fn cors_and_cache_middleware(
 
     let mut resp = next.run(req).await;
     if is_api || is_admin {
-        resp.headers_mut()
-            .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        let h = resp.headers_mut();
+        h.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        h.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+        h.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+        h.insert(X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     }
     if cors_active {
         resp.headers_mut()

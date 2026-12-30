@@ -200,7 +200,7 @@
                   for="text-name-input"
                   data-i18n="send.text.name_label"
                 >
-                  Filename (shown to receiver in the link)
+                  Filename (encrypted inside the drop)
                 </label>
                 <input
                   id="text-name-input"
@@ -344,7 +344,7 @@
               <label class="checkbox-row" for="omit-filename-checkbox">
                 <input id="omit-filename-checkbox" type="checkbox" />
                 <span data-i18n="send.omit_filename.label"
-                  >Omit filename from link</span
+                  >Omit filename from encrypted metadata</span
                 >
               </label>
             </div>
@@ -968,7 +968,42 @@
             >
             <a class="admin-nav__link" href="#admin-config-card">Config</a>
             <a class="admin-nav__link" href="#admin-drops-card">Drops</a>
+            <button
+              id="admin-lock-btn"
+              type="button"
+              class="btn btn--ghost btn--tiny hidden"
+            >
+              Lock / Clear token
+            </button>
           </nav>
+        </div>
+
+        <div class="admin-card hidden" id="admin-auth-card">
+          <h2>Admin authentication</h2>
+          <p class="admin-card__desc">
+            Enter the relay admin token to unlock this panel. Kept in memory
+            only and cleared when you lock or leave this tab.
+          </p>
+          <form id="admin-auth-form" class="admin-form">
+            <label class="form-row__label" for="admin-token-input">
+              Admin token
+            </label>
+            <input
+              class="input input--mono"
+              id="admin-token-input"
+              type="password"
+              autocomplete="off"
+              spellcheck="false"
+              required
+            />
+            <button
+              class="btn btn--primary"
+              id="admin-token-submit-btn"
+              type="submit"
+            >
+              Unlock
+            </button>
+          </form>
         </div>
 
         <div id="admin-error" class="result-error hidden" role="alert">
@@ -1162,7 +1197,7 @@
           >
         </p>
         <p class="app-footer__meta">
-          <span>NullDrop v2.3.0</span>
+          <span>NullDrop v2.3.1</span>
           <span>Apache-2.0</span>
           <a
             href="/assets/fonts/OFL-IBMPlexSans.txt"

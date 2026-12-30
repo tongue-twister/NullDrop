@@ -83,6 +83,12 @@ pub fn wrap_dek_with_password(
 
 /// Deterministic variant of [`wrap_dek_with_password`] with an explicit salt
 /// (used for known-answer tests).
+///
+/// # Security
+/// Because the AES-256-GCM wrapping key AND 12-byte nonce are deterministically
+/// derived from `(password, salt)` via Argon2id, reusing the same `(password, salt)`
+/// pair to wrap two different DEKs causes catastrophic AES-GCM nonce reuse.
+/// Production callers MUST use [`wrap_dek_with_password`] with a fresh OS CSPRNG salt.
 pub fn wrap_dek_with_password_and_salt(
     password: &[u8],
     dek: &[u8; 32],

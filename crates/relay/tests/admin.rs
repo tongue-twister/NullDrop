@@ -95,12 +95,14 @@ impl AdminHarness {
     }
 
     fn req(&self, method: Method, uri: &str, ip: IpAddr, body: Body) -> Request<Body> {
-        let mut req = Request::builder()
-            .method(method)
+        let mut builder = Request::builder()
+            .method(method.clone())
             .uri(uri)
-            .header("host", "localhost:8080")
-            .body(body)
-            .unwrap();
+            .header("host", "localhost:8080");
+        if method == Method::POST && uri.starts_with("/admin/") {
+            builder = builder.header("content-type", "application/json");
+        }
+        let mut req = builder.body(body).unwrap();
         req.extensions_mut()
             .insert(ConnectInfo(SocketAddr::new(ip, 50_000)));
         req
@@ -648,7 +650,7 @@ fn relay_json_precedence_and_privkey_mismatch_warning() {
 
     // 4. Privkey mismatch detection
     let pem1 = der_to_pem("PRIVATE KEY", &der1);
-    std::fs::write(dir.path().join("privkey.pem"), pem1).unwrap();
+    std::fs::write(dir.path().join("privkey.pem"), pem1.as_bytes()).unwrap();
     assert!(!warn_if_privkey_mismatch(dir.path(), Some(pk1)));
     assert!(warn_if_privkey_mismatch(dir.path(), Some(pk2)));
 }

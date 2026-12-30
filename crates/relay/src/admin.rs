@@ -5,11 +5,12 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Path as AxumPath, Query, Request, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, Method};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
@@ -29,11 +30,13 @@ use zeroize::Zeroizing;
 use crate::clock::format_rfc3339;
 use crate::config::{load_relay_file, save_relay_file, MAX_LICENSED_MAX_TTL_SECS};
 use crate::error::{ApiError, Envelope};
-use crate::handlers::{method_not_allowed_fallback, AppState};
+use crate::handlers::{extract_peer_ip, method_not_allowed_fallback, AppState};
+use crate::ratelimit::BucketKind;
 
 const MAX_ADMIN_BODY_BYTES: usize = 4 * 1024;
 const DEFAULT_DROPS_LIMIT: usize = 100;
 const MAX_DROPS_LIMIT: usize = 1000;
+static PRIVKEY_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub fn admin_router(state: AppState) -> Router<AppState> {
     Router::new()
@@ -68,6 +71,11 @@ fn has_proxy_headers(headers: &HeaderMap) -> bool {
     headers.contains_key("x-forwarded-for")
         || headers.contains_key("forwarded")
         || headers.contains_key("x-real-ip")
+        || headers.contains_key("via")
+        || headers.contains_key("x-forwarded-proto")
+        || headers.contains_key("x-forwarded-host")
+        || headers.contains_key("cf-connecting-ip")
+        || headers.contains_key("true-client-ip")
 }
 
 /// Computes `(admin_enabled, admin_auth_required)` for `GET /v1/capabilities`.
@@ -123,14 +131,64 @@ fn verify_bearer(headers: &HeaderMap, expected: &str) -> bool {
     a.len() == b.len() && bool::from(a.ct_eq(b))
 }
 
+fn is_json_content_type(headers: &HeaderMap) -> bool {
+    let mut vals = headers.get_all(axum::http::header::CONTENT_TYPE).iter();
+    let Some(first) = vals.next() else {
+        return false;
+    };
+    if vals.next().is_some() {
+        return false;
+    }
+    let Ok(ct) = first.to_str() else {
+        return false;
+    };
+    let trimmed = ct.trim();
+    let prefix = "application/json";
+    if trimmed.len() < prefix.len() || !trimmed[..prefix.len()].eq_ignore_ascii_case(prefix) {
+        return false;
+    }
+    let rest = &trimmed[prefix.len()..];
+    rest.is_empty() || rest.starts_with(';') || rest.starts_with(' ') || rest.starts_with('\t')
+}
+
 pub async fn admin_auth_middleware(
     State(state): State<AppState>,
     req: Request,
     next: Next,
 ) -> Response {
     let now = state.clock.now_secs();
+    let connect_info = req.extensions().get::<ConnectInfo<SocketAddr>>().copied();
+    let is_loopback = connect_info.is_some_and(|ci| ci.0.ip().is_loopback());
+    let peer_ip = extract_peer_ip(req.headers(), connect_info, state.config.trust_proxy);
 
-    // 1. CSRF Origin check on all /admin/* routes.
+    // 1. CSRF Origin / Host / Sec-Fetch-Site checks on all /admin/* routes (L-4).
+    if req
+        .headers()
+        .get_all(axum::http::header::ORIGIN)
+        .iter()
+        .count()
+        > 1
+        || req
+            .headers()
+            .get_all(axum::http::header::HOST)
+            .iter()
+            .count()
+            > 1
+    {
+        tracing::info!(event = "admin_origin_mismatch", ts = now, status = 403u16);
+        return ApiError::AdminOriginMismatch.into_response();
+    }
+
+    for sfs in req.headers().get_all("sec-fetch-site") {
+        if sfs
+            .to_str()
+            .is_ok_and(|v| v.trim().eq_ignore_ascii_case("cross-site"))
+        {
+            tracing::info!(event = "admin_origin_mismatch", ts = now, status = 403u16);
+            return ApiError::AdminOriginMismatch.into_response();
+        }
+    }
+
     if let Some(origin_hdr) = req.headers().get(axum::http::header::ORIGIN) {
         let origin_str = origin_hdr.to_str().unwrap_or("");
         let host_str = req
@@ -143,28 +201,52 @@ pub async fn admin_auth_middleware(
         }
     }
 
-    // 2. Auth: Bearer token if NULLDROP_ADMIN_TOKEN is set; otherwise strict loopback-only.
+    // 2. Rate-limit non-loopback requests before auth (M-2).
+    if !is_loopback {
+        if let Err(err) = state.rate_limiter.check(BucketKind::Control, peer_ip, now) {
+            tracing::info!(event = "rate_limited", ts = now, status = 429u16);
+            return err.into_response();
+        }
+    }
+
+    // 3. Auth: Bearer token if NULLDROP_ADMIN_TOKEN is set; otherwise strict loopback-only.
     let admin_token = std::env::var("NULLDROP_ADMIN_TOKEN")
         .ok()
         .filter(|v| !v.is_empty());
 
     if let Some(expected) = admin_token {
         if !verify_bearer(req.headers(), &expected) {
+            if is_loopback {
+                if let Err(err) = state.rate_limiter.check(BucketKind::Control, peer_ip, now) {
+                    tracing::info!(event = "rate_limited", ts = now, status = 429u16);
+                    return err.into_response();
+                }
+            }
             tracing::info!(event = "admin_auth_failed", ts = now, status = 401u16);
             return ApiError::AdminAuthRequired.into_response();
         }
     } else {
-        let connect_info = req.extensions().get::<ConnectInfo<SocketAddr>>().copied();
-        let is_loopback = connect_info.is_some_and(|ci| ci.0.ip().is_loopback());
         let trust_proxy = state.config.trust_proxy;
         let proxy_hdrs = has_proxy_headers(req.headers());
         if !is_loopback || trust_proxy || proxy_hdrs {
+            if is_loopback {
+                if let Err(err) = state.rate_limiter.check(BucketKind::Control, peer_ip, now) {
+                    tracing::info!(event = "rate_limited", ts = now, status = 429u16);
+                    return err.into_response();
+                }
+            }
             tracing::info!(event = "admin_auth_failed", ts = now, status = 403u16);
             return ApiError::AdminForbidden(
                 "Admin access requires NULLDROP_ADMIN_TOKEN when behind a proxy or from non-loopback source".to_string(),
             )
             .into_response();
         }
+    }
+
+    // 4. Require Content-Type: application/json on POST /admin/* routes (L-4).
+    if req.method() == Method::POST && !is_json_content_type(req.headers()) {
+        return ApiError::BadRequest("Content-Type must be application/json".to_string())
+            .into_response();
     }
 
     next.run(req).await
@@ -263,14 +345,22 @@ struct AdminKeygenResponse {
 }
 
 fn write_owner_only(path: &Path, data: &[u8]) -> Result<(), ApiError> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("privkey.pem");
+    let seq = PRIVKEY_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!("{file_name}.tmp-{}-{seq}", std::process::id()));
+
     let mut opts = OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut file = opts.open(path).map_err(|_| ApiError::Internal)?;
+    let mut file = opts.open(&tmp_path).map_err(|_| ApiError::Internal)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -279,12 +369,20 @@ fn write_owner_only(path: &Path, data: &[u8]) -> Result<(), ApiError> {
             .is_err()
         {
             drop(file);
-            let _ = fs::remove_file(path);
+            let _ = fs::remove_file(&tmp_path);
             return Err(ApiError::Internal);
         }
     }
-    file.write_all(data).map_err(|_| ApiError::Internal)?;
-    let _ = file.sync_all();
+    if file.write_all(data).is_err() || file.sync_all().is_err() {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(ApiError::Internal);
+    }
+    drop(file);
+    if fs::rename(&tmp_path, path).is_err() {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(ApiError::Internal);
+    }
     Ok(())
 }
 
@@ -293,6 +391,8 @@ async fn admin_keygen(State(state): State<AppState>, body: Body) -> Result<Respo
     let _raw = axum::body::to_bytes(body, MAX_ADMIN_BODY_BYTES)
         .await
         .map_err(|_| ApiError::BadRequest("request body too large".to_string()))?;
+
+    let _admin_guard = state.admin_config_lock.lock().await;
 
     let data_dir = state.config.data_dir.clone();
     let (pubkey_bytes, pubkey_b64) =
@@ -318,7 +418,7 @@ async fn admin_keygen(State(state): State<AppState>, body: Body) -> Result<Respo
             }
 
             let (pkcs8_der, pubkey) = generate_keypair().map_err(|_| ApiError::Internal)?;
-            let pem = Zeroizing::new(der_to_pem("PRIVATE KEY", &pkcs8_der));
+            let pem = der_to_pem("PRIVATE KEY", &pkcs8_der);
             write_owner_only(&priv_path, pem.as_bytes())?;
 
             let pub_b64 = URL_SAFE_NO_PAD.encode(pubkey);
@@ -422,7 +522,7 @@ async fn admin_issue(State(state): State<AppState>, body: Body) -> Result<Respon
             };
             let der = if raw_key.starts_with(b"-----BEGIN") {
                 let pem_str = std::str::from_utf8(&raw_key).map_err(|_| ApiError::Internal)?;
-                Zeroizing::new(pem_to_der(pem_str).map_err(|_| ApiError::Internal)?)
+                pem_to_der(pem_str).map_err(|_| ApiError::Internal)?
             } else {
                 raw_key
             };
@@ -490,6 +590,8 @@ async fn admin_config(State(state): State<AppState>, body: Body) -> Result<Respo
         .map_err(|_| ApiError::BadRequest("invalid request body".to_string()))?;
     let req: AdminConfigRequest = serde_json::from_slice(&raw)
         .map_err(|_| ApiError::BadRequest("malformed JSON body".to_string()))?;
+
+    let _admin_guard = state.admin_config_lock.lock().await;
 
     let (new_require, new_ttl, has_pubkey) = {
         let cfg = state

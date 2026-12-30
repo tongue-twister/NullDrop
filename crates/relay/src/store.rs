@@ -3,6 +3,7 @@
 //! All chunk bytes are stored as opaque octets in `<data_dir>/drops/<db_key>`.
 //! The relay never parses or inspects chunk contents.
 
+use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -15,6 +16,8 @@ use crate::config::{RelayConfig, MAX_GRACE_SECS};
 use crate::error::ApiError;
 use crate::ids::{ct_eq_db_key, generate_drop_id, DropKey};
 use crate::pow::{compute_adaptive_difficulty, decode_nonce_hex, generate_nonce_hex, verify_pow};
+
+pub const MAX_ACTIVE_POW_CHALLENGES: usize = 10_000;
 
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS drops (
@@ -158,12 +161,95 @@ impl Store {
             .map_err(|_| ApiError::Internal)?;
 
         migrate_drops_per_drop_limits(&conn, &config)?;
+        cleanup_orphan_blobs(&conn, &drops_dir)?;
 
         Ok(Self {
             conn: Mutex::new(conn),
             drops_dir,
             config,
         })
+    }
+
+    /// Lightweight pre-check used before buffering chunk request bodies into RAM (H-1).
+    pub fn check_uploading(
+        &self,
+        drop_key: &DropKey,
+        expected_index: u32,
+        now_secs: i64,
+    ) -> Result<(), ApiError> {
+        let mut conn = self.conn.lock().map_err(|_| ApiError::Internal)?;
+        let row: Option<DropRow> = {
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT db_key, state, created_at, claimed_at, expires_at, chunk_count, total_bytes, max_drop_bytes, unclaimed_ttl_secs
+                       FROM drops
+                      WHERE db_key = ?1",
+                )
+                .map_err(|_| ApiError::Internal)?;
+            let found = stmt
+                .query_row(params![&drop_key.db_key], |r| {
+                    Ok(DropRow {
+                        db_key: r.get(0)?,
+                        state: r.get(1)?,
+                        created_at: r.get(2)?,
+                        claimed_at: r.get(3)?,
+                        expires_at: r.get(4)?,
+                        chunk_count: u64::try_from(r.get::<_, i64>(5)?).unwrap_or(0),
+                        total_bytes: u64::try_from(r.get::<_, i64>(6)?).unwrap_or(0),
+                        max_drop_bytes: u64::try_from(r.get::<_, i64>(7)?).unwrap_or(0),
+                        unclaimed_ttl_secs: u64::try_from(r.get::<_, i64>(8)?).unwrap_or(0),
+                    })
+                })
+                .optional()
+                .map_err(|_| ApiError::Internal)?;
+            match found {
+                Some(r) if ct_eq_db_key(&r.db_key, &drop_key.db_key) => Some(r),
+                _ => None,
+            }
+        };
+
+        let Some(row) = row else {
+            return Err(ApiError::DropNotFound);
+        };
+
+        if now_secs >= row.expires_at {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|_| ApiError::Internal)?;
+            let deleted = tx
+                .execute(
+                    "DELETE FROM drops WHERE db_key = ?1 AND expires_at <= ?2",
+                    params![&row.db_key, now_secs],
+                )
+                .map_err(|_| ApiError::Internal)?;
+            tx.commit().map_err(|_| ApiError::Internal)?;
+            if deleted == 1 {
+                let _ = fs::remove_file(self.blob_path(&row.db_key));
+                tracing::info!(
+                    event = "drop_expired_deleted",
+                    log_id = %drop_key.log_id,
+                    bytes = row.total_bytes,
+                    ts = now_secs,
+                    status = 404u16
+                );
+            }
+            return Err(ApiError::DropNotFound);
+        }
+
+        if row.state != "uploading" {
+            return Err(ApiError::DropFinalized {
+                expires_at: Some(row.expires_at),
+            });
+        }
+
+        if u64::from(expected_index) != row.chunk_count {
+            let expected = u32::try_from(row.chunk_count).unwrap_or(u32::MAX);
+            return Err(ApiError::ChunkOutOfOrder {
+                expected_index: expected,
+            });
+        }
+
+        Ok(())
     }
 
     pub fn drops_dir(&self) -> &Path {
@@ -191,6 +277,16 @@ impl Store {
             params![now_secs],
         )
         .map_err(|_| ApiError::Internal)?;
+
+        let active_challenges: i64 = tx
+            .query_row("SELECT COUNT(*) FROM pow_challenges", [], |row| row.get(0))
+            .map_err(|_| ApiError::Internal)?;
+        if active_challenges >= MAX_ACTIVE_POW_CHALLENGES as i64 {
+            tx.commit().map_err(|_| ApiError::Internal)?;
+            return Err(ApiError::RateLimited {
+                retry_after_secs: 5,
+            });
+        }
 
         let window_count: i64 = tx
             .query_row(
@@ -642,7 +738,11 @@ impl Store {
             return Err(ApiError::DropNotFound);
         }
 
-        let grace = self.config.grace_secs.min(MAX_GRACE_SECS);
+        let grace = self
+            .config
+            .grace_secs
+            .min(MAX_GRACE_SECS)
+            .min(self.config.max_claim_secs);
         let new_expires_at =
             now_secs.saturating_add(i64::try_from(grace).map_err(|_| ApiError::Internal)?);
 
@@ -682,7 +782,7 @@ impl Store {
         let (path, offset, len, renewed_expires) = {
             let mut conn = self.conn.lock().map_err(|_| ApiError::Internal)?;
             let tx = conn
-                .transaction_with_behavior(TransactionBehavior::Deferred)
+                .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|_| ApiError::Internal)?;
 
             let Some(row) = fetch_drop(&tx, &drop_key.db_key)? else {
@@ -775,7 +875,7 @@ impl Store {
         let (path, metas, renewed_expires) = {
             let mut conn = self.conn.lock().map_err(|_| ApiError::Internal)?;
             let tx = conn
-                .transaction_with_behavior(TransactionBehavior::Deferred)
+                .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|_| ApiError::Internal)?;
 
             let Some(row) = fetch_drop(&tx, &drop_key.db_key)? else {
@@ -965,28 +1065,34 @@ impl Store {
 
         let mut drops_deleted = 0u64;
         for key in &expired_keys {
-            let path = self.blob_path(key);
-            match fs::remove_file(&path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(_) => {
-                    tracing::warn!(
-                        event = "sweep_unlink_failed",
-                        ts = now_secs,
-                        status = 500u16
-                    );
-                    continue;
-                }
-            }
-
             let deleted_rows = (|| -> Result<usize, rusqlite::Error> {
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                let n = tx.execute("DELETE FROM drops WHERE db_key = ?1", params![key])?;
+                let n = tx.execute(
+                    "DELETE FROM drops WHERE db_key = ?1 AND expires_at <= ?2",
+                    params![key, now_secs],
+                )?;
                 tx.commit()?;
                 Ok(n)
             })();
             match deleted_rows {
-                Ok(n) => drops_deleted += n as u64,
+                Ok(1) => {
+                    drops_deleted += 1;
+                    let path = self.blob_path(key);
+                    match fs::remove_file(&path) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                        Err(_) => {
+                            tracing::warn!(
+                                event = "sweep_unlink_failed",
+                                ts = now_secs,
+                                status = 500u16
+                            );
+                        }
+                    }
+                }
+                Ok(_) => {
+                    // Drop was renewed or deleted concurrently; do not unlink its blob.
+                }
                 Err(_) => {
                     tracing::warn!(
                         event = "sweep_delete_failed",
@@ -1130,6 +1236,38 @@ pub struct AdminDropRow {
     pub total_bytes: u64,
     pub expires_at: i64,
     pub claimed_at: Option<i64>,
+}
+
+fn cleanup_orphan_blobs(conn: &Connection, drops_dir: &Path) -> Result<(), ApiError> {
+    let mut stmt = conn
+        .prepare("SELECT db_key FROM drops")
+        .map_err(|_| ApiError::Internal)?;
+    let live_keys: HashSet<String> = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(|_| ApiError::Internal)?
+        .collect::<Result<HashSet<_>, _>>()
+        .map_err(|_| ApiError::Internal)?;
+    drop(stmt);
+
+    let entries = match fs::read_dir(drops_dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(ApiError::Internal),
+    };
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        let keep = name.to_str().is_some_and(|s| live_keys.contains(s));
+        if !keep {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    Ok(())
 }
 
 fn migrate_drops_per_drop_limits(conn: &Connection, config: &RelayConfig) -> Result<(), ApiError> {

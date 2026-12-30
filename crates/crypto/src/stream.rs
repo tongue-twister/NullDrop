@@ -268,22 +268,43 @@ pub(crate) fn compute_pad_len(original_len: u64) -> Result<u64, FormatError> {
         .and_then(|v| v.checked_add((TAG_LEN as u64).checked_mul(min_chunks)?))
         .ok_or(FormatError::LengthPrefixInvalid)?;
 
-    let bucket = next_purb_bucket(unpadded_total);
-    let mut n = min_chunks;
-    while let Some(tag_bytes) = (TAG_LEN as u64).checked_mul(n) {
-        let Some(overhead) = (HEADER_LEN as u64).checked_add(tag_bytes) else {
+    let mut bucket = next_purb_bucket(unpadded_total);
+    loop {
+        let mut n = min_chunks.max(
+            bucket
+                .saturating_sub(HEADER_LEN as u64)
+                .div_ceil(FRAME_MAX_LEN as u64),
+        );
+        while let Some(tag_bytes) = (TAG_LEN as u64).checked_mul(n) {
+            if n > u64::from(u32::MAX) {
+                return Ok(0);
+            }
+            let Some(overhead) = (HEADER_LEN as u64).checked_add(tag_bytes) else {
+                break;
+            };
+            let Some(padded_len) = bucket.checked_sub(overhead) else {
+                break;
+            };
+            if padded_len < unpadded_len {
+                break;
+            }
+            let needed_chunks = padded_len.div_ceil(chunk_size);
+            if needed_chunks == n {
+                return Ok(padded_len - unpadded_len);
+            }
+            if needed_chunks < n {
+                break;
+            }
+            n += 1;
+        }
+        let Some(next_start) = bucket.checked_add(1) else {
             break;
         };
-        let Some(padded_len) = bucket.checked_sub(overhead) else {
-            break;
-        };
-        if padded_len < unpadded_len {
+        let next_bucket = next_purb_bucket(next_start);
+        if next_bucket <= bucket {
             break;
         }
-        if padded_len.div_ceil(chunk_size) == n {
-            return Ok(padded_len - unpadded_len);
-        }
-        n += 1;
+        bucket = next_bucket;
     }
 
     Ok(0)
@@ -404,5 +425,40 @@ mod tests {
             matches!(seal_err, FormatError::LengthPrefixInvalid),
             "got {seal_err:?}"
         );
+    }
+
+    #[test]
+    fn compute_pad_len_advances_past_purb_dead_zone() {
+        // Bucket 192 * 2^22 = 805_306_368 lies in the 16-byte inter-chunk dead zone
+        // ((805_306_368 - 40) % 65_552 == 8). Sizes around 764..=768 MiB whose
+        // first candidate bucket is 192 * 2^22 must advance to the next PURB bucket
+        // (193 * 2^22 = 809_500_672) instead of returning pad_len == 0.
+        let dead_bucket: u64 = 192 * (1u64 << 22);
+        let next_bucket: u64 = 193 * (1u64 << 22);
+        assert_eq!(next_purb_bucket(dead_bucket), dead_bucket);
+        assert_eq!(next_purb_bucket(dead_bucket + 1), next_bucket);
+
+        for original_len in [
+            764 * 1024 * 1024u64,
+            765 * 1024 * 1024u64,
+            766 * 1024 * 1024u64,
+            767 * 1024 * 1024u64,
+            805_000_000u64,
+        ] {
+            let pad_len = compute_pad_len(original_len).expect("valid pad_len");
+            assert!(
+                pad_len > 0,
+                "original_len={original_len} must not fall back to zero padding"
+            );
+            let padded_len = (LEN_PREFIX_SIZE as u64) + original_len + pad_len;
+            let chunks = padded_len.div_ceil(u64::from(CHUNK_SIZE));
+            let wire_total = (HEADER_LEN as u64) + padded_len + (TAG_LEN as u64) * chunks;
+            assert_eq!(
+                wire_total,
+                next_purb_bucket(wire_total),
+                "wire_total={wire_total} for original_len={original_len} must equal a valid PURB bucket"
+            );
+            assert_eq!(wire_total, next_bucket);
+        }
     }
 }

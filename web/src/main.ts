@@ -774,11 +774,25 @@ export function showSuccess(message: string, sha256Hex: string): void {
   show(resultSuccess);
 }
 
+const POW_WORKER_TIMEOUT_MS = 120_000;
+const MAX_POW_DIFFICULTY = 28;
+
 function solvePowInWorker(
   nonce: string,
   difficulty: number,
   signal?: AbortSignal
 ): Promise<number> {
+  if (
+    !Number.isInteger(difficulty) ||
+    difficulty < 0 ||
+    difficulty > MAX_POW_DIFFICULTY
+  ) {
+    return Promise.reject(
+      new Error(
+        `Invalid PoW difficulty (must be integer 0..=${MAX_POW_DIFFICULTY})`
+      )
+    );
+  }
   setStatusPixelBusy(true);
   return new Promise<number>((resolve, reject) => {
     if (signal?.aborted) {
@@ -788,7 +802,12 @@ function solvePowInWorker(
     }
     const worker = new Worker("/assets/pow-worker.js", { type: "module" });
     let settled = false;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
     const cleanup = () => {
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
+      }
       if (!settled) {
         settled = true;
         setStatusPixelBusy(false);
@@ -801,6 +820,11 @@ function solvePowInWorker(
       reject(new DOMException("Aborted", "AbortError"));
     };
     signal?.addEventListener("abort", onAbort, { once: true });
+
+    timeoutId = setTimeout(() => {
+      cleanup();
+      reject(new Error("PoW solving timed out"));
+    }, POW_WORKER_TIMEOUT_MS);
 
     worker.onmessage = (
       ev: MessageEvent<{ ok: boolean; counter?: number; error?: string }>
@@ -1524,6 +1548,9 @@ export async function receiveFile(
   let opener: AsyncStreamOpener | null = null;
   let sha: Sha256Stream | null = null;
   let writable: FsaWritableStream | null = null;
+  const plaintextParts: Uint8Array[] = [];
+  const bundleChunks: Uint8Array[] = [];
+  const previewChunks: Uint8Array[] = [];
 
   try {
     // Only use File System Access API for v1 links carrying &n= (where the
@@ -1582,11 +1609,8 @@ export async function receiveFile(
     }
 
     const tracker = createThroughputTracker();
-    const plaintextParts: BlobPart[] = [];
     let bundleManifest: BundleManifest | null = null;
-    const bundleChunks: Uint8Array[] = [];
     let bundleTotalBytes = 0;
-    const previewChunks: Uint8Array[] = [];
     let previewBytes = 0;
     let previewOverflow = false;
     let receivedCipherBytes = 0;
@@ -1613,6 +1637,9 @@ export async function receiveFile(
             previewBytes += pt.length;
           } else {
             previewOverflow = true;
+            for (const c of previewChunks) {
+              zeroize(c);
+            }
             previewChunks.length = 0;
           }
         }
@@ -1869,9 +1896,13 @@ export async function receiveFile(
         await writable.close();
         writable = null;
       } else {
-        const blob = new Blob(plaintextParts, {
+        const blob = new Blob(plaintextParts as BlobPart[], {
           type: "application/octet-stream",
         });
+        for (const part of plaintextParts) {
+          zeroize(part);
+        }
+        plaintextParts.length = 0;
         const objectUrl = URL.createObjectURL(blob);
 
         const a = document.createElement("a");
@@ -1903,14 +1934,22 @@ export async function receiveFile(
 
       if (onTextPreview && !previewOverflow) {
         const merged = new Uint8Array(previewBytes);
-        let off = 0;
-        for (const c of previewChunks) {
-          merged.set(c, off);
-          off += c.length;
-        }
-        const decoded = decodeTextPreview(merged);
-        if (decoded !== null) {
-          onTextPreview(decoded);
+        try {
+          let off = 0;
+          for (const c of previewChunks) {
+            merged.set(c, off);
+            off += c.length;
+          }
+          for (const c of previewChunks) {
+            zeroize(c);
+          }
+          previewChunks.length = 0;
+          const decoded = decodeTextPreview(merged);
+          if (decoded !== null) {
+            onTextPreview(decoded);
+          }
+        } finally {
+          zeroize(merged);
         }
       }
     }
@@ -1932,6 +1971,18 @@ export async function receiveFile(
     }
   } finally {
     setStatusPixelBusy(false);
+    for (const part of plaintextParts) {
+      zeroize(part);
+    }
+    plaintextParts.length = 0;
+    for (const c of bundleChunks) {
+      zeroize(c);
+    }
+    bundleChunks.length = 0;
+    for (const c of previewChunks) {
+      zeroize(c);
+    }
+    previewChunks.length = 0;
     if (sha) {
       sha.free();
       sha = null;
@@ -2117,67 +2168,7 @@ function initSendView(client: RelayClient): void {
 
   onLangChangeCallbacks.push(() => {
     refreshLicensePlaceholders();
-    const setSendMode = (mode: "file" | "text") => {
-    sendMode = mode;
-    hide(sendError);
-    const isText = mode === "text";
-    if (modeFileBtn) {
-      modeFileBtn.classList.toggle("tab--active", !isText);
-      modeFileBtn.setAttribute("aria-selected", String(!isText));
-    }
-    if (modeTextBtn) {
-      modeTextBtn.classList.toggle("tab--active", isText);
-      modeTextBtn.setAttribute("aria-selected", String(isText));
-    }
-    if (isText) {
-      hide(dropZone);
-      hide(fileChip);
-      if (fileListEl) hide(fileListEl);
-      if (textModeSection) show(textModeSection);
-      sendBtn.disabled = false;
-    } else {
-      if (textModeSection) hide(textModeSection);
-      show(dropZone);
-      renderSelectedFiles();
-    }
-  };
-
-  if (modeFileBtn) {
-    modeFileBtn.addEventListener("click", () => setSendMode("file"));
-  }
-  if (modeTextBtn) {
-    modeTextBtn.addEventListener("click", () => setSendMode("text"));
-  }
-
-  if (dicewareGenerateBtn && dicewareOutput && dicewarePassphraseEl) {
-    dicewareGenerateBtn.addEventListener("click", () => {
-      const rawCount = Number.parseInt(dicewareWordsSelect?.value ?? "5", 10);
-      const count: 4 | 5 | 6 =
-        rawCount === 4 || rawCount === 6 ? rawCount : 5;
-      const { passphrase, entropyBits } = generatePassphrase(count);
-      lastDicewareEntropyBits = entropyBits;
-      dicewarePassphraseEl.textContent = passphrase;
-      if (sendPasswordInput) {
-        sendPasswordInput.value = passphrase;
-      }
-      if (dicewareEntropyEl) {
-        dicewareEntropyEl.textContent = t("send.diceware.entropy", {
-          bits: entropyBits,
-        });
-      }
-      show(dicewareOutput);
-    });
-  }
-
-  if (dicewareCopyBtn && dicewarePassphraseEl) {
-    dicewareCopyBtn.addEventListener("click", () => {
-      const phrase = dicewarePassphraseEl.textContent ?? "";
-      if (!phrase) return;
-      void copyWithFeedback(phrase, dicewareCopyBtn);
-    });
-  }
-
-  if (sendPasswordInput && sendPasswordToggle) {
+    if (sendPasswordInput && sendPasswordToggle) {
       const isText = sendPasswordInput.type === "text";
       sendPasswordToggle.textContent = isText
         ? t("send.password.toggle.hide")
@@ -2287,10 +2278,58 @@ function initSendView(client: RelayClient): void {
     if (reenterBtn) hide(reenterBtn);
   };
 
+  const adminAuthCard = document.getElementById("admin-auth-card");
+  const adminAuthForm = document.getElementById(
+    "admin-auth-form"
+  ) as HTMLFormElement | null;
+  const adminTokenInput = document.getElementById(
+    "admin-token-input"
+  ) as HTMLInputElement | null;
+  const adminLockBtn = document.getElementById(
+    "admin-lock-btn"
+  ) as HTMLButtonElement | null;
+
+  const updateAdminAuthUi = () => {
+    const needsPrompt =
+      currentCapabilities.admin_auth_required && adminToken === null;
+    if (adminAuthCard) {
+      if (needsPrompt) {
+        show(adminAuthCard);
+      } else {
+        hide(adminAuthCard);
+      }
+    }
+    if (adminLockBtn) {
+      if (currentCapabilities.admin_auth_required && adminToken !== null) {
+        show(adminLockBtn);
+      } else {
+        hide(adminLockBtn);
+      }
+    }
+  };
+
+  const clearAdminToken = () => {
+    adminToken = null;
+    if (adminTokenInput) {
+      adminTokenInput.value = "";
+    }
+    const grid = document.getElementById("admin-status-grid");
+    if (grid) grid.textContent = "";
+    const tbody = document.getElementById("admin-drops-tbody");
+    if (tbody) tbody.textContent = "";
+    const blobEl = document.getElementById(
+      "admin-issue-blob"
+    ) as HTMLInputElement | null;
+    if (blobEl) blobEl.value = "";
+    const issueRes = document.getElementById("admin-issue-result");
+    if (issueRes) hide(issueRes);
+    updateAdminAuthUi();
+  };
+
   const handleAdminMutationError = (err: unknown) => {
     if (err instanceof RelayHttpError) {
       if (err.status === 401 || err.status === 403) {
-        adminToken = null;
+        clearAdminToken();
         showAdminError(err.code, err.message, true);
       } else {
         showAdminError(err.code, err.message, false);
@@ -2428,6 +2467,7 @@ function initSendView(client: RelayClient): void {
       return true;
     } catch (err) {
       if (err instanceof RelayHttpError && (err.status === 401 || err.status === 403)) {
+        clearAdminToken();
         showAdminError(err.code, err.message, true);
       } else if (err instanceof RelayHttpError) {
         showAdminError(err.code, err.message, false);
@@ -2452,32 +2492,49 @@ function initSendView(client: RelayClient): void {
 
   if (tabAdmin && adminView) {
     tabAdmin.addEventListener("click", async () => {
-      if (currentCapabilities.admin_auth_required && adminToken === null) {
-        const entered = window.prompt("Enter admin token:");
-        if (entered === null || entered.trim() === "") {
-          return;
-        }
-        adminToken = entered.trim();
-      }
       clearLastSentPassword();
       setActiveTab("admin");
       hide(sendView);
       hide(receiveInfoView);
       show(adminView);
+      hideAdminError();
+      updateAdminAuthUi();
+      if (currentCapabilities.admin_auth_required && adminToken === null) {
+        adminTokenInput?.focus();
+        return;
+      }
       await refreshAdminPanel();
     });
+
+    if (adminAuthForm && adminTokenInput) {
+      adminAuthForm.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const entered = adminTokenInput.value.trim();
+        adminTokenInput.value = "";
+        if (!entered) {
+          return;
+        }
+        adminToken = entered;
+        updateAdminAuthUi();
+        await refreshAdminPanel();
+      });
+    }
+
+    if (adminLockBtn) {
+      adminLockBtn.addEventListener("click", () => {
+        clearAdminToken();
+        hideAdminError();
+        adminTokenInput?.focus();
+      });
+    }
 
     const reenterTokenBtn = document.getElementById(
       "admin-reenter-token-btn"
     ) as HTMLButtonElement | null;
     if (reenterTokenBtn) {
-      reenterTokenBtn.addEventListener("click", async () => {
-        const entered = window.prompt("Enter admin token:");
-        if (entered === null || entered.trim() === "") {
-          return;
-        }
-        adminToken = entered.trim();
-        await refreshAdminPanel();
+      reenterTokenBtn.addEventListener("click", () => {
+        clearAdminToken();
+        adminTokenInput?.focus();
       });
     }
 
@@ -2609,6 +2666,7 @@ function initSendView(client: RelayClient): void {
   show(sendView);
 
   tabSend.addEventListener("click", () => {
+    clearAdminToken();
     setActiveTab("send");
     hide(receiveInfoView);
     if (adminView) hide(adminView);
@@ -2616,6 +2674,7 @@ function initSendView(client: RelayClient): void {
   });
 
   tabReceive.addEventListener("click", () => {
+    clearAdminToken();
     clearLastSentPassword();
     setActiveTab("receive");
     hide(sendView);
@@ -2624,6 +2683,7 @@ function initSendView(client: RelayClient): void {
   });
 
   backToSendBtn.addEventListener("click", () => {
+    clearAdminToken();
     setActiveTab("send");
     hide(receiveInfoView);
     if (adminView) hide(adminView);

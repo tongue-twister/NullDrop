@@ -280,9 +280,9 @@ or (with cosign installed):
 
 ```sh
 cosign verify-blob \
+  --bundle nulldrop-2.3.0-windows-x64.exe.sigstore.json \
   --certificate-identity-regexp 'https://github\.com/tongue-twister/NullDrop/.*' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --signature nulldrop-2.3.0-windows-x64.exe.sig \
   nulldrop-2.3.0-windows-x64.exe
 ```
 

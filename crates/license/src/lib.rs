@@ -21,6 +21,7 @@ use zeroize::Zeroizing;
 
 pub const SIGNING_DOMAIN: &[u8] = b"nulldrop/v1/license\0";
 pub const VERSION_PREFIX: &str = "ndl1.";
+pub const MAX_LICENSE_BLOB_LEN: usize = 4096;
 const VERSION_TAG: &str = "ndl1";
 const ID_HASH_DOMAIN: &[u8] = b"nulldrop/v1/license-id";
 const ED25519_SPKI_PREFIX: [u8; 12] = [
@@ -138,6 +139,11 @@ pub fn verify_blob(
     pubkey: &[u8; 32],
     now_unix_secs: u64,
 ) -> Result<LicensePayload, LicenseError> {
+    if blob.len() > MAX_LICENSE_BLOB_LEN {
+        return Err(LicenseError::Malformed(format!(
+            "license blob exceeds maximum length ({MAX_LICENSE_BLOB_LEN} bytes)"
+        )));
+    }
     let mut parts = blob.split('.');
     let version = parts
         .next()
@@ -198,6 +204,11 @@ pub fn verify_blob(
 /// Used by clients for pre-check UX only (e.g., extracting `max_drop_bytes`
 /// before upload). Never use for authorization — the relay runs `verify_blob`.
 pub fn parse_blob_unverified(blob: &str) -> Result<LicensePayload, LicenseError> {
+    if blob.len() > MAX_LICENSE_BLOB_LEN {
+        return Err(LicenseError::Malformed(format!(
+            "license blob exceeds maximum length ({MAX_LICENSE_BLOB_LEN} bytes)"
+        )));
+    }
     let mut parts = blob.split('.');
     let version = parts
         .next()
@@ -261,14 +272,30 @@ pub fn generate_keypair() -> Result<(Zeroizing<Vec<u8>>, [u8; 32]), LicenseError
     Ok((der, pubkey))
 }
 
-/// Load an Ed25519 keypair from PKCS#8 DER bytes (accepts both v1 and v2).
+/// Load an Ed25519 keypair from PKCS#8 DER bytes.
+///
+/// Prefers strict PKCS#8 v2 parsing (`Ed25519KeyPair::from_pkcs8`) which
+/// verifies that the embedded public key matches the private seed. Falls back
+/// to PKCS#8 v1 parsing (`from_pkcs8_maybe_unchecked`) only when a sign+verify
+/// self-check against the keypair's public key succeeds.
 pub fn load_keypair_from_pkcs8_der(der: &[u8]) -> Result<Ed25519KeyPair, LicenseError> {
-    Ed25519KeyPair::from_pkcs8_maybe_unchecked(der)
-        .map_err(|_| LicenseError::Malformed("invalid PKCS#8 Ed25519 private key".to_string()))
+    if let Ok(kp) = Ed25519KeyPair::from_pkcs8(der) {
+        return Ok(kp);
+    }
+    let kp = Ed25519KeyPair::from_pkcs8_maybe_unchecked(der)
+        .map_err(|_| LicenseError::Malformed("invalid PKCS#8 Ed25519 private key".to_string()))?;
+    const SELF_CHECK_MSG: &[u8] = b"nulldrop/v1/pkcs8-self-check";
+    let sig = kp.sign(SELF_CHECK_MSG);
+    UnparsedPublicKey::new(&ED25519, kp.public_key().as_ref())
+        .verify(SELF_CHECK_MSG, sig.as_ref())
+        .map_err(|_| {
+            LicenseError::Malformed("PKCS#8 Ed25519 keypair failed self-check".to_string())
+        })?;
+    Ok(kp)
 }
 
-/// Decode a PEM block into raw DER bytes.
-pub fn pem_to_der(pem: &str) -> Result<Vec<u8>, LicenseError> {
+/// Decode a PEM block into zeroizing raw DER bytes.
+pub fn pem_to_der(pem: &str) -> Result<Zeroizing<Vec<u8>>, LicenseError> {
     let mut in_body = false;
     let mut b64 = Zeroizing::new(String::new());
     for line in pem.lines() {
@@ -291,13 +318,14 @@ pub fn pem_to_der(pem: &str) -> Result<Vec<u8>, LicenseError> {
     }
     STANDARD
         .decode(b64.as_str())
+        .map(Zeroizing::new)
         .map_err(|_| LicenseError::Malformed("invalid base64 in PEM block".to_string()))
 }
 
-/// Encode raw DER bytes as a 64-column PEM block.
-pub fn der_to_pem(label: &str, der: &[u8]) -> String {
+/// Encode raw DER bytes as a zeroizing 64-column PEM block.
+pub fn der_to_pem(label: &str, der: &[u8]) -> Zeroizing<String> {
     let b64 = Zeroizing::new(STANDARD.encode(der));
-    let mut out = String::new();
+    let mut out = Zeroizing::new(String::new());
     out.push_str(&format!("-----BEGIN {label}-----\n"));
     for chunk in b64.as_bytes().chunks(64) {
         if let Ok(line) = std::str::from_utf8(chunk) {

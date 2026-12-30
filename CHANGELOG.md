@@ -5,6 +5,89 @@ All notable changes to NullDrop are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.1] - 2026-12-30
+
+### Security
+- **Relay hardening (`crates/relay`):**
+  - Pre-check drop existence, `uploading` state, and chunk contiguity in SQLite
+    before buffering request bodies (`put_chunk`, `put_chunk_batch`); bound
+    batch body limit by requested `count` and wrap body reads in a 60s timeout.
+  - Rate-limit non-loopback and failed `/admin/*` authentication attempts
+    (`BucketKind::Control`); expand `has_proxy_headers` (`Via`,
+    `X-Forwarded-Proto`, `X-Forwarded-Host`, `CF-Connecting-IP`,
+    `True-Client-IP`); reject duplicate `Origin`/`Host`,
+    `Sec-Fetch-Site: cross-site`, and non-`application/json` `POST /admin/*`.
+  - Write `privkey.pem` atomically (`create_new` + `0600` + `sync_all` +
+    `rename`) and serialize `admin_keygen`/`admin_config` via an async mutex.
+  - Switch `get_chunk`/`get_chunk_batch` to `TransactionBehavior::Immediate`;
+    make `sweep_expired` conditionally delete (`AND expires_at <= ?2`) before
+    unlinking blobs; cap active `pow_challenges` at `10,000`; clean orphan
+    blobs on `Store::open`; clamp `claim_drop` grace by `max_claim_secs`.
+  - Add `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and
+    `X-Frame-Options: DENY` to `/v1/*`, `/admin/*`, and web responses.
+- **Crypto & License hardening (`crates/crypto`, `crates/license`, `docs/FORMAT.md §7`):**
+  - Advance past the 16-byte inter-chunk PURB dead zone via
+    `next_purb_bucket(bucket + 1)` instead of falling back to `pad_len = 0`
+    (`docs/FORMAT.md §7`).
+  - Mark `StreamOpener::done` only after final length/metadata validation;
+    expose `WasmStreamOpener::isPoisoned()`; wrap internal `prefix_bytes`,
+    `metadata_bytes`, and owned secret WASM inputs in `Zeroizing`.
+  - Enforce `MAX_LICENSE_BLOB_LEN = 4096` at entry of `verify_blob` and
+    `parse_blob_unverified`; prefer strict PKCS#8 v2 parsing (`from_pkcs8`)
+    with sign+verify self-check on v1 fallback; return `Zeroizing` buffers from
+    `pem_to_der` and `der_to_pem`.
+- **CLI hardening (`crates/cli`):**
+  - Strictly validate host/port in `normalize_base_host` (reject `@` userinfo
+    and empty/zero/non-numeric ports) + defense-in-depth `extract_host_from_authority`
+    so `http://example.onion:` can never bypass Rule 9 Tor policy.
+  - Clamp `relay_max_batch` to `256`; reject `chunk_count == 0 || > u32::MAX`
+    after `POST /claim` and on `DownloadState` load.
+  - Strip C0/C1 control chars and Unicode bidi overrides and trim stem spaces
+    before Windows reserved-name checks in `sanitize_filename`.
+  - Pass `O_NOFOLLOW` on Unix (via existing `nix` `"fs"` feature, zero new
+    crates) for owner-only/`.part`/state/PID/privkey/`relay.log` files; use
+    `create_new(true)` for atomic temp files; check `symlink_metadata` instead
+    of `.exists()`.
+  - Unlink `UploadState` on `cancel` `404`/`410` and on early upload I/O/resume
+    failures.
+- **Web client hardening (`web/`):**
+  - Mirror Rust C1/bidi/reserved-stem filename sanitization; validate integer
+    PoW difficulty `0..=28` with a 120s worker timeout; zeroize `plaintextParts`,
+    `bundleChunks`, `previewChunks`, and merged preview buffers after use and in
+    `receiveFile()` `finally`.
+  - Replace `window.prompt` admin token dialog with an inline
+    `<input type="password" autocomplete="off">` form, **Lock / Clear token**
+    button, and automatic token clear on tab leave (Rule 7 compliant).
+  - Remove duplicate `onLangChangeCallbacks` event listeners and update stale
+    v1 filename labels.
+- **CI, Supply-Chain & Deployment hardening:**
+  - Pin every external GitHub Action in `.github/workflows/` to a 40-char
+    commit SHA with least-privilege `permissions:`; add `cargo fmt --check`,
+    `cargo audit`, WASM feature tests, web unit tests, and Linux Playwright E2E
+    to `ci.yml`; add weekly `.github/workflows/audit.yml`; run tests before
+    signing and remove mutable `target/` cache in `release.yml`; switch Cosign
+    to self-contained `--bundle` (`.sigstore.json`).
+  - Pin `Dockerfile` base images by multi-arch `@sha256:` digests and verify
+    `wasm-pack` SHA-256 over TLS 1.2+; harden `docker-compose.yml`
+    (`127.0.0.1:8080:8080`, `cap_drop: [ALL]`, `no-new-privileges:true`,
+    read-only `tor` with `tmpfs: [/tmp]`) and `docs/HOSTED.md` systemd + nginx
+    recipes.
+- No new dependencies; `Cargo.lock` and `web/package-lock.json` untouched.
+
+### Added
+- Expanded deterministic fuzzing in `crates/crypto/tests/fuzz.rs` and
+  `crates/cli/tests/fuzz.rs`, plus 9 relay hardening regression tests in
+  `crates/relay/tests/hardening.rs` and unit tests in `web/tests/unit/web.test.mjs`.
+- `.github/dependabot.yml`, `SECURITY.md`, `CONTRIBUTING.md`, GitHub issue/PR
+  templates, and `harness/phase-21-hardening.md`.
+
+### Changed
+- Moved `RELEASE_NOTES_v1.0.0.md` to `docs/archive/RELEASE_NOTES_v1.0.0.md`.
+- Refreshed `README.md` (badges, v2/v2.1 bundles, IBM Plex Sans attribution,
+  Cosign `--bundle`, `--ignore-missing` checksums), `docs/FAQ.md` (Q11 bundles),
+  `docs/ABUSE.md` (48h unclaimed TTL default), `docs/INSTALL.md`, and
+  `docs/HARDENING.md`.
+
 ## [2.3.0] - 2026-12-29
 
 ### Added

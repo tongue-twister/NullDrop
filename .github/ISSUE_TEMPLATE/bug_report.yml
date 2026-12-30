@@ -1,0 +1,58 @@
+name: Bug Report
+description: Report a reproducible bug in NullDrop (for security issues, use Private Vulnerability Reporting instead)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Security vulnerabilities:** Do NOT open a public issue. Use
+        [Private Vulnerability Reporting](https://github.com/tongue-twister/NullDrop/security/advisories/new)
+        (see `SECURITY.md`).
+        **Privacy reminder:** Never paste real share URLs containing `#<key>` fragments, passwords, or license tokens.
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - CLI (`nulldrop send` / `receive` / `cancel`)
+        - Relay (`nulldrop relay serve` / Docker)
+        - Web UI (browser)
+        - Crypto / Wire format
+        - Packaging / Install
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: NullDrop version
+      placeholder: "e.g., nulldrop 2.3.1"
+    validations:
+      required: true
+
+  - type: input
+    id: platform
+    attributes:
+      label: OS / Browser
+      placeholder: "e.g., Linux x64 / Windows 11 / Tor Browser 14"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run ...
+        2. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs. actual behavior
+    validations:
+      required: true

@@ -1,6 +1,7 @@
 //! Strict URL parsing, host resolution, DEK fragment validation, and
 //! fragment-free API URL construction (docs/FORMAT.md §8, docs/THREAT_MODEL.md §5).
 
+use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
@@ -8,6 +9,7 @@ use std::time::Duration;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use nulldrop_crypto::password::{SALT_LEN as PW_SALT_LEN, WRAPPED_DEK_LEN};
+use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::error::CliError;
@@ -90,18 +92,91 @@ pub fn normalize_base_host(raw: &str) -> Result<String, CliError> {
     };
 
     let authority = rest.trim_end_matches('/');
-    if authority.is_empty() || authority.contains('/') || authority.contains('?') {
+    if authority.is_empty()
+        || authority.contains('/')
+        || authority.contains('?')
+        || authority.contains('\\')
+        || authority.contains('%')
+    {
         return Err(CliError::Usage(
-            "relay host must be scheme + authority only (no path or query)".to_string(),
+            "relay host must be scheme + authority only (no path, query, backslash, or percent-encoding)"
+                .to_string(),
         ));
     }
-    if authority.chars().any(char::is_whitespace) {
+    if !authority.is_ascii() {
         return Err(CliError::Usage(
-            "relay host must not contain whitespace".to_string(),
+            "relay host must contain ASCII characters only (use punycode for IDNs)".to_string(),
+        ));
+    }
+    if authority.contains('@') {
+        return Err(CliError::Usage(
+            "relay host must not contain userinfo ('@')".to_string(),
+        ));
+    }
+    if authority
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(CliError::Usage(
+            "relay host must not contain whitespace or control characters".to_string(),
+        ));
+    }
+
+    if let Some(after_bracket) = authority.strip_prefix('[') {
+        let Some((host_inner, port_rest)) = after_bracket.split_once(']') else {
+            return Err(CliError::Usage(
+                "invalid IPv6 relay host: missing closing ']'".to_string(),
+            ));
+        };
+        if host_inner.parse::<std::net::Ipv6Addr>().is_err() {
+            return Err(CliError::Usage(
+                "invalid IPv6 relay host inside brackets".to_string(),
+            ));
+        }
+        if !port_rest.is_empty() {
+            let Some(port_str) = port_rest.strip_prefix(':') else {
+                return Err(CliError::Usage("invalid relay host port".to_string()));
+            };
+            validate_host_port(port_str)?;
+        }
+    } else if let Some((host_part, port_str)) = authority.rsplit_once(':') {
+        if !is_valid_ascii_hostname(host_part) {
+            return Err(CliError::Usage(
+                "invalid relay host (use ASCII hostname or bracketed IPv6)".to_string(),
+            ));
+        }
+        validate_host_port(port_str)?;
+    } else if !is_valid_ascii_hostname(authority) {
+        return Err(CliError::Usage(
+            "invalid relay host (use ASCII hostname or bracketed IPv6)".to_string(),
         ));
     }
 
     Ok(format!("{scheme}{authority}"))
+}
+
+fn is_valid_ascii_hostname(host: &str) -> bool {
+    !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+}
+
+fn validate_host_port(port_str: &str) -> Result<u16, CliError> {
+    if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(CliError::Usage(
+            "relay host port must be a valid port number (1..=65535)".to_string(),
+        ));
+    }
+    let port: u16 = port_str.parse().map_err(|_| {
+        CliError::Usage("relay host port must be a valid port number (1..=65535)".to_string())
+    })?;
+    if port == 0 {
+        return Err(CliError::Usage(
+            "relay host port must be a valid port number (1..=65535)".to_string(),
+        ));
+    }
+    Ok(port)
 }
 
 /// Returns `true` if `base_host` targets a `.onion` hostname (case-insensitive,
@@ -363,6 +438,10 @@ pub fn is_non_loopback_http(base_host: &str) -> bool {
 }
 
 fn extract_host_from_authority(authority: &str) -> &str {
+    // Defense-in-depth: strip any userinfo prefix and trailing empty/numeric port.
+    let authority = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, rest)| rest);
     if authority.starts_with('[') {
         if let Some(end) = authority.find(']') {
             return &authority[..=end];
@@ -370,7 +449,7 @@ fn extract_host_from_authority(authority: &str) -> &str {
         return authority;
     }
     match authority.rsplit_once(':') {
-        Some((h, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => h,
+        Some((h, port)) if port.is_empty() || port.chars().all(|c| c.is_ascii_digit()) => h,
         _ => authority,
     }
 }
@@ -504,19 +583,24 @@ pub fn parse_fragment_key(fragment_part: &str) -> Result<FragmentKey, CliError> 
     )?))
 }
 
+fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
 /// Sanitizes an untrusted filename to a safe basename (<= 100 UTF-8 bytes),
 /// preserving the original extension. Returns `None` if invalid or empty.
 pub fn sanitize_filename(raw: &str) -> Option<String> {
     // Basename only: strip everything up to the last '/' or '\'.
     let base = raw.rsplit(['/', '\\']).next().unwrap_or("");
 
-    // Strip ASCII control characters (0x00..=0x1F, 0x7F).
+    // Strip all Unicode control characters (C0, DEL, C1 U+0080..=U+009F)
+    // and Unicode bidirectional control characters (RLO/LRO/etc.).
     let mut name: String = base
         .chars()
-        .filter(|&c| {
-            let u = c as u32;
-            u >= 0x20 && u != 0x7F
-        })
+        .filter(|&c| !c.is_control() && !is_bidi_control(c))
         .collect();
 
     // Trim leading/trailing whitespace and dots until stable.
@@ -537,8 +621,8 @@ pub fn sanitize_filename(raw: &str) -> Option<String> {
         return None;
     }
 
-    // Reject Windows reserved device names (including with any extension, e.g. CON.txt).
-    let stem = name.split('.').next().unwrap_or(&name);
+    // Reject Windows reserved device names (including trailing spaces on stem, e.g. "CON .txt").
+    let stem = name.split('.').next().unwrap_or(&name).trim_end();
     if is_windows_reserved_name(stem) {
         return None;
     }
@@ -738,4 +822,210 @@ pub fn build_protected_share_url(
 pub fn default_output_filename(drop_id: &str) -> String {
     let prefix = &drop_id[..drop_id.len().min(8)];
     format!("nulldrop-{prefix}.bin")
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct StreamMetadataJson {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mime: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BundleFileEntry {
+    pub name: String,
+    pub size: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mime: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct BundleMetadataJson {
+    pub kind: String,
+    pub files: Vec<BundleFileEntry>,
+}
+
+pub enum ParsedV2Metadata {
+    Single { filename: Option<String> },
+    Bundle(Vec<BundleFileEntry>),
+}
+
+pub fn parse_v2_metadata(
+    raw: &[u8],
+    declared_len: Option<u64>,
+) -> Result<ParsedV2Metadata, CliError> {
+    if raw.is_empty() {
+        return Ok(ParsedV2Metadata::Single { filename: None });
+    }
+    let val: serde_json::Value = serde_json::from_slice(raw)
+        .map_err(|_| CliError::Crypto("invalid drop metadata JSON".to_string()))?;
+    let Some(obj) = val.as_object() else {
+        return Err(CliError::Crypto("invalid drop metadata JSON".to_string()));
+    };
+    match obj.get("kind") {
+        None => {
+            let parsed: StreamMetadataJson = serde_json::from_value(val)
+                .map_err(|_| CliError::Crypto("invalid drop metadata JSON".to_string()))?;
+            Ok(ParsedV2Metadata::Single {
+                filename: parsed.filename.as_deref().and_then(sanitize_filename),
+            })
+        }
+        Some(serde_json::Value::String(k)) if k == "bundle" => {
+            let Some(files_val) = obj.get("files").and_then(|v| v.as_array()) else {
+                return Err(CliError::Crypto(
+                    "invalid bundle metadata: missing files array".to_string(),
+                ));
+            };
+            if files_val.is_empty() {
+                return Err(CliError::Crypto(
+                    "invalid bundle metadata: empty files array".to_string(),
+                ));
+            }
+            let mut entries = Vec::with_capacity(files_val.len());
+            let mut seen_lower: HashSet<String> = HashSet::with_capacity(files_val.len());
+            let mut sum: u64 = 0;
+
+            for item in files_val {
+                let Some(entry_obj) = item.as_object() else {
+                    return Err(CliError::Crypto(
+                        "invalid bundle metadata: malformed file entry".to_string(),
+                    ));
+                };
+                let Some(raw_name) = entry_obj.get("name").and_then(|v| v.as_str()) else {
+                    return Err(CliError::Crypto(
+                        "invalid bundle metadata: missing file name".to_string(),
+                    ));
+                };
+                let Some(size) = entry_obj.get("size").and_then(|v| v.as_u64()) else {
+                    return Err(CliError::Crypto(
+                        "invalid bundle metadata: invalid file size".to_string(),
+                    ));
+                };
+                let mime = match entry_obj.get("mime") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(serde_json::Value::String(m)) if !m.is_empty() => Some(m.clone()),
+                    Some(serde_json::Value::String(_)) => None,
+                    Some(_) => {
+                        return Err(CliError::Crypto(
+                            "invalid bundle metadata: invalid mime field".to_string(),
+                        ));
+                    }
+                };
+
+                if raw_name.contains('/') || raw_name.contains('\\') || raw_name.contains("..") {
+                    return Err(CliError::Crypto(
+                        "invalid bundle metadata: unsafe filename".to_string(),
+                    ));
+                }
+                let Some(safe_name) = sanitize_filename(raw_name) else {
+                    return Err(CliError::Crypto(
+                        "invalid bundle metadata: unsafe filename".to_string(),
+                    ));
+                };
+                if safe_name != raw_name {
+                    return Err(CliError::Crypto(
+                        "invalid bundle metadata: unsafe filename".to_string(),
+                    ));
+                }
+
+                let lower = safe_name.to_lowercase();
+                if !seen_lower.insert(lower) {
+                    return Err(CliError::Crypto(
+                        "invalid bundle metadata: duplicate filename".to_string(),
+                    ));
+                }
+
+                sum = sum.checked_add(size).ok_or_else(|| {
+                    CliError::Crypto("invalid bundle metadata: size overflow".to_string())
+                })?;
+
+                entries.push(BundleFileEntry {
+                    name: safe_name,
+                    size,
+                    mime,
+                });
+            }
+
+            if declared_len != Some(sum) {
+                return Err(CliError::Crypto(
+                    "invalid bundle metadata: size sum does not match stream length".to_string(),
+                ));
+            }
+
+            Ok(ParsedV2Metadata::Bundle(entries))
+        }
+        Some(_) => Err(CliError::Crypto(
+            "unsupported drop metadata kind".to_string(),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_base_host_rejects_empty_port_userinfo_and_bad_ports() {
+        for bad in [
+            "http://example.onion:",
+            "https://example.onion:",
+            "http://user@example.onion",
+            "http://user:pass@127.0.0.1:8080",
+            "http://127.0.0.1:",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:abc",
+            "http://127.0.0.1:99999",
+            "http://[::1]:",
+            "http://[::1]:0",
+            "http://[::1]:abc",
+            "http://example.%6fnion",
+            "http://example.onion\\x",
+            "http://example\u{3002}onion",
+            "http://[example.onion]",
+        ] {
+            assert!(
+                normalize_base_host(bad).is_err(),
+                "expected normalize_base_host({bad:?}) to fail"
+            );
+        }
+
+        // Defense-in-depth: is_onion_host still catches trailing colon / userinfo.
+        assert!(is_onion_host("http://example.onion:"));
+        assert!(is_onion_host("http://user@example.onion"));
+        assert!(check_onion_policy("http://example.onion:", false).is_err());
+
+        // Valid hosts remain accepted.
+        assert_eq!(
+            normalize_base_host("http://127.0.0.1:8080/").unwrap(),
+            "http://127.0.0.1:8080"
+        );
+        assert_eq!(
+            normalize_base_host("http://[::1]:8080").unwrap(),
+            "http://[::1]:8080"
+        );
+        assert_eq!(
+            normalize_base_host("https://nulldrop.com").unwrap(),
+            "https://nulldrop.com"
+        );
+    }
+
+    #[test]
+    fn sanitize_filename_strips_c1_bidi_and_rejects_trailing_space_reserved_stem() {
+        assert_eq!(
+            sanitize_filename("report\u{202E}fdp.exe"),
+            Some("reportfdp.exe".to_string())
+        );
+        assert_eq!(
+            sanitize_filename("hello\u{0085}\u{009B}world.txt"),
+            Some("helloworld.txt".to_string())
+        );
+        assert_eq!(
+            sanitize_filename("a\u{061C}\u{200E}\u{200F}\u{2066}\u{2069}b.pdf"),
+            Some("ab.pdf".to_string())
+        );
+        assert_eq!(sanitize_filename("CON .txt"), None);
+        assert_eq!(sanitize_filename("nul   .pdf"), None);
+        assert_eq!(sanitize_filename("lpt1\t.bin"), None);
+    }
 }

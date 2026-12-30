@@ -112,7 +112,7 @@ Already-issued challenges retain the difficulty stored when they were issued.
 - Upload idle TTL (`uploading`): `NULLDROP_UPLOAD_IDLE_SECS` (default
   `14400`, 4 hours), refreshed on each chunk `PUT` up to
   `created_at + NULLDROP_MAX_CLAIM_SECS`.
-- Ready TTL (`ready`): `NULLDROP_UNCLAIMED_TTL_SECS` (default `86400`, 24 hours)
+- Ready TTL (`ready`): `NULLDROP_UNCLAIMED_TTL_SECS` (default `172800`, 48 hours)
   from upload finalization.
 - Claimed grace period: `min(NULLDROP_GRACE_SECS, 300)` (default `300`, 5
   minutes; relay refuses to start if `NULLDROP_GRACE_SECS > 300`). Each

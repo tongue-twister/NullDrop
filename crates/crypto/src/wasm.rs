@@ -26,9 +26,11 @@ pub fn wasm_generate_file_key() -> Result<Vec<u8>, JsValue> {
 /// Validates a 40-byte v1 or v2 preamble and derives the 32-byte per-stream
 /// AES-256-GCM key via HKDF-SHA256 for immediate import into WebCrypto.
 #[wasm_bindgen(js_name = deriveStreamKey)]
-pub fn wasm_derive_stream_key(key: &[u8], preamble: &[u8]) -> Result<Vec<u8>, JsValue> {
+pub fn wasm_derive_stream_key(key: Vec<u8>, preamble: &[u8]) -> Result<Vec<u8>, JsValue> {
+    let key = Zeroizing::new(key);
     let key_arr = Zeroizing::new(
-        <[u8; 32]>::try_from(key).map_err(|_| JsValue::from_str("key must be 32 bytes"))?,
+        <[u8; 32]>::try_from(key.as_slice())
+            .map_err(|_| JsValue::from_str("key must be 32 bytes"))?,
     );
     let stream_key = derive_stream_key_from_preamble(&key_arr, preamble)
         .map_err(|e| JsValue::from_str(&e.to_string()))?;
@@ -89,9 +91,12 @@ impl WrappedDek {
 
 /// Wraps a 32-byte DEK with a UTF-8 password using Argon2id + AES-256-GCM.
 #[wasm_bindgen]
-pub fn wrap_dek_with_password_wasm(password: &str, dek: &[u8]) -> Result<WrappedDek, JsValue> {
+pub fn wrap_dek_with_password_wasm(password: String, dek: Vec<u8>) -> Result<WrappedDek, JsValue> {
+    let password = Zeroizing::new(password);
+    let dek = Zeroizing::new(dek);
     let dek_arr = Zeroizing::new(
-        <[u8; 32]>::try_from(dek).map_err(|_| JsValue::from_str("dek must be 32 bytes"))?,
+        <[u8; 32]>::try_from(dek.as_slice())
+            .map_err(|_| JsValue::from_str("dek must be 32 bytes"))?,
     );
     let (salt, wrapped) = wrap_dek_with_password(password.as_bytes(), &dek_arr)
         .map_err(|e| JsValue::from_str(&e.to_string()))?;
@@ -104,10 +109,11 @@ pub fn wrap_dek_with_password_wasm(password: &str, dek: &[u8]) -> Result<Wrapped
 /// Unwraps a 48-byte password-wrapped DEK using Argon2id + AES-256-GCM.
 #[wasm_bindgen]
 pub fn unwrap_dek_with_password_wasm(
-    password: &str,
+    password: String,
     salt: &[u8],
     wrapped: &[u8],
 ) -> Result<Vec<u8>, JsValue> {
+    let password = Zeroizing::new(password);
     let salt_arr = <[u8; PW_SALT_LEN]>::try_from(salt)
         .map_err(|_| JsValue::from_str("invalid password or corrupted link"))?;
     let wrapped_arr = <[u8; WRAPPED_DEK_LEN]>::try_from(wrapped)
@@ -125,9 +131,11 @@ pub struct WasmStreamSealer {
 #[wasm_bindgen(js_class = StreamSealer)]
 impl WasmStreamSealer {
     #[wasm_bindgen(constructor)]
-    pub fn new(key: &[u8], total_plaintext_len: f64) -> Result<WasmStreamSealer, JsValue> {
+    pub fn new(key: Vec<u8>, total_plaintext_len: f64) -> Result<WasmStreamSealer, JsValue> {
+        let key = Zeroizing::new(key);
         let key_arr = Zeroizing::new(
-            <[u8; 32]>::try_from(key).map_err(|_| JsValue::from_str("key must be 32 bytes"))?,
+            <[u8; 32]>::try_from(key.as_slice())
+                .map_err(|_| JsValue::from_str("key must be 32 bytes"))?,
         );
         if !total_plaintext_len.is_finite()
             || total_plaintext_len < 0.0
@@ -202,12 +210,15 @@ pub struct WasmStreamSealerV2 {
 impl WasmStreamSealerV2 {
     #[wasm_bindgen(constructor)]
     pub fn new(
-        key: &[u8],
+        key: Vec<u8>,
         total_plaintext_len: f64,
-        metadata_json: &str,
+        metadata_json: String,
     ) -> Result<WasmStreamSealerV2, JsValue> {
+        let key = Zeroizing::new(key);
+        let metadata_json = Zeroizing::new(metadata_json);
         let key_arr = Zeroizing::new(
-            <[u8; 32]>::try_from(key).map_err(|_| JsValue::from_str("key must be 32 bytes"))?,
+            <[u8; 32]>::try_from(key.as_slice())
+                .map_err(|_| JsValue::from_str("key must be 32 bytes"))?,
         );
         if !total_plaintext_len.is_finite()
             || total_plaintext_len < 0.0
@@ -281,9 +292,11 @@ pub struct WasmStreamOpener {
 #[wasm_bindgen(js_class = StreamOpener)]
 impl WasmStreamOpener {
     #[wasm_bindgen(constructor)]
-    pub fn new(key: &[u8], preamble: &[u8]) -> Result<WasmStreamOpener, JsValue> {
+    pub fn new(key: Vec<u8>, preamble: &[u8]) -> Result<WasmStreamOpener, JsValue> {
+        let key = Zeroizing::new(key);
         let key_arr = Zeroizing::new(
-            <[u8; 32]>::try_from(key).map_err(|_| JsValue::from_str("key must be 32 bytes"))?,
+            <[u8; 32]>::try_from(key.as_slice())
+                .map_err(|_| JsValue::from_str("key must be 32 bytes"))?,
         );
         let inner =
             StreamOpener::new(&key_arr, preamble).map_err(|e| JsValue::from_str(&e.to_string()))?;
@@ -296,6 +309,11 @@ impl WasmStreamOpener {
 
     pub fn poison(&mut self) {
         self.inner.poison();
+    }
+
+    #[wasm_bindgen(js_name = isPoisoned)]
+    pub fn is_poisoned(&self) -> bool {
+        self.inner.is_poisoned()
     }
 
     #[wasm_bindgen(js_name = prepareOpenChunk)]

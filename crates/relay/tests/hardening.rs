@@ -683,3 +683,448 @@ async fn crash_during_delete_recovers() {
         .await;
     assert_eq!(st, StatusCode::NOT_FOUND);
 }
+
+/// Phase 21 (v2.3.1) Wave 21A relay security hardening regression tests.
+/// Covers H-1, M-2, M-4, M-5, L-1, L-2, L-4, and L-5.
+mod wave_21a_hardening {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::sync::{Arc, OnceLock};
+
+    use axum::body::Body;
+    use axum::extract::ConnectInfo;
+    use axum::http::{Method, Request, StatusCode};
+    use nulldrop_relay::ids::parse_drop_id;
+    use nulldrop_relay::pow::verify_pow;
+    use nulldrop_relay::store::MAX_ACTIVE_POW_CHALLENGES;
+    use nulldrop_relay::{build_router, AppState, Clock, FakeClock, RelayConfig, Store};
+    use serde_json::Value;
+    use tempfile::TempDir;
+    use tokio::sync::Mutex as AsyncMutex;
+    use tower::ServiceExt;
+
+    fn env_lock() -> &'static AsyncMutex<()> {
+        static LOCK: OnceLock<AsyncMutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| AsyncMutex::new(()))
+    }
+
+    struct EnvGuard {
+        key: &'static str,
+        prev: Option<String>,
+    }
+
+    impl EnvGuard {
+        fn set(key: &'static str, val: &str) -> Self {
+            let prev = std::env::var(key).ok();
+            std::env::set_var(key, val);
+            Self { key, prev }
+        }
+
+        fn remove(key: &'static str) -> Self {
+            let prev = std::env::var(key).ok();
+            std::env::remove_var(key);
+            Self { key, prev }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            if let Some(ref v) = self.prev {
+                std::env::set_var(self.key, v);
+            } else {
+                std::env::remove_var(self.key);
+            }
+        }
+    }
+
+    struct TestRelay {
+        _dir: TempDir,
+        clock: Arc<FakeClock>,
+        state: AppState,
+        app: axum::Router,
+    }
+
+    impl TestRelay {
+        fn new(mut cfg: RelayConfig) -> Self {
+            let dir = TempDir::new().expect("temp dir");
+            cfg.data_dir = dir.path().to_path_buf();
+            cfg.pow_difficulty = 8;
+            cfg.pow_adaptive_threshold = 100_000;
+            cfg.pow_max_difficulty = 8;
+            let clock = Arc::new(FakeClock::new(1_766_700_000));
+            let state = AppState::new(cfg, clock.clone() as Arc<dyn Clock>).expect("AppState");
+            let app = build_router(state.clone());
+            Self {
+                _dir: dir,
+                clock,
+                state,
+                app,
+            }
+        }
+
+        async fn send(&self, req: Request<Body>) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+            let resp = self.app.clone().oneshot(req).await.expect("oneshot");
+            let status = resp.status();
+            let headers = resp.headers().clone();
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec();
+            (status, headers, bytes)
+        }
+
+        fn req(&self, method: Method, uri: &str, ip: IpAddr, body: Body) -> Request<Body> {
+            let mut req = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("host", "localhost:8080")
+                .body(body)
+                .unwrap();
+            req.extensions_mut()
+                .insert(ConnectInfo(SocketAddr::new(ip, 50_000)));
+            req
+        }
+
+        async fn create_drop(&self) -> String {
+            let (s, _, b) = self
+                .send(self.req(Method::POST, "/v1/pow/challenge", loopback(), Body::empty()))
+                .await;
+            assert_eq!(s, StatusCode::OK);
+            let ch: Value = serde_json::from_slice(&b).unwrap();
+            let nonce_hex = ch["data"]["nonce"].as_str().unwrap();
+            let diff = ch["data"]["difficulty"].as_u64().unwrap() as u8;
+            let nonce_bytes: [u8; 32] = hex::decode(nonce_hex).unwrap().try_into().unwrap();
+            let mut counter = 0u64;
+            while !verify_pow(&nonce_bytes, counter, diff) {
+                counter += 1;
+            }
+            let payload = serde_json::json!({
+                "pow": { "nonce": nonce_hex, "counter": counter }
+            });
+            let (s, _, b) = self
+                .send(self.req(
+                    Method::POST,
+                    "/v1/drops",
+                    loopback(),
+                    Body::from(payload.to_string()),
+                ))
+                .await;
+            assert_eq!(s, StatusCode::OK);
+            let v: Value = serde_json::from_slice(&b).unwrap();
+            v["data"]["drop_id"].as_str().unwrap().to_string()
+        }
+    }
+
+    fn loopback() -> IpAddr {
+        IpAddr::V4(Ipv4Addr::LOCALHOST)
+    }
+
+    fn remote_ip() -> IpAddr {
+        IpAddr::V4(Ipv4Addr::new(198, 51, 100, 42))
+    }
+
+    #[tokio::test]
+    async fn h1_precheck_rejects_unknown_drop_before_buffering_oversized_body() {
+        let r = TestRelay::new(RelayConfig::default());
+        // Valid 22-char base64url drop_id (16 bytes) that does not exist in SQLite.
+        let unknown_id = "AAAAAAAAAAAAAAAAAAAAAA";
+        // Oversized body (> 65592 bytes) would return 413 if body were buffered first.
+        let huge = vec![0x41u8; 100_000];
+
+        let (s, _, b) = r
+            .send(r.req(
+                Method::PUT,
+                &format!("/v1/drops/{unknown_id}/chunks/0"),
+                loopback(),
+                Body::from(huge.clone()),
+            ))
+            .await;
+        assert_eq!(
+            s,
+            StatusCode::NOT_FOUND,
+            "got {}",
+            String::from_utf8_lossy(&b)
+        );
+
+        let (s2, _, b2) = r
+            .send(r.req(
+                Method::PUT,
+                &format!("/v1/drops/{unknown_id}/chunks?start=0&count=1"),
+                loopback(),
+                Body::from(huge),
+            ))
+            .await;
+        assert_eq!(
+            s2,
+            StatusCode::NOT_FOUND,
+            "got {}",
+            String::from_utf8_lossy(&b2)
+        );
+    }
+
+    #[tokio::test]
+    async fn h1_batch_max_body_bytes_bounded_by_requested_count() {
+        let r = TestRelay::new(RelayConfig::default());
+        let drop_id = r.create_drop().await;
+
+        // Request declares count=1 (max body = 4 + 65592 = 65596), send > 65596 bytes -> 413.
+        let oversized_for_count_1 = vec![0u8; 70_000];
+        let (s, _, b) = r
+            .send(r.req(
+                Method::PUT,
+                &format!("/v1/drops/{drop_id}/chunks?start=0&count=1&final=true"),
+                loopback(),
+                Body::from(oversized_for_count_1),
+            ))
+            .await;
+        assert_eq!(
+            s,
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "got {}",
+            String::from_utf8_lossy(&b)
+        );
+    }
+
+    #[tokio::test]
+    async fn m2_admin_auth_rate_limited_on_repeated_failures() {
+        let _lock = env_lock().lock().await;
+        let _g = EnvGuard::set(
+            "NULLDROP_ADMIN_TOKEN",
+            "0123456789abcdef0123456789abcdef0123456789abcdef",
+        );
+        let r = TestRelay::new(RelayConfig::default());
+
+        let mut saw_401 = 0usize;
+        let mut saw_429 = 0usize;
+        for _ in 0..15 {
+            let mut req = r.req(Method::GET, "/admin/status", remote_ip(), Body::empty());
+            req.headers_mut()
+                .insert("authorization", "Bearer wrong-token".parse().unwrap());
+            let (s, _, _) = r.send(req).await;
+            match s {
+                StatusCode::UNAUTHORIZED => saw_401 += 1,
+                StatusCode::TOO_MANY_REQUESTS => saw_429 += 1,
+                other => panic!("unexpected status: {other}"),
+            }
+        }
+        assert!(saw_401 > 0, "expected initial 401 responses");
+        assert!(saw_429 > 0, "expected 429 rate limit after burst");
+    }
+
+    #[tokio::test]
+    async fn m4_sweep_expired_does_not_unlink_concurrently_renewed_drop() {
+        let r = TestRelay::new(RelayConfig::default());
+        let drop_id = r.create_drop().await;
+        let drop_key = parse_drop_id(&drop_id).unwrap();
+
+        // Upload 1 chunk and finalize -> ready -> claim.
+        let (s, _, _) = r
+            .send(r.req(
+                Method::PUT,
+                &format!("/v1/drops/{drop_id}/chunks/0?final=true"),
+                loopback(),
+                Body::from(vec![0xABu8; 64]),
+            ))
+            .await;
+        assert_eq!(s, StatusCode::OK);
+        let (s, _, _) = r
+            .send(r.req(
+                Method::POST,
+                &format!("/v1/drops/{drop_id}/claim"),
+                loopback(),
+                Body::empty(),
+            ))
+            .await;
+        assert_eq!(s, StatusCode::OK);
+
+        let blob_path = r.state.store.blob_path(&drop_key.db_key);
+        assert!(blob_path.exists());
+
+        // Advance clock before expiry, renew via get_chunk, then sweep at an older timestamp.
+        r.clock.advance(60);
+        let renewed_chunk = r
+            .state
+            .store
+            .get_chunk(&drop_key, 0, r.clock.now_secs())
+            .expect("chunk readable and renewed");
+        assert_eq!(renewed_chunk.bytes.len(), 64);
+
+        // Sweeping at a timestamp <= original expiry (before renewed_expires) must keep both DB row and blob.
+        let report = r
+            .state
+            .store
+            .sweep_expired(renewed_chunk.expires_at - 1)
+            .expect("sweep");
+        assert_eq!(report.drops_deleted, 0);
+        assert!(
+            blob_path.exists(),
+            "blob must still exist after non-expired sweep"
+        );
+
+        // Sweeping at renewed_expires must delete DB row AND unlink blob.
+        let report2 = r
+            .state
+            .store
+            .sweep_expired(renewed_chunk.expires_at)
+            .expect("sweep expired");
+        assert_eq!(report2.drops_deleted, 1);
+        assert!(
+            !blob_path.exists(),
+            "blob must be unlinked after expiry delete"
+        );
+    }
+
+    #[test]
+    fn m5_pow_challenges_capped_at_max_active() {
+        let dir = TempDir::new().unwrap();
+        let cfg = RelayConfig {
+            data_dir: dir.path().to_path_buf(),
+            ..RelayConfig::default()
+        };
+        let store = Store::open(cfg).expect("open store");
+        let now = 1_766_700_000i64;
+
+        // Seed MAX_ACTIVE_POW_CHALLENGES active rows directly in SQLite to keep test fast.
+        {
+            let conn = rusqlite::Connection::open(dir.path().join("relay.db")).unwrap();
+            let tx = conn.unchecked_transaction().unwrap();
+            {
+                let mut stmt = tx
+                    .prepare(
+                        "INSERT INTO pow_challenges (nonce, difficulty, created_at, expires_at)
+                         VALUES (?1, 16, ?2, ?3)",
+                    )
+                    .unwrap();
+                for i in 0..MAX_ACTIVE_POW_CHALLENGES {
+                    stmt.execute(rusqlite::params![format!("{i:064x}"), now, now + 60])
+                        .unwrap();
+                }
+            }
+            tx.commit().unwrap();
+        }
+
+        // Issuing one more active challenge must fail with 429 RateLimited.
+        let err = store.issue_pow_challenge(now).unwrap_err();
+        assert_eq!(err.status(), StatusCode::TOO_MANY_REQUESTS);
+
+        // Once those challenges expire, issuing succeeds again.
+        let rec = store
+            .issue_pow_challenge(now + 61)
+            .expect("expired challenges pruned before cap check");
+        assert_eq!(rec.nonce.len(), 64);
+    }
+
+    #[tokio::test]
+    async fn l1_expanded_proxy_headers_block_loopback_admin_without_token() {
+        let _lock = env_lock().lock().await;
+        let _g = EnvGuard::remove("NULLDROP_ADMIN_TOKEN");
+        let r = TestRelay::new(RelayConfig::default());
+
+        for (hdr, val) in [
+            ("via", "1.1 proxy.example"),
+            ("x-forwarded-proto", "https"),
+            ("x-forwarded-host", "example.com"),
+            ("cf-connecting-ip", "203.0.113.5"),
+            ("true-client-ip", "203.0.113.6"),
+        ] {
+            let mut req = r.req(Method::GET, "/admin/status", loopback(), Body::empty());
+            req.headers_mut().insert(hdr, val.parse().unwrap());
+            let (s, _, _) = r.send(req).await;
+            assert_eq!(
+                s,
+                StatusCode::FORBIDDEN,
+                "proxy header {hdr} must block unauthenticated loopback admin"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn l2_security_headers_present_on_v1_and_admin_responses() {
+        let _lock = env_lock().lock().await;
+        let _g = EnvGuard::remove("NULLDROP_ADMIN_TOKEN");
+        let r = TestRelay::new(RelayConfig::default());
+
+        for uri in ["/v1/capabilities", "/admin/status"] {
+            let (s, headers, _) = r
+                .send(r.req(Method::GET, uri, loopback(), Body::empty()))
+                .await;
+            assert_eq!(s, StatusCode::OK);
+            assert_eq!(headers.get("x-content-type-options").unwrap(), "nosniff");
+            assert_eq!(headers.get("referrer-policy").unwrap(), "no-referrer");
+            assert_eq!(headers.get("x-frame-options").unwrap(), "DENY");
+            assert_eq!(headers.get("cache-control").unwrap(), "no-store");
+        }
+    }
+
+    #[tokio::test]
+    async fn l4_admin_rejects_duplicate_origin_host_cross_site_and_non_json_post() {
+        let _lock = env_lock().lock().await;
+        let _g = EnvGuard::remove("NULLDROP_ADMIN_TOKEN");
+        let r = TestRelay::new(RelayConfig::default());
+
+        // Duplicate Origin header -> 403
+        let mut req = r.req(Method::GET, "/admin/status", loopback(), Body::empty());
+        req.headers_mut()
+            .append("origin", "http://localhost:8080".parse().unwrap());
+        req.headers_mut()
+            .append("origin", "https://evil.example".parse().unwrap());
+        let (s, _, _) = r.send(req).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+
+        // Duplicate Host header -> 403
+        let mut req = r.req(Method::GET, "/admin/status", loopback(), Body::empty());
+        req.headers_mut()
+            .append("host", "evil.example".parse().unwrap());
+        let (s, _, _) = r.send(req).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+
+        // Sec-Fetch-Site: cross-site -> 403
+        let mut req = r.req(Method::GET, "/admin/status", loopback(), Body::empty());
+        req.headers_mut()
+            .insert("sec-fetch-site", "cross-site".parse().unwrap());
+        let (s, _, _) = r.send(req).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+
+        // POST /admin/* without Content-Type: application/json -> 400
+        let req = r.req(Method::POST, "/admin/keygen", loopback(), Body::from("{}"));
+        let (s, _, _) = r.send(req).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+
+        // POST /admin/* with text/plain -> 400
+        let mut req = r.req(Method::POST, "/admin/keygen", loopback(), Body::from("{}"));
+        req.headers_mut()
+            .insert("content-type", "text/plain".parse().unwrap());
+        let (s, _, _) = r.send(req).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+
+        // POST /admin/* with application/json; charset=utf-8 -> 200
+        let mut req = r.req(Method::POST, "/admin/keygen", loopback(), Body::from("{}"));
+        req.headers_mut().insert(
+            "content-type",
+            "application/json; charset=utf-8".parse().unwrap(),
+        );
+        let (s, _, _) = r.send(req).await;
+        assert_eq!(s, StatusCode::OK);
+    }
+
+    #[test]
+    fn l5_store_open_cleans_orphan_blobs() {
+        let dir = TempDir::new().unwrap();
+        let cfg = RelayConfig {
+            data_dir: dir.path().to_path_buf(),
+            ..RelayConfig::default()
+        };
+        let store = Store::open(cfg.clone()).unwrap();
+        let orphan = store
+            .drops_dir()
+            .join("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
+        std::fs::write(&orphan, b"orphan-ciphertext").unwrap();
+        assert!(orphan.exists());
+        drop(store);
+
+        let _reopened = Store::open(cfg).unwrap();
+        assert!(
+            !orphan.exists(),
+            "Store::open must unlink orphan blobs not referenced in drops table"
+        );
+    }
+}

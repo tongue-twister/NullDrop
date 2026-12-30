@@ -13,6 +13,7 @@ Specs in `docs/vault/03-Specs/` are authored by the **NullDrop Advisor** (`.agen
 *(None currently active — start a new preflight with `nulldrop-advisor`.)*
 
 ## Completed Specs
+- [[03-Specs/v2-3-1-security-hardening|v2.3.1 — Security Hardening, CI/Supply-Chain & Repo Polish]] (`status: done`, Phase 21)
 - [[03-Specs/v2-3-cli-pipelining|v2.3 — Pipelined CLI Batching & Dockerfile Toolchain Sync]] (`status: done`, Phase 20)
 - [[03-Specs/v2-2-webcrypto-aes-gcm|v2.2 — WebCrypto AES-GCM Hardware Acceleration]] (`status: done`, Phase 19)
 - [[03-Specs/v2-1-multi-file-bundles|v2.1 — Multi-File Bundles & cargo-binstall Metadata]] (`status: done`, Phase 18)

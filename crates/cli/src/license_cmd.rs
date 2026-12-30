@@ -46,7 +46,8 @@ pub fn write_owner_only(path: &Path, data: &[u8]) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        opts.mode(0o600)
+            .custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits());
     }
     let mut file = opts
         .open(path)
@@ -92,7 +93,7 @@ fn warn_if_privkey_permissive(path: &Path) {
 pub fn run_keygen(out_priv: &Path, out_pub: &Path) -> Result<(), CliError> {
     let (pkcs8_der, pubkey) = generate_keypair().map_err(|err| CliError::Usage(err.to_string()))?;
 
-    let pem = Zeroizing::new(der_to_pem("PRIVATE KEY", &pkcs8_der));
+    let pem = der_to_pem("PRIVATE KEY", &pkcs8_der);
     write_owner_only(out_priv, pem.as_bytes()).map_err(CliError::Usage)?;
 
     let pub_b64 = URL_SAFE_NO_PAD.encode(pubkey);
@@ -133,7 +134,7 @@ pub fn run_issue(args: IssueArgs<'_>) -> Result<(), CliError> {
     let der = if raw_key.starts_with(b"-----BEGIN") {
         let pem_str = std::str::from_utf8(&raw_key)
             .map_err(|_| CliError::Usage("private key PEM is not valid UTF-8".to_string()))?;
-        Zeroizing::new(pem_to_der(pem_str).map_err(|err| CliError::Usage(err.to_string()))?)
+        pem_to_der(pem_str).map_err(|err| CliError::Usage(err.to_string()))?
     } else {
         raw_key
     };

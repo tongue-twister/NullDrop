@@ -29,7 +29,7 @@ export const hu: Record<MessageKey, string> = {
   "send.text.label": "Titkos tartalom",
   "send.text.placeholder":
     "Illeszd be ide a titkos szöveget. A böngésződben titkosítódik feltöltés előtt.",
-  "send.text.name_label": "Fájlnév (a címzett látja a linkben)",
+  "send.text.name_label": "Fájlnév (a dropban titkosítva)",
   "send.diceware.button": "Erős jelmondat generálása",
   "send.diceware.entropy": "{bits} bit entrópia",
   "send.diceware.words_label": "Szavak:",
@@ -259,4 +259,9 @@ export const hu: Record<MessageKey, string> = {
     " Egy globális passzív megfigyelő, aki mindkét felet látja, korrelálhatja a forgalom időzítését. A Tor növeli a korreláció költségét, de nem oldja meg.",
   "footer.font_licenses": "Betűtípus licencek (SIL OFL 1.1)",
   "footer.docs_link": "Dokumentáció",
+
+  "admin.auth.title": "Admin hitelesítés",
+  "admin.auth.label": "Admin token",
+  "admin.auth.unlock": "Feloldás",
+  "admin.auth.lock": "Zárolás / Token törlése",
 };

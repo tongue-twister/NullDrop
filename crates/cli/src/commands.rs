@@ -15,7 +15,7 @@ use nulldrop_crypto::format::{HEADER_LEN, MAX_METADATA_BYTES, NONCE_PREFIX_LEN, 
 use nulldrop_crypto::password::{unwrap_dek_with_password, wrap_dek_with_password};
 use nulldrop_crypto::{generate_file_key, StreamOpener, StreamSealer};
 use nulldrop_license::{parse_blob_unverified, parse_duration_secs, LicensePayload};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
@@ -27,6 +27,7 @@ use crate::http::{GetChunkResponse, PutChunkBatchOutcome, PutChunkOutcome, Relay
 const STATE_WRITE_CHUNK_INTERVAL: u32 = 64;
 const STATE_WRITE_TIME_INTERVAL: Duration = Duration::from_secs(5);
 const TOR_DEFAULT_MAX_BATCH_CHUNKS: u32 = 8;
+const MAX_CLIENT_BATCH_CHUNKS: u32 = 256;
 use crate::pow::solve_pow;
 use crate::state::{
     create_owner_only_file, derive_state_key, hash_drop_id_for_state, open_part_for_resume,
@@ -36,8 +37,9 @@ use crate::state::{
 use crate::ui::{render_qr_unicode, ProgressBar};
 use crate::url::{
     build_protected_share_url, build_share_url, decode_dek_fragment, default_output_filename,
-    is_non_loopback_http, parse_cancel_target, parse_share_url, resolve_host, resolve_tor_for_host,
-    sanitize_filename, validate_drop_id, FragmentKey, TorMode,
+    is_non_loopback_http, parse_cancel_target, parse_share_url, parse_v2_metadata, resolve_host,
+    resolve_tor_for_host, sanitize_filename, validate_drop_id, BundleFileEntry, BundleMetadataJson,
+    FragmentKey, ParsedV2Metadata, StreamMetadataJson, TorMode,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -55,33 +57,6 @@ impl WireFormat {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-struct StreamMetadataJson {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    filename: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    mime: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-struct BundleFileEntry {
-    name: String,
-    size: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    mime: Option<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct BundleMetadataJson {
-    kind: String,
-    files: Vec<BundleFileEntry>,
-}
-
-enum ParsedV2Metadata {
-    Single { filename: Option<String> },
-    Bundle(Vec<BundleFileEntry>),
-}
-
 fn build_v2_metadata_bytes(filename: Option<&str>, mime: Option<&str>) -> Vec<u8> {
     let safe_name = filename.and_then(sanitize_filename);
     let safe_mime = mime.filter(|m| !m.is_empty()).map(ToString::to_string);
@@ -93,115 +68,6 @@ fn build_v2_metadata_bytes(filename: Option<&str>, mime: Option<&str>) -> Vec<u8
         mime: safe_mime,
     };
     serde_json::to_vec(&meta).unwrap_or_default()
-}
-
-fn parse_v2_metadata(raw: &[u8], declared_len: Option<u64>) -> Result<ParsedV2Metadata, CliError> {
-    if raw.is_empty() {
-        return Ok(ParsedV2Metadata::Single { filename: None });
-    }
-    let val: serde_json::Value = serde_json::from_slice(raw)
-        .map_err(|_| CliError::Crypto("invalid drop metadata JSON".to_string()))?;
-    let Some(obj) = val.as_object() else {
-        return Err(CliError::Crypto("invalid drop metadata JSON".to_string()));
-    };
-    match obj.get("kind") {
-        None => {
-            let parsed: StreamMetadataJson = serde_json::from_value(val)
-                .map_err(|_| CliError::Crypto("invalid drop metadata JSON".to_string()))?;
-            Ok(ParsedV2Metadata::Single {
-                filename: parsed.filename.as_deref().and_then(sanitize_filename),
-            })
-        }
-        Some(serde_json::Value::String(k)) if k == "bundle" => {
-            let Some(files_val) = obj.get("files").and_then(|v| v.as_array()) else {
-                return Err(CliError::Crypto(
-                    "invalid bundle metadata: missing files array".to_string(),
-                ));
-            };
-            if files_val.is_empty() {
-                return Err(CliError::Crypto(
-                    "invalid bundle metadata: empty files array".to_string(),
-                ));
-            }
-            let mut entries = Vec::with_capacity(files_val.len());
-            let mut seen_lower: HashSet<String> = HashSet::with_capacity(files_val.len());
-            let mut sum: u64 = 0;
-
-            for item in files_val {
-                let Some(entry_obj) = item.as_object() else {
-                    return Err(CliError::Crypto(
-                        "invalid bundle metadata: malformed file entry".to_string(),
-                    ));
-                };
-                let Some(raw_name) = entry_obj.get("name").and_then(|v| v.as_str()) else {
-                    return Err(CliError::Crypto(
-                        "invalid bundle metadata: missing file name".to_string(),
-                    ));
-                };
-                let Some(size) = entry_obj.get("size").and_then(|v| v.as_u64()) else {
-                    return Err(CliError::Crypto(
-                        "invalid bundle metadata: invalid file size".to_string(),
-                    ));
-                };
-                let mime = match entry_obj.get("mime") {
-                    None | Some(serde_json::Value::Null) => None,
-                    Some(serde_json::Value::String(m)) if !m.is_empty() => Some(m.clone()),
-                    Some(serde_json::Value::String(_)) => None,
-                    Some(_) => {
-                        return Err(CliError::Crypto(
-                            "invalid bundle metadata: invalid mime field".to_string(),
-                        ));
-                    }
-                };
-
-                // Require flat, already-sanitized filename (rejects path traversal,
-                // separators, control chars, reserved Windows names, and >100 B).
-                if raw_name.contains('/') || raw_name.contains('\\') || raw_name.contains("..") {
-                    return Err(CliError::Crypto(
-                        "invalid bundle metadata: unsafe filename".to_string(),
-                    ));
-                }
-                let Some(safe_name) = sanitize_filename(raw_name) else {
-                    return Err(CliError::Crypto(
-                        "invalid bundle metadata: unsafe filename".to_string(),
-                    ));
-                };
-                if safe_name != raw_name {
-                    return Err(CliError::Crypto(
-                        "invalid bundle metadata: unsafe filename".to_string(),
-                    ));
-                }
-
-                let lower = safe_name.to_lowercase();
-                if !seen_lower.insert(lower) {
-                    return Err(CliError::Crypto(
-                        "invalid bundle metadata: duplicate filename".to_string(),
-                    ));
-                }
-
-                sum = sum.checked_add(size).ok_or_else(|| {
-                    CliError::Crypto("invalid bundle metadata: size overflow".to_string())
-                })?;
-
-                entries.push(BundleFileEntry {
-                    name: safe_name,
-                    size,
-                    mime,
-                });
-            }
-
-            if declared_len != Some(sum) {
-                return Err(CliError::Crypto(
-                    "invalid bundle metadata: size sum does not match stream length".to_string(),
-                ));
-            }
-
-            Ok(ParsedV2Metadata::Bundle(entries))
-        }
-        Some(_) => Err(CliError::Crypto(
-            "unsupported drop metadata kind".to_string(),
-        )),
-    }
 }
 
 fn default_bundle_dir_name(drop_id: &str) -> String {
@@ -1097,7 +963,12 @@ fn send_bundle(p: &BundleSendParams<'_>) -> Result<SendOneOutcome, CliError> {
         .map(|(cp, e)| (cp.clone(), e.size))
         .collect();
     let mut reader = ConcatReader::new(reader_files);
-    reader.seek_to(sealer.file_offset())?;
+    if let Err(err) = reader.seek_to(sealer.file_offset()) {
+        if let Some(dir) = p.state_dir {
+            remove_state(dir, &state_key);
+        }
+        return Err(err);
+    }
 
     upload_stream_chunks(&mut UploadLoopParams {
         source: &mut reader,
@@ -1335,7 +1206,7 @@ fn upload_stream_chunks<S: PayloadSource + Send>(
                     }
                     let salt = p.sealer.salt();
                     let nonce_prefix = p.sealer.nonce_prefix();
-                    *p.sealer = if p.wire_version == 2 {
+                    let resumed_sealer = if p.wire_version == 2 {
                         StreamSealer::resume_v2(
                             p.dek,
                             p.file_size,
@@ -1344,12 +1215,28 @@ fn upload_stream_chunks<S: PayloadSource + Send>(
                             nonce_prefix,
                             target_idx,
                         )
-                        .map_err(CliError::from_format_error)?
+                        .map_err(CliError::from_format_error)
                     } else {
                         StreamSealer::resume(p.dek, p.file_size, salt, nonce_prefix, target_idx)
-                            .map_err(CliError::from_format_error)?
+                            .map_err(CliError::from_format_error)
                     };
-                    p.source.seek_to(p.sealer.file_offset())?;
+                    match resumed_sealer {
+                        Ok(s) => *p.sealer = s,
+                        Err(err) => {
+                            if let Some(dir) = p.state_dir {
+                                remove_state(dir, p.state_key);
+                            }
+                            progress.finish();
+                            return Err(err);
+                        }
+                    }
+                    if let Err(err) = p.source.seek_to(p.sealer.file_offset()) {
+                        if let Some(dir) = p.state_dir {
+                            remove_state(dir, p.state_key);
+                        }
+                        progress.finish();
+                        return Err(err);
+                    }
                     acked_wire_bytes = u64::from(target_idx)
                         .saturating_mul(65_552)
                         .saturating_add(HEADER_LEN as u64);
@@ -1473,7 +1360,7 @@ fn upload_stream_chunks<S: PayloadSource + Send>(
                     }
                     let salt = p.sealer.salt();
                     let nonce_prefix = p.sealer.nonce_prefix();
-                    *p.sealer = if p.wire_version == 2 {
+                    let resumed_sealer = if p.wire_version == 2 {
                         StreamSealer::resume_v2(
                             p.dek,
                             p.file_size,
@@ -1482,12 +1369,28 @@ fn upload_stream_chunks<S: PayloadSource + Send>(
                             nonce_prefix,
                             target_idx,
                         )
-                        .map_err(CliError::from_format_error)?
+                        .map_err(CliError::from_format_error)
                     } else {
                         StreamSealer::resume(p.dek, p.file_size, salt, nonce_prefix, target_idx)
-                            .map_err(CliError::from_format_error)?
+                            .map_err(CliError::from_format_error)
                     };
-                    p.source.seek_to(p.sealer.file_offset())?;
+                    match resumed_sealer {
+                        Ok(s) => *p.sealer = s,
+                        Err(err) => {
+                            if let Some(dir) = p.state_dir {
+                                remove_state(dir, p.state_key);
+                            }
+                            progress.finish();
+                            return Err(err);
+                        }
+                    }
+                    if let Err(err) = p.source.seek_to(p.sealer.file_offset()) {
+                        if let Some(dir) = p.state_dir {
+                            remove_state(dir, p.state_key);
+                        }
+                        progress.finish();
+                        return Err(err);
+                    }
                     acked_wire_bytes = u64::from(target_idx)
                         .saturating_mul(65_552)
                         .saturating_add(HEADER_LEN as u64);
@@ -2020,9 +1923,23 @@ fn send_one_file(
     let total_wire_bytes = sealer.total_wire_bytes();
     let total_chunks = sealer.total_chunks();
 
-    let mut file = File::open(&canonical_path)
-        .map_err(|e| CliError::General(format!("failed to open input file: {e}")))?;
-    file.seek_to(sealer.file_offset())?;
+    let mut file = match File::open(&canonical_path)
+        .map_err(|e| CliError::General(format!("failed to open input file: {e}")))
+    {
+        Ok(f) => f,
+        Err(err) => {
+            if let Some(dir) = state_dir {
+                remove_state(dir, &state_key);
+            }
+            return Err(err);
+        }
+    };
+    if let Err(err) = file.seek_to(sealer.file_offset()) {
+        if let Some(dir) = state_dir {
+            remove_state(dir, &state_key);
+        }
+        return Err(err);
+    }
 
     upload_stream_chunks(&mut UploadLoopParams {
         source: &mut file,
@@ -2733,7 +2650,7 @@ impl BundleWriter {
             let final_path = target_dir.join(&entry.name);
             #[cfg(windows)]
             {
-                if final_path.exists() && force {
+                if fs::symlink_metadata(&final_path).is_ok() && force {
                     if let Err(e) = fs::remove_file(&final_path) {
                         self.cleanup_all();
                         return Err(CliError::General(format!(
@@ -2873,7 +2790,7 @@ fn init_receive_sink_after_chunk0(p: Chunk0InitParams<'_>) -> Result<ReceiveSink
                         )));
                     }
                 }
-                let created_dir = if target_dir.exists() {
+                let created_dir = if fs::symlink_metadata(&target_dir).is_ok() {
                     if !target_dir.is_dir() {
                         return Err(CliError::General(format!(
                             "output path '{}' exists and is not a directory",
@@ -2917,7 +2834,7 @@ fn init_receive_sink_after_chunk0(p: Chunk0InitParams<'_>) -> Result<ReceiveSink
                         resolved.display()
                     )));
                 }
-                if !p.explicit_output && resolved.exists() && !p.force {
+                if !p.explicit_output && fs::symlink_metadata(&resolved).is_ok() && !p.force {
                     return Err(CliError::General(format!(
                         "output file '{}' already exists; the drop has been claimed (one-time link) — delete the file or use --force",
                         resolved.display()
@@ -2938,7 +2855,11 @@ fn init_receive_sink_after_chunk0(p: Chunk0InitParams<'_>) -> Result<ReceiveSink
                 resolved.display()
             )));
         }
-        if !p.explicit_output && !p.has_fragment_filename && resolved.exists() && !p.force {
+        if !p.explicit_output
+            && !p.has_fragment_filename
+            && fs::symlink_metadata(&resolved).is_ok()
+            && !p.force
+        {
             return Err(CliError::General(format!(
                 "output file '{}' already exists; the drop has been claimed (one-time link) — delete the file or use --force",
                 resolved.display()
@@ -3051,6 +2972,12 @@ pub fn run_receive(mut opts: ReceiveOptions, interrupted: &AtomicBool) -> Result
         Option<StreamOpener>,
         ReceiveSink,
     ) = if let Some(st) = existing_state {
+        if st.chunk_count == 0 || st.chunk_count > u64::from(u32::MAX) {
+            cleanup_stale_download_state(&st, &part_path, state_dir.as_deref(), &state_key);
+            return Err(CliError::Crypto(
+                crate::error::NON_ORACLE_CRYPTO_MSG.to_string(),
+            ));
+        }
         if now_secs >= st.expires_at {
             cleanup_stale_download_state(&st, &part_path, state_dir.as_deref(), &state_key);
             return Err(CliError::from_relay_status(
@@ -3185,7 +3112,9 @@ pub fn run_receive(mut opts: ReceiveOptions, interrupted: &AtomicBool) -> Result
         // Only pre-check existence before claim when target is already known
         // (-o explicit or v1 &n= link). For v2 links without -o, the filename or
         // bundle directory is determined immediately after chunk 0 decrypts.
-        if (explicit_output || has_fragment_filename) && initial_target_path.exists() {
+        if (explicit_output || has_fragment_filename)
+            && fs::symlink_metadata(&initial_target_path).is_ok()
+        {
             if initial_target_path.is_dir() {
                 if dir_is_non_empty(&initial_target_path)? && !opts.force {
                     return Err(CliError::General(format!(
@@ -3201,6 +3130,11 @@ pub fn run_receive(mut opts: ReceiveOptions, interrupted: &AtomicBool) -> Result
             }
         }
         let claimed = client.post_claim(&parsed.drop_id, interrupted)?;
+        if claimed.chunk_count == 0 || claimed.chunk_count > u64::from(u32::MAX) {
+            return Err(CliError::Crypto(
+                crate::error::NON_ORACLE_CRYPTO_MSG.to_string(),
+            ));
+        }
         let expires_at = parse_rfc3339_epoch(&claimed.expires_at)?;
         let st = DownloadState {
             host: parsed.host.clone(),
@@ -3231,7 +3165,7 @@ pub fn run_receive(mut opts: ReceiveOptions, interrupted: &AtomicBool) -> Result
         (st, None, ReceiveSink::Pending)
     };
 
-    if dl_state.chunk_count == 0 {
+    if dl_state.chunk_count == 0 || dl_state.chunk_count > u64::from(u32::MAX) {
         sink.cleanup(state_dir.as_deref(), &state_key);
         return Err(CliError::Crypto(
             crate::error::NON_ORACLE_CRYPTO_MSG.to_string(),
@@ -3753,7 +3687,7 @@ pub fn run_receive(mut opts: ReceiveOptions, interrupted: &AtomicBool) -> Result
 
             #[cfg(windows)]
             {
-                if final_target_path.exists() && opts.force {
+                if fs::symlink_metadata(&final_target_path).is_ok() && opts.force {
                     if let Err(e) = fs::remove_file(&final_target_path) {
                         let _ = fs::remove_file(&final_part_path);
                         if let Some(dir) = &state_dir {
@@ -3835,7 +3769,7 @@ fn receive_to_stdout(
     interrupted: &AtomicBool,
 ) -> Result<(), CliError> {
     let claimed = client.post_claim(drop_id, interrupted)?;
-    if claimed.chunk_count == 0 {
+    if claimed.chunk_count == 0 || claimed.chunk_count > u64::from(u32::MAX) {
         return Err(CliError::Crypto(
             crate::error::NON_ORACLE_CRYPTO_MSG.to_string(),
         ));
@@ -4046,11 +3980,28 @@ pub fn run_cancel(opts: CancelOptions, interrupted: &AtomicBool) -> Result<(), C
     warn_if_cleartext_http(&host, opts.json);
 
     let client = RelayHttpClient::new(host.clone(), tor_resolution)?;
-    let resp = client.delete_drop(&drop_id, interrupted)?;
-
-    if let Ok(dir) = resolve_state_dir() {
-        remove_states_for_drop(&dir, &host, &drop_id);
-    }
+    let resp = match client.delete_drop(&drop_id, interrupted) {
+        Ok(r) => {
+            if let Ok(dir) = resolve_state_dir() {
+                remove_states_for_drop(&dir, &host, &drop_id);
+            }
+            r
+        }
+        Err(err) => {
+            if matches!(
+                err,
+                CliError::Relay {
+                    status: 404 | 410,
+                    ..
+                }
+            ) {
+                if let Ok(dir) = resolve_state_dir() {
+                    remove_states_for_drop(&dir, &host, &drop_id);
+                }
+            }
+            return Err(err);
+        }
+    };
 
     if opts.json {
         let out = CancelJsonOut {
@@ -4184,7 +4135,7 @@ fn compute_batch_size(
     no_batch: bool,
     tor_active: bool,
 ) -> u32 {
-    let max_batch = relay_max_batch.unwrap_or(1);
+    let max_batch = relay_max_batch.unwrap_or(1).min(MAX_CLIENT_BATCH_CHUNKS);
     if no_batch || max_batch <= 1 {
         return 1;
     }

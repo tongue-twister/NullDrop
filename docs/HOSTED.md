@@ -10,45 +10,78 @@ for other people to use. For a personal relay on your own machine, see
   month. Upgrade to CX32 (7 EUR) or CX42 (15 EUR) if disk exceeds 20 GB or
   bandwidth approaches 20 TB.
 - **Domain:** any. Recommended: `nulldrop.com` (or your own).
-- **TLS:** automatic via Caddy reverse proxy.
+- **TLS:** automatic via Caddy reverse proxy (or nginx + certbot).
 
 ## Free tier (`nulldrop.com`)
 
 Same binary as self-host. The differences are configuration and infra.
 
-### Env vars
+### Dedicated system user and env file
+
+Run the relay as an unprivileged user (`nulldrop`), bound strictly to loopback
+(`127.0.0.1:8080`) behind your reverse proxy, with secrets stored in an
+owner-only `0600` file (`/etc/nulldrop/env`):
 
 ```sh
-NULLDROP_BIND=0.0.0.0:8080
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin nulldrop
+sudo install -d -o nulldrop -g nulldrop -m 0700 /data
+sudo install -d -o root -g nulldrop -m 0750 /etc/nulldrop
+sudo install -o nulldrop -g nulldrop -m 0600 /dev/null /etc/nulldrop/env
+```
+
+Populate `/etc/nulldrop/env` (`chmod 0600`, readable only by `nulldrop`):
+
+```sh
+NULLDROP_BIND=127.0.0.1:8080
 NULLDROP_DATA_DIR=/data
+NULLDROP_TRUST_PROXY=true
 NULLDROP_MAX_DROP_BYTES=1073741824      # 1 GiB per drop
 NULLDROP_UNCLAIMED_TTL_SECS=172800      # 48h
 NULLDROP_MAX_TOTAL_BYTES=214748364800   # 200 GiB free pool
 NULLDROP_GRACE_SECS=300
 NULLDROP_UPLOAD_IDLE_SECS=14400         # 4h idle = abandoned upload expires
+# Generate with: openssl rand -hex 32
+NULLDROP_ADMIN_TOKEN=<64-hex-char-random-token>
 ```
+
+> **Security note on `NULLDROP_TRUST_PROXY=true`:** Only enable
+> `NULLDROP_TRUST_PROXY=true` when `NULLDROP_BIND=127.0.0.1:8080` (never
+> `0.0.0.0:8080`) AND your reverse proxy overwrites `X-Forwarded-For` with the
+> real client socket address. Otherwise external clients can spoof
+> `X-Forwarded-For` to bypass per-IP rate limiting.
 
 Rate limits, PoW, and CORS stay at defaults.
 
-### Systemd unit
+### Hardened systemd unit
 
 Save as `/etc/systemd/system/nulldrop.service`:
 
 ```ini
 [Unit]
-Description=NullDrop relay
-After=network.target
+Description=NullDrop blind relay
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
+User=nulldrop
+Group=nulldrop
+EnvironmentFile=/etc/nulldrop/env
 ExecStart=/usr/local/bin/nulldrop relay serve
 Restart=on-failure
 RestartSec=5
-Environment="NULLDROP_BIND=0.0.0.0:8080"
-Environment="NULLDROP_DATA_DIR=/data"
-Environment="NULLDROP_MAX_DROP_BYTES=1073741824"
-Environment="NULLDROP_UNCLAIMED_TTL_SECS=172800"
-Environment="NULLDROP_MAX_TOTAL_BYTES=214748364800"
+
+# Sandboxing & least privilege
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/data
+PrivateTmp=true
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+LockPersonality=true
 
 [Install]
 WantedBy=multi-user.target
@@ -57,15 +90,17 @@ WantedBy=multi-user.target
 Enable and start:
 
 ```sh
-systemctl daemon-reload
-systemctl enable --now nulldrop
+sudo systemctl daemon-reload
+sudo systemctl enable --now nulldrop
 ```
 
 ### Caddy reverse proxy
 
 ```caddyfile
 nulldrop.com {
-    reverse_proxy 127.0.0.1:8080
+    reverse_proxy 127.0.0.1:8080 {
+        header_up X-Forwarded-For {remote_host}
+    }
 }
 ```
 
@@ -74,10 +109,33 @@ so no extra configuration is needed for batched chunk transfers.
 
 ### Nginx reverse proxy (optional)
 
-Nginx body size: if you front NullDrop with nginx, raise
-`client_max_body_size` to at least `10m`. The default is `1m`, which will
-reject batch requests (up to ~4.2 MiB with default
-`NULLDROP_MAX_BATCH_CHUNKS=64`) with an HTML 413 page.
+If you front NullDrop with nginx, bind NullDrop to `127.0.0.1:8080`, set
+`NULLDROP_TRUST_PROXY=true`, overwrite `X-Forwarded-For` with `$remote_addr`
+(do **not** use `$proxy_add_x_forwarded_for`, which preserves spoofed client
+headers), and raise `client_max_body_size` to at least `10m` (nginx's default
+`1m` rejects default 64-chunk batches of ~4.2 MiB with an HTML 413 page):
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name nulldrop.com;
+
+    # ssl_certificate / ssl_certificate_key managed by certbot or ACME
+
+    client_max_body_size 10m;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+        proxy_request_buffering off;
+    }
+}
+```
 
 ### Monitoring
 
@@ -104,17 +162,20 @@ issuance, live configuration updates, and drop management:
   click the **Admin** tab (shown automatically on loopback when
   `NULLDROP_TRUST_PROXY=false` and `NULLDROP_ADMIN_TOKEN` is unset).
 - **Setup flow:** Click **Generate keypair** (writes `{data_dir}/privkey.pem`
-  with `0600` permissions and persists `license_pubkey` to
+  atomically with `0600` permissions and persists `license_pubkey` to
   `{data_dir}/relay.json`), issue licenses from the **Issue license** form, and
   toggle `require_license` or `licensed_max_ttl_secs` live under
   **Configuration** (no restart required).
-- **Remote admin access:** Set `NULLDROP_ADMIN_TOKEN` to a random token with at
-  least 32 bytes of entropy (e.g., `openssl rand -hex 32`). Paste it into the
-  Admin tab prompt when requested (stored in JS memory only, cleared on reload).
+- **Remote admin access:** Set `NULLDROP_ADMIN_TOKEN` in `/etc/nulldrop/env`
+  to a random token with at least 32 bytes of entropy (`openssl rand -hex 32`).
+  Enter it in the inline password form inside the **Admin** tab (stored in JS
+  memory only; cleared when clicking **Lock / Clear token**, leaving the Admin
+  tab, or reloading). Failed auth attempts are rate-limited (`429`).
 - **Behind a reverse proxy (Caddy/nginx):** Localhost auto-allow is **disabled**
   whenever `NULLDROP_TRUST_PROXY=true` or proxy headers (`X-Forwarded-For`,
-  `Forwarded`, `X-Real-IP`) are present. `NULLDROP_ADMIN_TOKEN` is **mandatory**
-  for admin access behind any proxy.
+  `Forwarded`, `X-Real-IP`, `Via`, `X-Forwarded-Proto`, `X-Forwarded-Host`,
+  `CF-Connecting-IP`, `True-Client-IP`) are present. `NULLDROP_ADMIN_TOKEN` is
+  **mandatory** for admin access behind any proxy.
 - **Backup the private key:** Copy `{data_dir}/privkey.pem` to encrypted
   off-box storage. If lost, existing issued licenses cannot be re-verified
   after regenerating.

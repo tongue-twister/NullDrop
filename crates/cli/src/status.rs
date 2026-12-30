@@ -47,7 +47,8 @@ pub fn write_pid_file(data_dir: &Path, info: &PidFile) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        opts.mode(0o600)
+            .custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits());
     }
     let mut f = opts
         .open(&path)

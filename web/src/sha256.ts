@@ -141,7 +141,22 @@ export function verifyPowDigest(
   return leadingZeroBits(digest) >= difficulty;
 }
 
+export const MAX_POW_DIFFICULTY = 28;
+
+export function isValidPowDifficulty(difficulty: number): boolean {
+  return (
+    Number.isInteger(difficulty) &&
+    difficulty >= 0 &&
+    difficulty <= MAX_POW_DIFFICULTY
+  );
+}
+
 export function solvePow(nonceHex: string, difficulty: number): number {
+  if (!isValidPowDifficulty(difficulty)) {
+    throw new Error(
+      `invalid PoW difficulty (must be integer 0..=${MAX_POW_DIFFICULTY})`
+    );
+  }
   const nonceBytes = hexToBytes(nonceHex);
   if (nonceBytes.length !== 32) {
     throw new Error("pow nonce must be 32 bytes");

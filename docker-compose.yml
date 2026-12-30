@@ -6,13 +6,17 @@ services:
     image: nulldrop-relay:dev
     command: ["relay", "serve"]
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     environment:
       NULLDROP_BIND: "0.0.0.0:8080"
       NULLDROP_DATA_DIR: "/data"
     volumes:
       - relay-data:/data
     read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped
 
   # Optional Tor v3 onion-service sidecar (Compose v2+ profile: "tor").
@@ -21,7 +25,7 @@ services:
   # over the internal compose network. If your relay service name/port differs,
   # change `relay:8080` in HiddenServicePort below.
   #
-  # Start (hybrid mode — relay reachable on host :8080 AND via .onion):
+  # Start (hybrid mode — relay reachable on host 127.0.0.1:8080 AND via .onion):
   #   docker compose --profile tor up -d
   #
   # Retrieve the .onion hostname:
@@ -37,12 +41,19 @@ services:
   # Teardown (including persistent onion keys volume):
   #   docker compose --profile tor down -v
   tor:
-    image: osminogin/tor-simple:0.4.8.16
+    image: osminogin/tor-simple:0.4.8.16@sha256:5ba582f1cd25aafec72cfa299a12d6b145bd9cef919c7c7831b80e10e5cc3f3e
     profiles: ["tor"]
     depends_on:
       - relay
     volumes:
       - tor-data:/var/lib/tor
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |

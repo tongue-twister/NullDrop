@@ -5,6 +5,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::rejection::PathRejection;
@@ -27,6 +28,7 @@ use crate::ratelimit::{BucketKind, RateLimiter};
 use crate::store::{LicenseBurn, Store, SweepReport};
 
 const MAX_JSON_BODY_BYTES: usize = 4 * 1024;
+const BODY_READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone)]
 pub struct AppState {
@@ -35,6 +37,7 @@ pub struct AppState {
     pub rate_limiter: Arc<RateLimiter>,
     pub config: Arc<RelayConfig>,
     pub license_config: Arc<RwLock<LicenseRuntimeConfig>>,
+    pub admin_config_lock: Arc<tokio::sync::Mutex<()>>,
     pub started_at: i64,
 }
 
@@ -47,6 +50,7 @@ impl AppState {
         let license_config = Arc::new(RwLock::new(LicenseRuntimeConfig::from_relay_config(
             &config,
         )));
+        let admin_config_lock = Arc::new(tokio::sync::Mutex::new(()));
         let started_at = clock.now_secs();
         Ok(Self {
             store,
@@ -54,6 +58,7 @@ impl AppState {
             rate_limiter,
             config: Arc::new(config),
             license_config,
+            admin_config_lock,
             started_at,
         })
     }
@@ -253,7 +258,7 @@ struct DeleteResponse {
     deleted: bool,
 }
 
-fn extract_peer_ip(
+pub(crate) fn extract_peer_ip(
     headers: &HeaderMap,
     connect_info: Option<ConnectInfo<SocketAddr>>,
     trust_proxy: bool,
@@ -537,9 +542,22 @@ async fn put_chunk(
         .is_final
         .unwrap_or(false);
 
-    let bytes = axum::body::to_bytes(body, MAX_CHUNK_BYTES)
-        .await
-        .map_err(|_| ApiError::ChunkTooLarge)?;
+    // Pre-check drop existence, uploading state, and contiguous index BEFORE buffering body (H-1).
+    {
+        let store = Arc::clone(&state.store);
+        let check_key = drop_key.clone();
+        tokio::task::spawn_blocking(move || store.check_uploading(&check_key, index, now))
+            .await
+            .map_err(|_| ApiError::Internal)??;
+    }
+
+    let bytes = tokio::time::timeout(
+        BODY_READ_TIMEOUT,
+        axum::body::to_bytes(body, MAX_CHUNK_BYTES),
+    )
+    .await
+    .map_err(|_| ApiError::BadRequest("request body read timed out".to_string()))?
+    .map_err(|_| ApiError::ChunkTooLarge)?;
     if bytes.is_empty() || bytes.len() > MAX_CHUNK_BYTES {
         return Err(ApiError::ChunkTooLarge);
     }
@@ -604,12 +622,23 @@ async fn put_chunk_batch(
         )));
     }
 
-    let max_body_bytes = (state.config.max_batch_chunks as usize)
-        .saturating_mul(4 + MAX_CHUNK_BYTES)
-        .saturating_add(64);
-    let raw = axum::body::to_bytes(body, max_body_bytes)
-        .await
-        .map_err(|_| ApiError::ChunkTooLarge)?;
+    // Pre-check drop existence, uploading state, and contiguous index BEFORE buffering body (H-1).
+    {
+        let store = Arc::clone(&state.store);
+        let check_key = drop_key.clone();
+        tokio::task::spawn_blocking(move || store.check_uploading(&check_key, start, now))
+            .await
+            .map_err(|_| ApiError::Internal)??;
+    }
+
+    let max_body_bytes = (count as usize).saturating_mul(4 + MAX_CHUNK_BYTES);
+    let raw = tokio::time::timeout(
+        BODY_READ_TIMEOUT,
+        axum::body::to_bytes(body, max_body_bytes),
+    )
+    .await
+    .map_err(|_| ApiError::BadRequest("request body read timed out".to_string()))?
+    .map_err(|_| ApiError::ChunkTooLarge)?;
 
     let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(count as usize);
     let mut cursor = 0usize;

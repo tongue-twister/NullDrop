@@ -11,7 +11,7 @@ tags:
 > **Read order for agents:** Start here (`00-Index.md`) and [[05-Now]], then pull only the 1–3 notes relevant to your task. Normative specs live in `docs/THREAT_MODEL.md`, `docs/FORMAT.md`, and `docs/API.md` (never duplicate them here).
 
 ## Current State
-- [[05-Now]] — Rolling `< 40`-line status: shipped baseline (`v2.3.0`), open tech debt, and next 3 priorities.
+- [[05-Now]] — Rolling `< 40`-line status: shipped baseline (`v2.3.1`), open tech debt, and next 3 priorities.
 
 ## 01 — Architecture
 - [[01-Architecture/System-Overview|System Overview]] — Crate DAG (`crypto`, `relay`, `cli`, `license`, `loadtest`), vanilla TS + WASM web client, blind-relay boundaries, and wire format v1/v2 summary.
@@ -27,6 +27,7 @@ tags:
 
 ## 03 — Active Specs
 - [[03-Specs/README|Specs Index & Template]] — Spec authoring rules, lifecycle statuses, and active feature specs.
+- [[03-Specs/v2-3-1-security-hardening|v2.3.1 Security Hardening & Repo Polish Spec]] — Completed Phase 21 spec (Wave 21A code hardening + fuzzing; Wave 21B CI/supply-chain, Docker, and repo polish).
 - [[03-Specs/v2-3-cli-pipelining|v2.3 Pipelined CLI Batching Spec]] — Completed Phase 20 spec (bounded 1-deep `std::thread` pipeline + `Dockerfile` Rust sync).
 - [[03-Specs/v2-2-webcrypto-aes-gcm|v2.2 WebCrypto AES-GCM Spec]] — Completed Phase 19 spec (hybrid WASM framing + WebCrypto AES-GCM).
 - [[03-Specs/v2-1-multi-file-bundles|v2.1 Multi-File Bundles Spec]] — Completed Phase 18 spec (1 link, 1 drop, 1 license + `cargo-binstall` metadata).

@@ -116,16 +116,15 @@ correlation; it does not eliminate it. See
 
 ### 11. Can I send multiple files at once?
 
-Yes. On the web, select up to **20 files** per batch; they upload sequentially
-as independent drops (each gets its own share URL and decryption key). On the
-CLI, `nulldrop send file1 file2 file3` uploads sequentially with no cap,
-printing one share URL per line on stdout.
+Yes. Since **v2.1.0**, selecting multiple files (up to **20 files** in the web
+UI, unlimited on the CLI via `nulldrop send file1 file2 file3`) encrypts them
+into a **single bundle drop** using v2 encrypted metadata — producing **1 share
+URL** and consuming only **1 single-use license** on licensed relays.
 
-Each file becomes a separate drop and consumes one license — if a relay
-requires licenses (`NULLDROP_REQUIRE_LICENSE=true`), multi-file sends are
-disabled and you must send files one at a time with individual single-use
-licenses. Multi-file batches on the web do not support pause/resume or
-cross-reload resume; use the CLI if you need resume across restarts (see Q10).
+On the CLI, you can pass `--separate` to opt into legacy independent
+1-drop-per-file uploads (which print one URL per file and require one license
+per file on licensed relays). CLI bundle uploads and downloads support full
+cross-restart resume; web uploads do not persist state across reloads (see Q10).
 
 ### 12. Can I send a short secret (API key, password, note) without creating a file?
 

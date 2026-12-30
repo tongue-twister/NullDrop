@@ -580,7 +580,10 @@ test("admin_panel_full_flow_keygen_issue_config_and_drops", async ({
   // Open Admin panel
   await page.click("#tab-admin");
   await expect(page.locator("#admin-view")).toBeVisible();
-  await expect(page.locator("#admin-status-grid")).toContainText("2.0.0");
+  const pkgVersion = JSON.parse(
+    readFileSync(resolve(webDir, "package.json"), "utf8")
+  ).version as string;
+  await expect(page.locator("#admin-status-grid")).toContainText(pkgVersion);
 
   // Drops list shows the uploaded entry (16-char hex prefix)
   await expect(page.locator("#admin-drops-tbody tr").first()).toContainText(
@@ -675,20 +678,21 @@ test("admin_error_visible_on_initial_401", async ({ browser }) => {
     });
   });
 
-  page.once("dialog", async (dialog) => {
-    await dialog.accept("wrong-token-value");
-  });
-
   await page.goto(`${baseUrl}/`);
   await expect(page.locator("#tab-admin")).toBeVisible();
   await page.click("#tab-admin");
 
   await expect(page.locator("#admin-view")).toBeVisible();
+  await expect(page.locator("#admin-auth-card")).toBeVisible();
+  await page.fill("#admin-token-input", "wrong-token-value");
+  await page.click("#admin-token-submit-btn");
+
   await expect(page.locator("#admin-error")).toBeVisible();
   await expect(page.locator("#admin-error-title")).toContainText(
     "ADMIN_AUTH_REQUIRED"
   );
   await expect(page.locator("#admin-reenter-token-btn")).toBeVisible();
+  await expect(page.locator("#admin-auth-card")).toBeVisible();
 
   await ctx.close();
 });
@@ -769,30 +773,35 @@ test("admin_token_cleared_on_401", async ({ browser }) => {
     });
   });
 
-  let promptCount = 0;
-  page.on("dialog", async (dialog) => {
-    promptCount += 1;
-    await dialog.accept(`token-attempt-${promptCount}`);
-  });
-
   await page.goto(`${baseUrl}/`);
   await expect(page.locator("#tab-admin")).toBeVisible();
 
-  // First click prompts for token and logs in
+  // First click shows inline admin token form (no window.prompt)
   await page.click("#tab-admin");
   await expect(page.locator("#admin-view")).toBeVisible();
-  expect(promptCount).toBe(1);
+  await expect(page.locator("#admin-auth-card")).toBeVisible();
+  await page.fill("#admin-token-input", "token-attempt-1");
+  await page.click("#admin-token-submit-btn");
+  await expect(page.locator("#admin-auth-card")).toBeHidden();
+  await expect(page.locator("#admin-lock-btn")).toBeVisible();
 
-  // Trigger mutation that returns 401 -> clears adminToken and shows error
+  // Trigger mutation that returns 401 -> clears adminToken, hides lock btn, re-shows inline form
   await page.click("#admin-config-save-btn");
   await expect(page.locator("#admin-error")).toBeVisible();
   await expect(page.locator("#admin-error-title")).toContainText(
     "ADMIN_AUTH_REQUIRED"
   );
+  await expect(page.locator("#admin-auth-card")).toBeVisible();
+  await expect(page.locator("#admin-lock-btn")).toBeHidden();
 
-  // Subsequent click on Admin tab prompts for token again (proving token was cleared)
+  // Leaving Admin tab clears any entered token as well
+  await page.fill("#admin-token-input", "token-attempt-2");
+  await page.click("#admin-token-submit-btn");
+  await expect(page.locator("#admin-lock-btn")).toBeVisible();
+  await page.click("#tab-send");
   await page.click("#tab-admin");
-  expect(promptCount).toBe(2);
+  await expect(page.locator("#admin-auth-card")).toBeVisible();
+  await expect(page.locator("#admin-lock-btn")).toBeHidden();
 
   await ctx.close();
 });

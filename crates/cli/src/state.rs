@@ -7,12 +7,15 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::CliError;
+
+static STATE_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BundleUploadFileState {
@@ -184,7 +187,8 @@ impl StateLock {
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
+            opts.mode(0o600)
+                .custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits());
         }
         match opts.open(&path) {
             Ok(mut f) => {
@@ -218,10 +222,11 @@ pub fn write_state_atomic<T: Serialize>(
         serde_json::to_vec_pretty(value)
             .map_err(|e| CliError::General(format!("failed to serialize state: {e}")))?,
     );
-    let tmp_path = state_dir.join(format!("{key}.tmp.{}", std::process::id()));
+    let seq = STATE_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = state_dir.join(format!("{key}.tmp.{}.{seq}", std::process::id()));
     let final_path = state_file_path(state_dir, key);
 
-    let mut file = create_owner_only_file(&tmp_path)?;
+    let mut file = create_new_owner_only_file(&tmp_path)?;
     if let Err(e) = file.write_all(&bytes) {
         drop(file);
         let _ = fs::remove_file(&tmp_path);
@@ -307,15 +312,16 @@ fn reject_if_symlink(path: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Creates or truncates an owner-only (`0600` on Unix) file.
-pub fn create_owner_only_file(path: &Path) -> Result<File, CliError> {
+/// Creates a brand-new owner-only (`0600` on Unix) file atomically (`create_new(true)` + `O_NOFOLLOW`).
+fn create_new_owner_only_file(path: &Path) -> Result<File, CliError> {
     reject_if_symlink(path)?;
     let mut opts = OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        opts.mode(0o600)
+            .custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits());
     }
     let file = opts
         .open(path)
@@ -328,7 +334,29 @@ pub fn create_owner_only_file(path: &Path) -> Result<File, CliError> {
     Ok(file)
 }
 
-/// Opens an existing owner-only (`0600` on Unix) `.part` file for resumed writing.
+/// Creates or truncates an owner-only (`0600` on Unix) file without following symlinks.
+pub fn create_owner_only_file(path: &Path) -> Result<File, CliError> {
+    reject_if_symlink(path)?;
+    let mut opts = OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600)
+            .custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits());
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| CliError::General(format!("failed to create file: {e}")))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+    }
+    Ok(file)
+}
+
+/// Opens an existing owner-only (`0600` on Unix) `.part` file for resumed writing without following symlinks.
 pub fn open_part_for_resume(path: &Path) -> Result<File, CliError> {
     reject_if_symlink(path)?;
     let mut opts = OpenOptions::new();
@@ -336,7 +364,8 @@ pub fn open_part_for_resume(path: &Path) -> Result<File, CliError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        opts.mode(0o600)
+            .custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits());
     }
     let file = opts
         .open(path)

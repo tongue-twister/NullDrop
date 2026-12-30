@@ -572,7 +572,7 @@ pub fn warn_if_privkey_mismatch(data_dir: &Path, configured_pubkey: Option<[u8; 
             return false;
         };
         match nulldrop_license::pem_to_der(s) {
-            Ok(d) => Zeroizing::new(d),
+            Ok(d) => d,
             Err(_) => return false,
         }
     } else {

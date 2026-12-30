@@ -115,8 +115,11 @@ Sender algorithm:
         ceil(padded_len / 65536) == n
     pad_len = padded_len - unpadded_len
 
-Then total ciphertext length is exactly `bucket`. If no such n exists,
-fall back to pad_len = 0 and total = unpadded_total.
+Then total ciphertext length is exactly `bucket`. If no such n exists
+for `bucket` (the 16-byte inter-chunk dead zone), advance to
+`bucket = next_purb_bucket(bucket + 1)` and repeat; only fall back to
+`pad_len = 0` if no larger bucket exists within `u64` / `u32` chunk
+bounds.
 
 Receiver does not need the bucket rule; it reads the length prefix.
 

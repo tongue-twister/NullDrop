@@ -191,7 +191,8 @@ fn seal_stream_v2_inner<R: Read, W: Write>(
 
     writer.write_all(&preamble)?;
 
-    let mut prefix_bytes = Vec::with_capacity(V2_FIXED_PREFIX_SIZE + metadata.len());
+    let mut prefix_bytes =
+        Zeroizing::new(Vec::with_capacity(V2_FIXED_PREFIX_SIZE + metadata.len()));
     prefix_bytes.extend_from_slice(&original_len.to_be_bytes());
     prefix_bytes.extend_from_slice(&metadata_len.to_be_bytes());
     prefix_bytes.extend_from_slice(metadata);
@@ -375,7 +376,7 @@ fn open_stream_v2_with_preamble<R: Read, W: Write>(
     let mut index: u32 = 0;
     let mut declared_len: Option<u64> = None;
     let mut metadata_len: usize = 0;
-    let mut metadata_bytes: Option<Vec<u8>> = None;
+    let mut metadata_bytes: Option<Zeroizing<Vec<u8>>> = None;
     let mut written_file_bytes: u64 = 0;
     let mut total_decrypted_bytes: u64 = 0;
 
@@ -432,7 +433,7 @@ fn open_stream_v2_with_preamble<R: Read, W: Write>(
 
             declared_len = Some(orig_len);
             metadata_len = meta_len;
-            metadata_bytes = Some(meta.to_vec());
+            metadata_bytes = Some(Zeroizing::new(meta.to_vec()));
             &plaintext[header_end..]
         } else {
             &plaintext
@@ -471,7 +472,9 @@ fn open_stream_v2_with_preamble<R: Read, W: Write>(
         return Err(FormatError::LengthPrefixInvalid);
     }
 
-    Ok(metadata_bytes.unwrap_or_default())
+    Ok(metadata_bytes
+        .map(|mut z| std::mem::take(&mut *z))
+        .unwrap_or_default())
 }
 
 pub(crate) fn compute_pad_len_v2(original_len: u64, metadata_len: u32) -> Result<u64, FormatError> {
@@ -495,22 +498,43 @@ pub(crate) fn compute_pad_len_v2(original_len: u64, metadata_len: u32) -> Result
         .and_then(|v| v.checked_add((TAG_LEN as u64).checked_mul(min_chunks)?))
         .ok_or(FormatError::LengthPrefixInvalid)?;
 
-    let bucket = next_purb_bucket(unpadded_total);
-    let mut n = min_chunks;
-    while let Some(tag_bytes) = (TAG_LEN as u64).checked_mul(n) {
-        let Some(overhead) = (HEADER_LEN as u64).checked_add(tag_bytes) else {
+    let mut bucket = next_purb_bucket(unpadded_total);
+    loop {
+        let mut n = min_chunks.max(
+            bucket
+                .saturating_sub(HEADER_LEN as u64)
+                .div_ceil(FRAME_MAX_LEN as u64),
+        );
+        while let Some(tag_bytes) = (TAG_LEN as u64).checked_mul(n) {
+            if n > u64::from(u32::MAX) {
+                return Ok(0);
+            }
+            let Some(overhead) = (HEADER_LEN as u64).checked_add(tag_bytes) else {
+                break;
+            };
+            let Some(padded_len) = bucket.checked_sub(overhead) else {
+                break;
+            };
+            if padded_len < unpadded_len {
+                break;
+            }
+            let needed_chunks = padded_len.div_ceil(chunk_size);
+            if needed_chunks == n {
+                return Ok(padded_len - unpadded_len);
+            }
+            if needed_chunks < n {
+                break;
+            }
+            n += 1;
+        }
+        let Some(next_start) = bucket.checked_add(1) else {
             break;
         };
-        let Some(padded_len) = bucket.checked_sub(overhead) else {
-            break;
-        };
-        if padded_len < unpadded_len {
+        let next_bucket = next_purb_bucket(next_start);
+        if next_bucket <= bucket {
             break;
         }
-        if padded_len.div_ceil(chunk_size) == n {
-            return Ok(padded_len - unpadded_len);
-        }
-        n += 1;
+        bucket = next_bucket;
     }
 
     Ok(0)
@@ -615,4 +639,32 @@ fn read_up_to<R: Read>(reader: &mut R, buf: &mut [u8]) -> io::Result<usize> {
         }
     }
     Ok(total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compute_pad_len_v2_advances_past_purb_dead_zone() {
+        let next_bucket: u64 = 193 * (1u64 << 22);
+        for (original_len, meta_len) in [
+            (764 * 1024 * 1024u64, 0u32),
+            (765 * 1024 * 1024u64, 64u32),
+            (767 * 1024 * 1024u64, 512u32),
+            (805_000_000u64, 128u32),
+        ] {
+            let pad_len = compute_pad_len_v2(original_len, meta_len).expect("valid pad_len");
+            assert!(
+                pad_len > 0,
+                "original_len={original_len} meta_len={meta_len} must not fall back to zero padding"
+            );
+            let padded_len =
+                (V2_FIXED_PREFIX_SIZE as u64) + u64::from(meta_len) + original_len + pad_len;
+            let chunks = padded_len.div_ceil(u64::from(CHUNK_SIZE));
+            let wire_total = (HEADER_LEN as u64) + padded_len + (TAG_LEN as u64) * chunks;
+            assert_eq!(wire_total, next_purb_bucket(wire_total));
+            assert_eq!(wire_total, next_bucket);
+        }
+    }
 }

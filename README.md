@@ -1,5 +1,9 @@
 # NullDrop
 
+[![CI](https://github.com/tongue-twister/NullDrop/actions/workflows/ci.yml/badge.svg)](https://github.com/tongue-twister/NullDrop/actions/workflows/ci.yml)
+[![Release](https://github.com/tongue-twister/NullDrop/actions/workflows/release.yml/badge.svg)](https://github.com/tongue-twister/NullDrop/actions/workflows/release.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+
 **NullDrop is a one-time, end-to-end encrypted file drop where the relay never sees the plaintext, the keys, or the identities of the parties, and the file is unrecoverable from the relay after one successful claim.**
 
 > **Wormhole-level ease + OnionShare-level anonymity + blind relay.**
@@ -82,24 +86,25 @@ This confirms the file was built by the official workflow on
 ```sh
 # Install cosign: https://docs.sigstore.dev/cosign/installation/
 cosign verify-blob \
+  --bundle nulldrop-2.3.0-windows-x64.exe.sigstore.json \
   --certificate-identity-regexp 'https://github\.com/tongue-twister/NullDrop/.*' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --signature nulldrop-2.3.0-windows-x64.exe.sig \
   nulldrop-2.3.0-windows-x64.exe
 
 # Expected: "Verified OK"
 ```
 
-The signature is bound to the GitHub Actions OIDC token — it proves
-the file was signed by NullDrop's release workflow, not an attacker.
+The self-contained Sigstore bundle (`.sigstore.json`) embeds the Fulcio
+certificate, transparency log proof, and signature bound to GitHub Actions
+OIDC — proving the file was signed by NullDrop's release workflow.
 
 ### Verify SHA-256 (baseline check)
 
 Always do this first — it's the simplest check and works offline:
 
 ```sh
-sha256sum -c SHA256SUMS.txt                                      # Linux
-shasum -a 256 -c SHA256SUMS.txt                                  # macOS
+sha256sum -c --ignore-missing SHA256SUMS.txt                     # Linux
+shasum -a 256 -c --ignore-missing SHA256SUMS.txt                 # macOS
 Get-FileHash nulldrop-2.3.0-windows-x64.exe -Algorithm SHA256   # Windows
 ```
 
@@ -130,7 +135,7 @@ downloads, and browser caveats).
 With a local relay running (`nulldrop` or `nulldrop start` in another terminal):
 
 ```sh
-# Send a file (prints the one-time share URL with #DEK[&n=<filename>] fragment on stdout)
+# Send a file (v2 encrypts filename inside the stream; prints the one-time share URL with #DEK fragment on stdout)
 nulldrop send file.txt --host http://127.0.0.1:8080
 
 # Receive and decrypt (saves under the original filename by default; -o overrides;
@@ -139,9 +144,10 @@ nulldrop receive <share-url>
 ```
 
 **Multiple files:** `nulldrop send file1 file2 file3` on the CLI, or select
-multiple files in the web UI (up to 20 per batch). Each file becomes an
-independent drop — one share URL per file. On a relay that requires licenses,
-each file needs its own single-use license.
+multiple files in the web UI (up to 20). Since **v2.1.0**, multi-file sends are
+encrypted as a **single bundle drop** (1 share link, 1 single-use license on
+licensed relays) using v2 encrypted metadata. Pass `--separate` on the CLI if
+you want legacy independent 1-drop-per-file uploads.
 
 **Send a secret (no file needed):**
 - **Web:** switch to the **Text** tab, paste the secret, and click **Encrypt and upload** (with optional built-in EFF Diceware passphrase generator). The receiver gets a **View as text** toggle for small UTF-8 payloads (`< 1 MiB`).
@@ -188,7 +194,7 @@ nulldrop receive "http://127.0.0.1:8080/d/<id>#p1.<salt>.<wrapped>" \
 - If the password is lost, the file cannot be decrypted.
 - Argon2id (`m = 64 MiB`, `t = 3`, `p = 4`) intentionally takes ~1–2 seconds per check in the browser to resist offline brute-force attacks.
 - A wrong password does **not** burn the one-time link; you can retry.
-- The original filename (if included via `&n=`) is **not** password-protected. Pass `--no-name-in-url` (CLI) if the filename must also stay secret.
+- Wire format v2 (default since **v2.0.0**) encrypts the filename inside the AEAD stream, so `#p1.` password-protected links protect the filename too. Pass `--no-name-in-url` (CLI) or check **Omit filename from encrypted metadata** (web) to omit the filename from encrypted metadata (and to omit `&n=` in legacy `--wire-format v1` links).
 
 ---
 
@@ -250,10 +256,10 @@ Tor mode is **fail-closed**: only `socks5h://` (remote DNS) is accepted, unreach
 
 ## What NullDrop does NOT protect
 
-- **No filename in the v1 encrypted stream:** Any default download filename is a local receiver-side convention and is never sent to the relay.
 - **Not a messaging app:** One-shot file drops only; no accounts, no identities, no persistent inbox.
 - **Not a backup or archival service:** Drops are ephemeral (unclaimed TTL default 48 h; claimed grace period `<= 5 min`) and deleted synchronously once expired or canceled.
 - **No physical media recovery guarantee:** Relay deletion is unlink-based; SSD wear-leveling and copy-on-write filesystem remnants are outside the relay's threat model boundary.
+- **Legacy v1 links (`--wire-format v1`):** Legacy v1 drops carry the optional `&n=` filename in the URL fragment (not password-protected on `#p1.` links); default v2 drops encrypt filenames inside the AEAD stream.
 
 ---
 
@@ -273,12 +279,14 @@ For CLI automation: `nulldrop license keygen|issue|check`.
 
 - [`docs/FAQ.md`](docs/FAQ.md) — frequently asked questions and troubleshooting
 - [`docs/INSTALL.md`](docs/INSTALL.md) — per-platform install, verification, CLI reference, and environment variables
+- [`SECURITY.md`](SECURITY.md) — vulnerability disclosure policy and release signature verification
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — development setup, PR checklist, and security rules
 
 Normative specifications live in `docs/`:
 
-- [`docs/FORMAT.md`](docs/FORMAT.md) — v1 wire format, AEAD framing, PURB padding, URL fragment rules, and dependency allowlists
+- [`docs/FORMAT.md`](docs/FORMAT.md) — v1/v2 wire format, AEAD framing, encrypted metadata & bundles, PURB padding, URL fragment rules, and dependency allowlists
 - [`docs/API.md`](docs/API.md) — Relay HTTP API, state machine, configuration env vars, static serving, and CORS
-- [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) — Adversaries (A1/A2/A3), client guarantees, and MVP boundaries
+- [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) — Adversaries (A1/A2/A3/A4), client guarantees, and threat-model boundaries
 - [`docs/ABUSE.md`](docs/ABUSE.md) — Proof-of-work gate, adaptive difficulty, rate limits, and Tor caveats
 
 Phase specifications and security review checklists live in [`harness/`](harness/).
@@ -287,7 +295,7 @@ Phase specifications and security review checklists live in [`harness/`](harness
 
 ## Development
 
-See [`AGENTS.md`](AGENTS.md) for build/test commands, non-negotiable security rules, and testing standards, and [`BOOTSTRAP.md`](BOOTSTRAP.md) for the architecture and phase plan. Building the single binary from source is described in [`docs/INSTALL.md`](docs/INSTALL.md#from-source). For pre-launch hardening results (fuzz tests, resilience, load test, upgrade path, and threat-model audit), see [`docs/HARDENING.md`](docs/HARDENING.md).
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`AGENTS.md`](AGENTS.md) for build/test commands, non-negotiable security rules, and testing standards. Building the single binary from source is described in [`docs/INSTALL.md`](docs/INSTALL.md#from-source). For hardening and audit results (fuzz tests, resilience, load test, upgrade path, and threat-model verification), see [`docs/HARDENING.md`](docs/HARDENING.md).
 
 ```sh
 cargo test --workspace
@@ -302,4 +310,4 @@ cargo audit --deny warnings
 
 Apache License, Version 2.0 — see [`LICENSE`](LICENSE).
 
-The vendored browser QR encoder under `web/vendor/qrcodegen/` is licensed under the MIT License (see `web/vendor/qrcodegen/LICENSE`). The self-hosted Inter and JetBrains Mono fonts bundled with the web UI are licensed under the SIL Open Font License 1.1.
+The vendored browser QR encoder under `web/vendor/qrcodegen/` is licensed under the MIT License (see `web/vendor/qrcodegen/LICENSE`). The self-hosted IBM Plex Sans and JetBrains Mono fonts bundled with the web UI are licensed under the SIL Open Font License 1.1.

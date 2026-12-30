@@ -27,7 +27,7 @@ export const en = {
   "send.text.label": "Secret content",
   "send.text.placeholder":
     "Paste the secret here. It is encrypted in your browser before upload.",
-  "send.text.name_label": "Filename (shown to receiver in the link)",
+  "send.text.name_label": "Filename (encrypted inside the drop)",
   "send.diceware.button": "Generate strong passphrase",
   "send.diceware.entropy": "{bits} bits of entropy",
   "send.diceware.words_label": "Words:",
@@ -259,6 +259,11 @@ export const en = {
     " A global passive observer watching both sender and receiver can correlate traffic timing. Tor raises the cost of traffic correlation, but does not solve it.",
   "footer.font_licenses": "Font licenses (SIL OFL 1.1)",
   "footer.docs_link": "Docs",
+
+  "admin.auth.title": "Admin authentication",
+  "admin.auth.label": "Admin token",
+  "admin.auth.unlock": "Unlock",
+  "admin.auth.lock": "Lock / Clear token",
 } as const;
 
 export type MessageKey = keyof typeof en;

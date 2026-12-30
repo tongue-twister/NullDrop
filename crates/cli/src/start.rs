@@ -353,7 +353,16 @@ fn run_start_background(
     }
 
     let log_path = log_file_path(&config.data_dir);
-    let log_out = match OpenOptions::new().create(true).append(true).open(&log_path) {
+    let mut log_opts = OpenOptions::new();
+    log_opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        log_opts
+            .mode(0o600)
+            .custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits());
+    }
+    let log_out = match log_opts.open(&log_path) {
         Ok(f) => f,
         Err(err) => {
             eprintln!(

@@ -14,6 +14,10 @@ export const DROP_ID_RE = /^[A-Za-z0-9_-]{22}$/;
 
 const WINDOWS_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 const FORBIDDEN_FILENAME_CHARS_RE = /[<>:"|?*]/;
+// C0 (U+0000..=U+001F), DEL (U+007F), C1 (U+0080..=U+009F), and Unicode bidi
+// control characters (ALM, LRM, RLM, LRE..RLO, LRI..PDI).
+const CONTROL_AND_BIDI_RE =
+  /[\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
 
 const B64URL_ALPHA =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -149,15 +153,8 @@ export function sanitizeFilename(raw: string): string | null {
   const lastSlash = Math.max(raw.lastIndexOf("/"), raw.lastIndexOf("\\"));
   let name = lastSlash >= 0 ? raw.slice(lastSlash + 1) : raw;
 
-  // Strip ASCII control characters (0x00..=0x1F, 0x7F)
-  let cleaned = "";
-  for (let i = 0; i < name.length; i++) {
-    const code = name.charCodeAt(i);
-    if (code >= 0x20 && code !== 0x7f) {
-      cleaned += name[i];
-    }
-  }
-  name = cleaned;
+  // Strip C0/C1 control characters and Unicode bidi control characters
+  name = name.replace(CONTROL_AND_BIDI_RE, "");
 
   // Trim leading/trailing whitespace and dots
   let prev = "";
@@ -175,9 +172,9 @@ export function sanitizeFilename(raw: string): string | null {
     return null;
   }
 
-  // Reject Windows reserved device names (including with any extension, e.g. CON.txt)
+  // Reject Windows reserved device names (including trailing spaces on stem, e.g. "CON .txt")
   const dotIdx = name.indexOf(".");
-  const stem = dotIdx >= 0 ? name.slice(0, dotIdx) : name;
+  const stem = (dotIdx >= 0 ? name.slice(0, dotIdx) : name).trimEnd();
   if (WINDOWS_RESERVED_RE.test(stem)) {
     return null;
   }

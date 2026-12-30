@@ -37,7 +37,7 @@ pub struct StreamSealer {
     wire_version: u8,
     original_len: u64,
     metadata_len: u32,
-    prefix_bytes: Vec<u8>,
+    prefix_bytes: Zeroizing<Vec<u8>>,
     prefix_pos: usize,
     total_chunks: u32,
     total_wire_bytes: u64,
@@ -98,7 +98,7 @@ impl StreamSealer {
         let cipher = derive_cipher(key, &salt)?;
         let pad_len = compute_pad_len(original_len)?;
 
-        let prefix_bytes = original_len.to_be_bytes().to_vec();
+        let prefix_bytes = Zeroizing::new(original_len.to_be_bytes().to_vec());
         let total_plaintext_len = (LEN_PREFIX_SIZE as u64)
             .checked_add(original_len)
             .and_then(|v| v.checked_add(pad_len))
@@ -147,7 +147,8 @@ impl StreamSealer {
         let cipher = derive_cipher_for_version(key, &salt, VERSION_V2)?;
         let pad_len = compute_pad_len_v2(original_len, metadata_len)?;
 
-        let mut prefix_bytes = Vec::with_capacity(V2_FIXED_PREFIX_SIZE + metadata.len());
+        let mut prefix_bytes =
+            Zeroizing::new(Vec::with_capacity(V2_FIXED_PREFIX_SIZE + metadata.len()));
         prefix_bytes.extend_from_slice(&original_len.to_be_bytes());
         prefix_bytes.extend_from_slice(&metadata_len.to_be_bytes());
         prefix_bytes.extend_from_slice(metadata);
@@ -185,6 +186,12 @@ impl StreamSealer {
 
     /// Resumes an interrupted v1 sealing session at `start_chunk_idx` using the
     /// persisted `salt` and `nonce_prefix` from the original `StreamSealer`.
+    ///
+    /// # Security
+    /// Reusing `(key, salt, nonce_prefix)` with different plaintext causes
+    /// catastrophic AES-256-GCM nonce reuse (confidentiality and authenticity
+    /// loss). Callers MUST ONLY resume with the exact same immutable input
+    /// stream and MUST start a fresh `StreamSealer::new` if the input changes.
     pub fn resume(
         key: &[u8; 32],
         original_len: u64,
@@ -202,6 +209,13 @@ impl StreamSealer {
     /// Note: `metadata` may be any valid UTF-8 bytes of length `metadata_len`
     /// when `start_chunk_idx > 0` (chunk 0 was already sealed and uploaded),
     /// or the exact original metadata bytes when `start_chunk_idx == 0`.
+    ///
+    /// # Security
+    /// Reusing `(key, salt, nonce_prefix)` with different plaintext or metadata
+    /// causes catastrophic AES-256-GCM nonce reuse (confidentiality and
+    /// authenticity loss). Callers MUST ONLY resume with the exact same
+    /// immutable input stream and MUST start a fresh `StreamSealer::new_v2` if
+    /// the input or metadata changes.
     pub fn resume_v2(
         key: &[u8; 32],
         original_len: u64,
@@ -425,7 +439,7 @@ pub struct StreamOpener {
     len_prefix_filled: usize,
     declared_len: Option<u64>,
     metadata_len: Option<u32>,
-    metadata_bytes: Option<Vec<u8>>,
+    metadata_bytes: Option<Zeroizing<Vec<u8>>>,
     emitted_file_bytes: u64,
     total_decrypted_bytes: u64,
 }
@@ -547,7 +561,7 @@ impl StreamOpener {
         opener.len_prefix_filled = LEN_PREFIX_SIZE;
         opener.declared_len = Some(declared_len);
         opener.metadata_len = Some(metadata_len);
-        opener.metadata_bytes = Some(metadata_bytes);
+        opener.metadata_bytes = Some(Zeroizing::new(metadata_bytes));
         opener.emitted_file_bytes = emitted_file_bytes;
         opener.total_decrypted_bytes = total_decrypted_bytes;
         Ok(opener)
@@ -577,7 +591,7 @@ impl StreamOpener {
     /// Returns the decrypted v2 metadata bytes once chunk 0 has been opened
     /// (`None` for v1 streams or before chunk 0 is opened).
     pub fn metadata_bytes(&self) -> Option<&[u8]> {
-        self.metadata_bytes.as_deref()
+        self.metadata_bytes.as_ref().map(|v| v.as_slice())
     }
 
     /// Returns the v2 metadata length in bytes once chunk 0 has been opened.
@@ -777,7 +791,7 @@ impl StreamOpener {
                 self.len_prefix_filled = LEN_PREFIX_SIZE;
                 self.declared_len = Some(orig_len);
                 self.metadata_len = Some(meta_len_u32);
-                self.metadata_bytes = Some(meta.to_vec());
+                self.metadata_bytes = Some(Zeroizing::new(meta.to_vec()));
                 slice = &slice[header_end..];
             }
         } else if self.len_prefix_filled < LEN_PREFIX_SIZE {
@@ -806,7 +820,6 @@ impl StreamOpener {
         }
 
         if is_final {
-            self.done = true;
             let Some(target_len) = self.declared_len else {
                 return Err(FormatError::LengthPrefixInvalid);
             };
@@ -825,6 +838,7 @@ impl StreamOpener {
             if target_len > available_body {
                 return Err(FormatError::LengthPrefixInvalid);
             }
+            self.done = true;
         } else {
             self.expected_index = self
                 .expected_index
