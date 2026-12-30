@@ -61,6 +61,7 @@ impl FakeSocksGreetingServer {
                         if stream.read_exact(&mut greeting).is_ok() {
                             let _ = stream.write_all(&reply);
                             let _ = stream.flush();
+                            let _ = stream.shutdown(std::net::Shutdown::Write);
                         }
                         // Close after greeting so any subsequent CONNECT fails fast
                         // without hanging the test.
@@ -112,8 +113,10 @@ fn run_isolated_cli(args: &[&str], state_dir: &Path) -> Output {
     cmd.env_clear()
         .env("NULLDROP_STATE_DIR", state_dir)
         .args(args);
-    if let Ok(path) = std::env::var("PATH") {
-        cmd.env("PATH", path);
+    for key in ["PATH", "SYSTEMROOT", "SystemRoot", "WINDIR"] {
+        if let Some(val) = std::env::var_os(key) {
+            cmd.env(key, val);
+        }
     }
     cmd.output().expect("spawn nulldrop")
 }
