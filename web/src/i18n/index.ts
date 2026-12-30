@@ -1,13 +1,40 @@
 // Minimal zero-dependency i18n helper (JS memory only; zero browser storage).
 
+import { de } from "./de";
 import { en, type MessageKey } from "./en";
+import { es } from "./es";
+import { fr } from "./fr";
+import { hi } from "./hi";
 import { hu } from "./hu";
+import { zh } from "./zh";
 
 export type { MessageKey };
-export type Lang = "en" | "hu";
+export type Lang = "en" | "zh" | "hi" | "es" | "fr" | "de" | "hu";
 
-const dicts: Record<Lang, Record<MessageKey, string>> = { en, hu };
+export const SUPPORTED_LANGS: readonly Lang[] = [
+  "en",
+  "zh",
+  "hi",
+  "es",
+  "fr",
+  "de",
+  "hu",
+];
+
+const dicts: Record<Lang, Record<MessageKey, string>> = {
+  en,
+  zh,
+  hi,
+  es,
+  fr,
+  de,
+  hu,
+};
 let current: Lang = "en";
+
+export function isSupportedLang(value: string): value is Lang {
+  return (SUPPORTED_LANGS as readonly string[]).includes(value);
+}
 
 export function t(
   key: MessageKey,
@@ -38,8 +65,12 @@ export function detectLang(
     ? navigator.language
     : undefined
 ): Lang {
-  const n = (navLang || "en").toLowerCase();
-  return n.startsWith("hu") ? "hu" : "en";
+  const n = (navLang || "en").trim().toLowerCase();
+  const prefix = n.split(/[-_]/)[0];
+  if (isSupportedLang(prefix)) {
+    return prefix;
+  }
+  return "en";
 }
 
 export function hydrate(root: ParentNode = document): void {

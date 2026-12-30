@@ -11,7 +11,7 @@ tags:
 > **Read order for agents:** Start here (`00-Index.md`) and [[05-Now]], then pull only the 1–3 notes relevant to your task. Normative specs live in `docs/THREAT_MODEL.md`, `docs/FORMAT.md`, and `docs/API.md` (never duplicate them here).
 
 ## Current State
-- [[05-Now]] — Rolling `< 40`-line status: shipped baseline (`v2.4.0`), open tech debt, and next 3 priorities.
+- [[05-Now]] — Rolling `< 40`-line status: shipped baseline (`v2.5.0`), open tech debt, and next 3 priorities.
 
 ## 01 — Architecture
 - [[01-Architecture/System-Overview|System Overview]] — Crate DAG (`crypto`, `relay`, `cli`, `license`, `loadtest`), vanilla TS + WASM web client, blind-relay boundaries, and wire format v1/v2 summary.
@@ -27,6 +27,7 @@ tags:
 
 ## 03 — Active Specs
 - [[03-Specs/README|Specs Index & Template]] — Spec authoring rules, lifecycle statuses, and active feature specs.
+- [[03-Specs/v2-5-0-brand-i18n-polish|v2.5.0 Brand Identity, 7-Language i18n & Polish Spec]] — Completed Phase 23 spec (3A Faceted Sealed Drop SVG + Windows `.exe` icon, 7 languages EN/ZH/HI/ES/FR/DE/HU, 5-word Diceware, fixed receipt/QR layout, README overhaul).
 - [[03-Specs/v2-4-0-web-ux-polish|v2.4.0 Web UI & UX Polish Spec]] — Completed Phase 22 spec (Paper Manifest UX polish, in-memory theme toggle, full-window D&D/paste, live ETA/WebCrypto badge, Copy CLI, local Receive-tab link opener).
 - [[03-Specs/v2-3-1-security-hardening|v2.3.1 Security Hardening & Repo Polish Spec]] — Completed Phase 21 spec (Wave 21A code hardening + fuzzing; Wave 21B CI/supply-chain, Docker, and repo polish).
 - [[03-Specs/v2-3-cli-pipelining|v2.3 Pipelined CLI Batching Spec]] — Completed Phase 20 spec (bounded 1-deep `std::thread` pipeline + `Dockerfile` Rust sync).

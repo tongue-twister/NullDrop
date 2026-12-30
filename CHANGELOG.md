@@ -5,6 +5,42 @@ All notable changes to NullDrop are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.0] - 2026-12-30
+
+### Added
+- **Unified Brand Identity & Windows `.exe` Icon:**
+  - Pure-vector **3A Faceted Sealed Drop** polygonal SVG emblem in
+    `web/src/assets/{logo,favicon}.svg`, inline `<svg class="brand-mark">` in
+    the web header, and adaptive Light/Dark vertical lockups in
+    `docs/assets/logo-{light,dark}.svg`.
+  - Multi-resolution `crates/cli/assets/nulldrop.ico` (`16–256px` RGBA
+    PNG-in-ICO) + `nulldrop.rc` embedded via MSVC `rc.exe` in
+    `crates/cli/build.rs` (zero new crates; graceful no-op if `rc.exe` absent).
+- **7-Language Web Localization (`EN`, `ZH`, `HI`, `ES`, `FR`, `DE`, `HU`):**
+  - Added Simplified Chinese (`zh`), Hindi (`hi`), Spanish (`es`), French (`fr`),
+    and German (`de`) alongside English and Hungarian with 100% compile-time
+    and unit-test key parity (`Record<MessageKey, string>`), in-memory
+    `navigator.language` prefix auto-detection, and compact header
+    `<select id="lang-select">` (zero browser storage, zero `320×568` overflow).
+- Phase 23 acceptance checklist in `harness/phase-23-brand-i18n.md`.
+
+### Changed
+- **Web UI Polish (`web/`):**
+  - Simplified EFF Diceware generator to a single 5-word (~65-bit entropy)
+    `#diceware-generate-btn` button (removed `#diceware-words-select` dropdown).
+  - Fixed receipt button and QR card layout: framed `#qr-wrap` as a horizontal
+    `.qr-card` with `"Scan to open on mobile"` hint and moved `#send-another-btn`
+    to a dedicated left-aligned `.upload-result__footer` hairline bar.
+  - Updated `--font-ui` stack to `'IBM Plex Sans', system-ui, -apple-system, sans-serif`
+    for crisp CJK and Devanagari rendering without bundling multi-MB fonts.
+- **GitHub Landing Page (`README.md`) & Screenshots:**
+  - Overhauled `README.md` into a scannable landing page with centered adaptive
+    Light/Dark 3A hero lockup, refreshed Wave 23A screenshots
+    (`docs/screenshots/`), 6-row feature table, 3-step Quick Start, and
+    `<details>` verification/Tor/threat-model drawers.
+- Zero new Rust crates or npm packages; `Cargo.lock` and `web/package-lock.json`
+  untouched.
+
 ## [2.4.0] - 2026-12-30
 
 ### Added

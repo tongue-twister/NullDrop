@@ -35,7 +35,6 @@ export const en = {
   "send.text.counter": "{chars} chars ({size})",
   "send.diceware.button": "Generate strong passphrase",
   "send.diceware.entropy": "{bits} bits of entropy",
-  "send.diceware.words_label": "Words:",
   "send.drop_overlay.text": "Drop files anywhere to encrypt",
   "send.dropzone.aria": "Choose or drop files to encrypt and upload",
   "send.dropzone.input_aria": "Choose files",
@@ -92,6 +91,7 @@ export const en = {
   "send.success.copied": "Copied",
   "send.success.show_qr": "Show QR",
   "send.success.hide_qr": "Hide QR",
+  "send.success.qr_scan_hint": "Scan to open on mobile",
   "send.success.qr_pw_caption": "Password not included in QR",
   "send.success.password_warning":
     "Password-protected link. Share the password separately. If lost, the file cannot be decrypted.",

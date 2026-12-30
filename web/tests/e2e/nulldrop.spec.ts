@@ -934,8 +934,8 @@ test("v1.10.0 language_toggle_switches_ui and reload re-detects without storage"
   await expect(page.locator("#tab-receive")).toHaveText("Receive");
   await expect(page.locator("#send-btn")).toHaveText("Encrypt and upload");
 
-  // Click HU toggle -> UI switches to Hungarian
-  await page.click("#lang-hu");
+  // Select HU -> UI switches to Hungarian
+  await page.selectOption("#lang-select", "hu");
   await expect(page.locator("html")).toHaveAttribute("lang", "hu");
   await expect(page.locator("#tab-send")).toHaveText("Küldés");
   await expect(page.locator("#tab-receive")).toHaveText("Fogadás");
@@ -972,7 +972,7 @@ test("v1.10.0 hungarian_locale_auto_detect opens directly in Hungarian", async (
   await expect(page.locator("h1").first()).toHaveText("Küldés");
 
   // Switch to EN manually
-  await page.click("#lang-en");
+  await page.selectOption("#lang-select", "en");
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
   await expect(page.locator("#tab-send")).toHaveText("Send");
 
@@ -1216,11 +1216,11 @@ test("v1.11.0 multi_file_password_warning_shown and dynamic i18n toggle re-trans
   );
 
   // Toggle EN -> HU before upload: dynamic #file-list summary updates
-  await page.click("#lang-hu");
+  await page.selectOption("#lang-select", "hu");
   await expect(page.locator("#file-list .file-list__summary")).toContainText(
     "2 fájl kiválasztva"
   );
-  await page.click("#lang-en");
+  await page.selectOption("#lang-select", "en");
   await expect(page.locator("#file-list .file-list__summary")).toContainText(
     "2 files selected"
   );
@@ -1241,7 +1241,7 @@ test("v1.11.0 multi_file_password_warning_shown and dynamic i18n toggle re-trans
   await expect(page.locator("#send-copy-password-btn")).toBeVisible();
 
   // Toggle EN -> HU after upload: bundle receipt & password warning re-translate
-  await page.click("#lang-hu");
+  await page.selectOption("#lang-select", "hu");
   await expect(page.locator("#receipt-file")).toHaveText("2 fájl (csomag)");
   await expect(page.locator("#send-copy-password-btn")).toHaveText(
     "Jelszó másolása"
@@ -1646,7 +1646,7 @@ test("v2.4.0 theme toggle switches html[data-theme], uses zero storage, and has 
   expect(darkOverflow).toBe(false);
 
   // Switch language to HU and verify toggle re-translates
-  await page.click("#lang-hu");
+  await page.selectOption("#lang-select", "hu");
   await expect(toggle).toHaveText("Világos");
 
   // Toggle back to light
@@ -1792,4 +1792,79 @@ test("v2.4.0 receive-tab local link opener validates origin, clears input immedi
   expect(claimCalls).toBe(1);
 
   await recvCtx.close();
+});
+
+test("v2.5.0 7-language selector, 320px zero overflow, 3A SVG brand mark, 5-word Diceware, and framed QR/receipt layout", async ({
+  browser,
+}) => {
+  const ctx = await browser.newContext({
+    viewport: { width: 320, height: 568 },
+    locale: "en-US",
+  });
+  const page = await ctx.newPage();
+  await page.goto(`${baseUrl}/`);
+
+  // Inline 3A SVG brand mark is visible
+  await expect(page.locator(".app-header__brand svg.brand-mark")).toBeVisible();
+
+  // Simplified 5-word Diceware (no #diceware-words-select dropdown)
+  await expect(page.locator("#diceware-words-select")).toHaveCount(0);
+  await page.click("#diceware-generate-btn");
+  await expect(page.locator("#diceware-output")).toBeVisible();
+  const phrase = (await page.locator("#diceware-passphrase").textContent()) ?? "";
+  expect(phrase.split("-").length).toBe(5);
+  await expect(page.locator("#diceware-entropy")).toContainText("65");
+
+  // Cycle through all 7 locales, verifying html[lang], translated title, zero overflow, zero storage
+  const localeChecks: Array<[string, string]> = [
+    ["zh", "发送"],
+    ["hi", "भेजें"],
+    ["es", "Enviar"],
+    ["fr", "Envoyer"],
+    ["de", "Senden"],
+    ["hu", "Küldés"],
+    ["en", "Send"],
+  ];
+  for (const [code, expectedTitle] of localeChecks) {
+    await page.selectOption("#lang-select", code);
+    await expect(page.locator("html")).toHaveAttribute("lang", code);
+    await expect(page.locator("#send-view .view-title")).toHaveText(
+      expectedTitle
+    );
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth
+    );
+    expect(overflow, `horizontal overflow in locale ${code} at 320x568`).toBe(
+      false
+    );
+  }
+
+  const storage = await page.evaluate(() => ({
+    localStorageLen: window.localStorage.length,
+    sessionStorageLen: window.sessionStorage.length,
+    cookie: document.cookie,
+  }));
+  expect(storage.localStorageLen).toBe(0);
+  expect(storage.sessionStorageLen).toBe(0);
+  expect(storage.cookie).toBe("");
+
+  // Upload a small file and verify framed QR card & separated bottom footer for #send-another-btn
+  const samplePath = join(workDir, "v25-receipt.txt");
+  writeFileSync(samplePath, Buffer.from("wave 23a receipt layout check"));
+  await page.fill("#send-password", "");
+  await page.setInputFiles("#file-input", samplePath);
+  await page.click("#send-btn");
+  await expect(page.locator("#upload-result")).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator("#qr-wrap.qr-card")).toBeVisible();
+  await expect(page.locator("#qr-wrap .qr-card__hint")).toHaveText(
+    "Scan to open on mobile"
+  );
+  await expect(
+    page.locator(".upload-result__footer #send-another-btn")
+  ).toBeVisible();
+  await expect(
+    page.locator(".upload-result__actions #send-another-btn")
+  ).toHaveCount(0);
+
+  await ctx.close();
 });

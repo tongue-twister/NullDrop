@@ -40,7 +40,7 @@
   --warn-tint: #FAF2E1;
   --radius: 0;
   --radius-sm: 2px;
-  --font-ui: 'IBM Plex Sans', sans-serif;
+  --font-ui: 'IBM Plex Sans', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', monospace;
 }
 
@@ -199,10 +199,9 @@ a:hover {
 }
 
 .brand-mark {
-  display: inline-block;
-  width: 10px;
-  height: 10px;
-  background: var(--ink);
+  display: block;
+  width: 22px;
+  height: 22px;
   flex-shrink: 0;
 }
 
@@ -331,40 +330,25 @@ a:hover {
   background: var(--bg);
 }
 
-.lang-toggle {
-  display: inline-flex;
-  align-items: center;
+.lang-select {
+  appearance: auto;
+  background: var(--surface);
+  color: var(--ink);
   border: 1px solid var(--rule);
   border-radius: var(--radius-sm);
-  overflow: hidden;
-}
-
-.lang-toggle__btn {
-  appearance: none;
-  background: transparent;
-  color: var(--ink-muted);
-  border: none;
   padding: 4px 8px;
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: 13px;
   font-weight: 400;
   cursor: pointer;
-  transition: background-color 100ms cubic-bezier(.22, 1, .36, 1),
-    color 100ms cubic-bezier(.22, 1, .36, 1);
+  max-width: 96px;
+  transition: border-color 100ms cubic-bezier(.22, 1, .36, 1),
+    background-color 100ms cubic-bezier(.22, 1, .36, 1);
 }
 
-.lang-toggle__btn + .lang-toggle__btn {
-  border-left: 1px solid var(--rule);
-}
-
-.lang-toggle__btn:hover {
-  color: var(--ink);
-}
-
-.lang-toggle__btn--active,
-.lang-toggle__btn--active:hover {
-  background: var(--ink);
-  color: var(--surface);
+.lang-select:hover {
+  border-color: var(--rule-strong);
+  background: var(--bg);
 }
 
 /* Clearnet strip */
@@ -846,10 +830,6 @@ a:hover {
   background: var(--ok-tint);
 }
 
-.btn--send-another {
-  margin-left: auto;
-}
-
 /* Progress bar (4px, 0 radius, --ink fill on --surface-2 track) */
 .progress {
   margin-top: 20px;
@@ -1158,9 +1138,36 @@ a:hover {
   flex: 1 1 240px;
 }
 
-/* QR code: always black-on-white square modules, 1px rule frame */
+/* QR code: always black-on-white square modules, framed Paper Manifest sub-card */
 .qr-wrap {
   margin-top: 16px;
+}
+
+.qr-card {
+  margin-top: 16px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--bg);
+  padding: 16px;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+
+.qr-card__info {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 160px;
+  flex: 1 1 180px;
+}
+
+.qr-card__hint {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
 }
 
 .qr-container {
@@ -1170,19 +1177,28 @@ a:hover {
   border: 1px solid var(--rule-strong);
   border-radius: var(--radius);
   line-height: 0;
+  flex-shrink: 0;
 }
 
 .qr-container svg {
-  width: 192px;
-  height: 192px;
+  width: 176px;
+  height: 176px;
   display: block;
 }
 
 .qr-caption {
-  margin: 8px 0 0;
+  margin: 0;
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--ink-muted);
+}
+
+.upload-result__footer {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--rule);
+  display: flex;
+  justify-content: flex-start;
 }
 
 /* Multi-file receipts */
@@ -1588,24 +1604,13 @@ a:hover {
   gap: 4px;
 }
 
-/* Diceware passphrase generator (v1.14.0) */
+/* Diceware passphrase generator */
 .diceware-controls {
   margin-top: 8px;
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-}
-
-.diceware-words-label {
-  font-size: 13px;
-  font-family: var(--font-mono);
-  color: var(--ink-muted);
-}
-
-.diceware-words-select {
-  width: auto;
-  padding: 4px 8px;
 }
 
 .diceware-output {
@@ -1781,9 +1786,9 @@ a:hover {
   }
 
   .theme-toggle,
-  .lang-toggle__btn {
+  .lang-select {
     min-height: 36px;
-    padding: 6px 10px;
+    padding: 6px 8px;
   }
 
   .btn {
@@ -1792,10 +1797,6 @@ a:hover {
 
   .btn--tiny {
     min-height: 36px;
-  }
-
-  .btn--send-another {
-    margin-left: 0;
   }
 
   .file-chip__remove {

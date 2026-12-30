@@ -24,6 +24,7 @@ import {
   detectLang,
   getLang,
   hydrate,
+  isSupportedLang,
   type Lang,
   setLang,
   t,
@@ -2170,9 +2171,6 @@ function initSendView(client: RelayClient): void {
   const textNameInput = document.getElementById(
     "text-name-input"
   ) as HTMLInputElement | null;
-  const dicewareWordsSelect = document.getElementById(
-    "diceware-words-select"
-  ) as HTMLSelectElement | null;
   const dicewareGenerateBtn = document.getElementById(
     "diceware-generate-btn"
   ) as HTMLButtonElement | null;
@@ -3011,7 +3009,6 @@ function initSendView(client: RelayClient): void {
     if (textNameInput) textNameInput.disabled = locked;
     if (sendPasswordInput) sendPasswordInput.disabled = locked;
     if (sendPasswordToggle) sendPasswordToggle.disabled = locked;
-    if (dicewareWordsSelect) dicewareWordsSelect.disabled = locked;
     if (dicewareGenerateBtn) dicewareGenerateBtn.disabled = locked;
     if (omitFilenameCheckbox) omitFilenameCheckbox.disabled = locked;
     const addMoreBtn = document.getElementById(
@@ -3092,10 +3089,7 @@ function initSendView(client: RelayClient): void {
 
   if (dicewareGenerateBtn && dicewareOutput && dicewarePassphraseEl) {
     dicewareGenerateBtn.addEventListener("click", () => {
-      const rawCount = Number.parseInt(dicewareWordsSelect?.value ?? "5", 10);
-      const count: 4 | 5 | 6 =
-        rawCount === 4 || rawCount === 6 ? rawCount : 5;
-      const { passphrase, entropyBits } = generatePassphrase(count);
+      const { passphrase, entropyBits } = generatePassphrase(5);
       lastDicewareEntropyBits = entropyBits;
       dicewarePassphraseEl.textContent = passphrase;
       if (sendPasswordInput) {
@@ -4588,15 +4582,11 @@ export function shouldShowClearnetBanner(hostname: string): boolean {
 
 function updateLangToggleUI(): void {
   const active = getLang();
-  const enBtn = document.getElementById("lang-en");
-  const huBtn = document.getElementById("lang-hu");
-  if (enBtn) {
-    enBtn.classList.toggle("lang-toggle__btn--active", active === "en");
-    enBtn.setAttribute("aria-pressed", String(active === "en"));
-  }
-  if (huBtn) {
-    huBtn.classList.toggle("lang-toggle__btn--active", active === "hu");
-    huBtn.setAttribute("aria-pressed", String(active === "hu"));
+  const langSelect = document.getElementById(
+    "lang-select"
+  ) as HTMLSelectElement | null;
+  if (langSelect) {
+    langSelect.value = active;
   }
 }
 
@@ -4661,13 +4651,15 @@ export function bootstrap(): void {
     });
   }
 
-  const enBtn = document.getElementById("lang-en");
-  const huBtn = document.getElementById("lang-hu");
-  if (enBtn) {
-    enBtn.addEventListener("click", () => switchLang("en"));
-  }
-  if (huBtn) {
-    huBtn.addEventListener("click", () => switchLang("hu"));
+  const langSelect = document.getElementById(
+    "lang-select"
+  ) as HTMLSelectElement | null;
+  if (langSelect) {
+    langSelect.addEventListener("change", () => {
+      if (isSupportedLang(langSelect.value)) {
+        switchLang(langSelect.value);
+      }
+    });
   }
 
   const banner = document.getElementById("clearnet-banner");

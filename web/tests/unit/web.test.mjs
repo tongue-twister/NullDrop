@@ -19,6 +19,7 @@ let wasmPkgMod;
 let i18nMod;
 let enDict;
 let huDict;
+let allLocaleDicts;
 
 before(async () => {
   tmpDir = mkdtempSync(join(tmpdir(), "nulldrop-web-unit-"));
@@ -111,6 +112,20 @@ before(async () => {
     target: "es2022",
   });
 
+  const extraLocales = ["zh", "hi", "es", "fr", "de"];
+  const extraOuts = {};
+  for (const loc of extraLocales) {
+    const outPath = join(tmpDir, `${loc}.mjs`);
+    await build({
+      entryPoints: [resolve(webRoot, "src", "i18n", `${loc}.ts`)],
+      outfile: outPath,
+      bundle: true,
+      format: "esm",
+      target: "es2022",
+    });
+    extraOuts[loc] = outPath;
+  }
+
   urlMod = await import(pathToFileURL(urlOut).href);
   shaMod = await import(pathToFileURL(shaOut).href);
   apiMod = await import(pathToFileURL(apiOut).href);
@@ -135,6 +150,10 @@ before(async () => {
   i18nMod = await import(pathToFileURL(i18nOut).href);
   enDict = (await import(pathToFileURL(enOut).href)).en;
   huDict = (await import(pathToFileURL(huOut).href)).hu;
+  allLocaleDicts = { en: enDict, hu: huDict };
+  for (const loc of extraLocales) {
+    allLocaleDicts[loc] = (await import(pathToFileURL(extraOuts[loc]).href))[loc];
+  }
 });
 
 after(() => {
@@ -828,11 +847,16 @@ describe("Password-protected fragment parsing (v1.9.0)", () => {
   });
 });
 
-describe("Web i18n (v1.10.0)", () => {
-  it("en.ts and hu.ts have identical key sets", () => {
+describe("Web i18n (v1.10.0 / v2.5.0 7 languages)", () => {
+  it("all 7 locale dicts (en/zh/hi/es/fr/de/hu) have identical key sets and non-empty values", () => {
     const enKeys = Object.keys(enDict).sort();
-    const huKeys = Object.keys(huDict).sort();
-    assert.deepEqual(huKeys, enKeys);
+    for (const [loc, dict] of Object.entries(allLocaleDicts)) {
+      assert.deepEqual(Object.keys(dict).sort(), enKeys, `key mismatch in ${loc}`);
+      for (const [k, v] of Object.entries(dict)) {
+        assert.equal(typeof v, "string", `${loc}.${k} must be string`);
+        assert.ok(v.length > 0, `${loc}.${k} must not be empty`);
+      }
+    }
   });
 
   it("t_returns_english_by_default", () => {
@@ -869,12 +893,16 @@ describe("Web i18n (v1.10.0)", () => {
     assert.equal(i18nMod.detectLang("hu"), "hu");
   });
 
-  it("detectLang_returns_en_for_en_US", () => {
+  it("detectLang_supports_all_7_locales_and_falls_back_to_en", () => {
     assert.equal(i18nMod.detectLang("en-US"), "en");
-  });
-
-  it("detectLang_returns_en_for_de_DE", () => {
-    assert.equal(i18nMod.detectLang("de-DE"), "en");
+    assert.equal(i18nMod.detectLang("zh-CN"), "zh");
+    assert.equal(i18nMod.detectLang("zh-Hans"), "zh");
+    assert.equal(i18nMod.detectLang("hi-IN"), "hi");
+    assert.equal(i18nMod.detectLang("es-ES"), "es");
+    assert.equal(i18nMod.detectLang("fr-FR"), "fr");
+    assert.equal(i18nMod.detectLang("de-DE"), "de");
+    assert.equal(i18nMod.detectLang("hu-HU"), "hu");
+    assert.equal(i18nMod.detectLang("ja-JP"), "en");
     assert.equal(i18nMod.detectLang(""), "en");
   });
 

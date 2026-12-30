@@ -22,7 +22,31 @@
             aria-label="NullDrop home"
             data-i18n-aria-label="brand.home_aria"
           >
-            <span class="brand-mark" aria-hidden="true"></span>
+            <svg
+              class="brand-mark"
+              width="22"
+              height="22"
+              viewBox="0 0 100 100"
+              aria-hidden="true"
+            >
+              <polygon
+                points="12,10 88,10 88,62 50,92 12,62"
+                fill="#111110"
+                stroke="#3A3935"
+                stroke-width="1.2"
+                stroke-linejoin="miter"
+              />
+              <polygon points="12,10 88,10 50,40" fill="#111110" />
+              <polygon points="12,22 50,52 12,53" fill="#262624" />
+              <polygon points="88,22 88,53 50,52" fill="#262624" />
+              <polygon points="12,62 50,52 50,92" fill="#111110" />
+              <polygon points="88,62 50,92 50,52" fill="#111110" />
+              <polygon points="50,52 69,77 50,92 31,77" fill="#2E2E2B" />
+              <polygon points="41,45 50,52 12,62 12,53" fill="#C8C7C1" />
+              <polygon points="59,45 50,52 88,62 88,53" fill="#B8B7B1" />
+              <polygon points="12,10 50,40 50,52 12,22" fill="#E5E4DE" />
+              <polygon points="88,10 50,40 50,52 88,22" fill="#D4D3CD" />
+            </svg>
             <span class="app-header__name">NullDrop</span>
           </a>
           <span class="relay-status" id="relay-status">
@@ -80,31 +104,20 @@
             >
               Dark
             </button>
-            <div
-              class="lang-toggle"
-              role="group"
+            <select
+              class="lang-select"
+              id="lang-select"
               aria-label="Language"
               data-i18n-aria-label="header.language.toggle"
             >
-              <button
-                class="lang-toggle__btn lang-toggle__btn--active"
-                id="lang-en"
-                data-lang="en"
-                type="button"
-                aria-pressed="true"
-              >
-                EN
-              </button>
-              <button
-                class="lang-toggle__btn"
-                id="lang-hu"
-                data-lang="hu"
-                type="button"
-                aria-pressed="false"
-              >
-                HU
-              </button>
-            </div>
+              <option value="en">EN</option>
+              <option value="zh">中文</option>
+              <option value="hi">हिन्दी</option>
+              <option value="es">ES</option>
+              <option value="fr">FR</option>
+              <option value="de">DE</option>
+              <option value="hu">HU</option>
+            </select>
           </div>
         </div>
       </div>
@@ -334,21 +347,6 @@
                   </button>
                 </div>
                 <div class="diceware-controls">
-                  <label
-                    class="diceware-words-label"
-                    for="diceware-words-select"
-                    data-i18n="send.diceware.words_label"
-                  >
-                    Words:
-                  </label>
-                  <select
-                    id="diceware-words-select"
-                    class="input input--mono diceware-words-select"
-                  >
-                    <option value="4">4</option>
-                    <option value="5" selected>5</option>
-                    <option value="6">6</option>
-                  </select>
                   <button
                     id="diceware-generate-btn"
                     class="btn btn--ghost btn--tiny"
@@ -565,14 +563,6 @@
               >
                 Download QR (SVG)
               </button>
-              <button
-                id="send-another-btn"
-                type="button"
-                class="btn btn--ghost btn--send-another"
-                data-i18n="send.success.send_another"
-              >
-                Send another file
-              </button>
             </div>
 
             <div
@@ -597,15 +587,34 @@
               </button>
             </div>
 
-            <div id="qr-wrap" class="qr-wrap">
+            <div id="qr-wrap" class="qr-card">
               <div id="qr-container" class="qr-container"></div>
-              <p
-                id="qr-pw-caption"
-                class="qr-caption hidden"
-                data-i18n="send.success.qr_pw_caption"
+              <div class="qr-card__info">
+                <p
+                  class="qr-card__hint"
+                  data-i18n="send.success.qr_scan_hint"
+                >
+                  Scan to open on mobile
+                </p>
+                <p
+                  id="qr-pw-caption"
+                  class="qr-caption hidden"
+                  data-i18n="send.success.qr_pw_caption"
+                >
+                  Password not included in QR
+                </p>
+              </div>
+            </div>
+
+            <div class="upload-result__footer">
+              <button
+                id="send-another-btn"
+                type="button"
+                class="btn btn--ghost"
+                data-i18n="send.success.send_another"
               >
-                Password not included in QR
-              </p>
+                Send another file
+              </button>
             </div>
           </div>
 
@@ -1319,7 +1328,7 @@
           >
         </p>
         <p class="app-footer__meta">
-          <span>NullDrop v2.4.0</span>
+          <span>NullDrop v2.5.0</span>
           <span>Apache-2.0</span>
           <a
             href="/assets/fonts/OFL-IBMPlexSans.txt"

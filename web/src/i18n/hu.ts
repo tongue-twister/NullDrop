@@ -37,7 +37,6 @@ export const hu: Record<MessageKey, string> = {
   "send.text.counter": "{chars} karakter ({size})",
   "send.diceware.button": "Erős jelmondat generálása",
   "send.diceware.entropy": "{bits} bit entrópia",
-  "send.diceware.words_label": "Szavak:",
   "send.drop_overlay.text": "Húzd ide a fájlokat a titkosításhoz",
   "send.dropzone.aria":
     "Válassz ki vagy húzz ide fájlokat titkosításhoz és feltöltéshez",
@@ -96,6 +95,7 @@ export const hu: Record<MessageKey, string> = {
   "send.success.copied": "Másolva",
   "send.success.show_qr": "QR megjelenítése",
   "send.success.hide_qr": "QR elrejtése",
+  "send.success.qr_scan_hint": "Olvasd be mobilon a megnyitáshoz",
   "send.success.qr_pw_caption": "A jelszó nincs a QR-kódban",
   "send.success.password_warning":
     "Jelszóval védett link. A jelszót külön csatornán küldd el. Ha elvész, a fájl nem fejthető vissza.",

@@ -1,24 +1,24 @@
 ---
 title: NullDrop — Current State (Now)
 updated: 2026-12-30
-baseline: v2.4.0 (1450b9f)
+baseline: v2.5.0 (Phase 23)
 ---
 
 # Now
 
 ## Shipped
-- **`1450b9f` (`README.md` showcase & Dependabot PRs `#4`/`#5`):** Merged Dependabot PRs `#4` (GitHub Actions SHA bumps) and `#5` (web dev-deps + `web/package-lock.json` synced to `2.4.0`); added adaptive light/dark Paper Manifest screenshots (`docs/screenshots/`) to `README.md`.
-- **`c0a4f0d` (`v2.4.0` packaging & Dependabot tuning):** Bumped Scoop, Winget 1.9.0, AUR manifests (`packaging/`), `README.md`, and `docs/INSTALL.md` to `v2.4.0`; limited `.github/dependabot.yml` (`cargo`, `npm`, `docker`) to minor/patch updates.
-- **`v2.4.0` (`d19a08c`, Phase 22 — Paper Manifest Web UI & UX Polish):** In-memory `#theme-toggle` (`html[data-theme]`, zero storage), full-window D&D overlay + focus-guarded `Ctrl+V` paste-to-send + `Ctrl/Cmd+Enter` submit, `#file-add-more-btn`/`#file-clear-all-btn`, live `#text-counter`, pause-aware throughput/ETA + WebCrypto/WASM engine badge + ARIA `progressbar` + CSS `.kdf-progress`, POSIX-escaped `#copy-cli-btn` + `.btn--copied` + live expiry countdown, local same-origin `#receive-link-form` with complete SPA teardown & zeroization (`web/src/`).
-- **`v2.3.1` (`141689c`, Phase 21):** Whole-program security hardening, expanded fuzzing, SHA-pinned Actions, Cosign `--bundle`, digest-pinned `Dockerfile`, hardened `docker-compose.yml` & `docs/HOSTED.md`.
+- **`v2.5.0` (Phase 23 — Brand Identity, 7-Language i18n, UI Polish & README Overhaul):** Pure-vector 3A Faceted Sealed Drop SVG (`web/src/assets/{logo,favicon}.svg`, `docs/assets/logo-{light,dark}.svg`), multi-res Windows `.exe` icon (`crates/cli/assets/nulldrop.{ico,rc}`, `crates/cli/build.rs`), 7-language i18n (`EN`/`ZH`/`HI`/`ES`/`FR`/`DE`/`HU`) via compact `<select id="lang-select">`, simplified 5-word EFF Diceware button, framed `.qr-card` + `.upload-result__footer`, refreshed Light/Dark screenshots, and flagship `README.md` overhaul (zero new deps).
+- **`v2.4.0` (`d19a08c`, Phase 22):** Paper Manifest Web UI & UX polish (`#theme-toggle`, full-window D&D/paste, pause-aware ETA + WebCrypto/WASM engine badge, `#copy-cli-btn`, local same-origin `#receive-link-form`).
+- **`v2.3.1` (`141689c`, Phase 21):** Whole-program security hardening, expanded fuzzing, SHA-pinned Actions, Cosign `--bundle`, digest-pinned `Dockerfile`.
 - **`v2.3.0` (`ffa6fa4`, Phase 20):** Pipelined CLI batching (`std::thread::scope` + `sync_channel(1)`).
+- **`v2.2.0` (`a2fe0b6`, Phase 19):** Hybrid WebCrypto AES-GCM acceleration with automatic WASM fallback.
 
 ## Open Tech Debt / Deferred
 - None.
 
 ## Next 3 Priorities
-1. **Plan Next Feature Roadmap (`v2.5.0+`):** Scope next milestone with `nulldrop-advisor`.
-2. **Upstream Package Manager Submissions:** Submit `v2.4.0` Winget PR (`microsoft/winget-pkgs`) and AUR `nulldrop-bin` package from `packaging/`.
+1. **Bump `packaging/` & Install Docs to `v2.5.0`:** Refresh Scoop, Winget, AUR manifests and `README.md`/`docs/INSTALL.md` binary links once the `v2.5.0` GitHub Release publishes.
+2. **Upstream Package Manager Submissions:** Submit `v2.5.0` Winget PR (`microsoft/winget-pkgs`) and AUR `nulldrop-bin` package from `packaging/`.
 3. **`nulldrop.com` Hosted Launch & BTCPay Readiness:** Ready when operator is ready to launch (see [[private/hosted-nulldrop-com|private notes]]).
 
 ## Links

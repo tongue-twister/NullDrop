@@ -1,4 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="NullDrop">
   <title>NullDrop</title>
-  <rect x="4" y="4" width="24" height="24" fill="#111110"/>
+  <polygon points="12,10 88,10 88,62 50,92 12,62" fill="#111110" stroke="#3A3935" stroke-width="1.2" stroke-linejoin="miter"/>
+  <polygon points="12,10 88,10 50,40" fill="#111110"/>
+  <polygon points="12,22 50,52 12,53" fill="#262624"/>
+  <polygon points="88,22 88,53 50,52" fill="#262624"/>
+  <polygon points="12,62 50,52 50,92" fill="#111110"/>
+  <polygon points="88,62 50,92 50,52" fill="#111110"/>
+  <polygon points="50,52 69,77 50,92 31,77" fill="#2E2E2B"/>
+  <polygon points="41,45 50,52 12,62 12,53" fill="#C8C7C1"/>
+  <polygon points="59,45 50,52 88,62 88,53" fill="#B8B7B1"/>
+  <polygon points="12,10 50,40 50,52 12,22" fill="#E5E4DE"/>
+  <polygon points="88,10 50,40 50,52 88,22" fill="#D4D3CD"/>
 </svg>
