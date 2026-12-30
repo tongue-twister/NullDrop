@@ -40,6 +40,10 @@ fn spawn_mock_error_relay(
                     pow_body
                 );
                 let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(50)));
+                let _ = stream.read(&mut buf);
                 continue;
             }
             let resp = format!(
@@ -48,6 +52,10 @@ fn spawn_mock_error_relay(
                 body
             );
             let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(50)));
+            let _ = stream.read(&mut buf);
         }
     });
     format!("http://{addr}")
