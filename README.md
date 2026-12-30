@@ -36,14 +36,14 @@ Grab the binary for your platform from the
 
 | Platform | Asset | How to run |
 |---|---|---|
-| Windows x64 | `nulldrop-2.3.1-windows-x64.exe` | Double-click it |
-| Linux x64 | `nulldrop-2.3.1-linux-x64` | `chmod +x nulldrop-2.3.1-linux-x64 && ./nulldrop-2.3.1-linux-x64` |
-| macOS | `nulldrop-2.3.1-macos-*` | When available (see [`docs/INSTALL.md`](docs/INSTALL.md)) |
+| Windows x64 | `nulldrop-2.4.0-windows-x64.exe` | Double-click it |
+| Linux x64 | `nulldrop-2.4.0-linux-x64` | `chmod +x nulldrop-2.4.0-linux-x64 && ./nulldrop-2.4.0-linux-x64` |
+| macOS | `nulldrop-2.4.0-macos-*` | When available (see [`docs/INSTALL.md`](docs/INSTALL.md)) |
 
 The binaries are **unsigned** (no paid code-signing certificate). On Windows,
 SmartScreen warns on first run: click **More info → Run anyway**. On macOS,
 Gatekeeper blocks the first run: remove the quarantine attribute with
-`xattr -d com.apple.quarantine nulldrop-2.3.1-macos-*`.
+`xattr -d com.apple.quarantine nulldrop-2.4.0-macos-*`.
 
 Always verify your download against `SHA256SUMS.txt` from the same release
 (see [`docs/INSTALL.md`](docs/INSTALL.md#verify-download)).
@@ -71,7 +71,7 @@ require no keys to be shared.
 ### Verify SLSA provenance (recommended — simplest)
 
 ```sh
-gh attestation verify nulldrop-2.3.1-windows-x64.exe \
+gh attestation verify nulldrop-2.4.0-windows-x64.exe \
   --repo tongue-twister/NullDrop
 
 # Expected output: "Loaded ... attestations ..."
@@ -86,10 +86,10 @@ This confirms the file was built by the official workflow on
 ```sh
 # Install cosign: https://docs.sigstore.dev/cosign/installation/
 cosign verify-blob \
-  --bundle nulldrop-2.3.1-windows-x64.exe.sigstore.json \
+  --bundle nulldrop-2.4.0-windows-x64.exe.sigstore.json \
   --certificate-identity-regexp 'https://github\.com/tongue-twister/NullDrop/.*' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  nulldrop-2.3.1-windows-x64.exe
+  nulldrop-2.4.0-windows-x64.exe
 
 # Expected: "Verified OK"
 ```
@@ -105,7 +105,7 @@ Always do this first — it's the simplest check and works offline:
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS.txt                     # Linux
 shasum -a 256 -c --ignore-missing SHA256SUMS.txt                 # macOS
-Get-FileHash nulldrop-2.3.1-windows-x64.exe -Algorithm SHA256   # Windows
+Get-FileHash nulldrop-2.4.0-windows-x64.exe -Algorithm SHA256   # Windows
 ```
 
 ---

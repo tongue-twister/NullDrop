@@ -1,6 +1,6 @@
 # Maintainer: tongue-twister <https://github.com/tongue-twister/NullDrop>
 pkgname=nulldrop-bin
-pkgver=2.3.1
+pkgver=2.4.0
 pkgrel=1
 pkgdesc="One-time, end-to-end encrypted file drop with a blind relay (CLI, relay, and embedded web UI)"
 arch=('x86_64')
@@ -13,7 +13,7 @@ source=(
   "LICENSE-${pkgver}::${url}/releases/download/v${pkgver}/LICENSE"
 )
 sha256sums=(
-  '501832e8f99e00041cb1133ae8d7687b1b64434aae9732b45302eb947a91ba7c'
+  '374065e23f7f2e801aca9a4d8f071117e352cd8fafb695eb7607fec6956452bd'
   '170e929d2c15d6cef0f051544494e7ab1e62752df05f275feb7047b9ebeaf1bc'
 )
 
