@@ -5,6 +5,43 @@ All notable changes to NullDrop are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.0] - 2026-12-30
+
+### Added
+- **Web UI & UX Polish (`web/`):**
+  - Strictly in-memory light/dark `#theme-toggle` (`html[data-theme]`, overriding
+    `prefers-color-scheme`, zero browser storage / cookies per Rule 7) plus
+    `--ok-tint` and `--warn-tint` Paper Manifest tokens.
+  - Full-window drag-and-drop overlay (`#window-drop-overlay`), focus-guarded
+    `Ctrl+V`/`Cmd+V` paste-to-send (synthesizing `clipboard-image.<ext>` for
+    unnamed clipboard images), and `Ctrl/Cmd+Enter` submit shortcuts from
+    `#secret-textarea` and `#send-password`.
+  - `#file-add-more-btn` (merges up to 20 files), `#file-clear-all-btn`, live
+    `#text-counter` character/byte readout, upgraded `#drop-zone` with static
+    inline SVG icon and paste/bundle hint.
+  - Pause-aware throughput & ETA tracking (`createThroughputTracker` +
+    `formatEta`), `#upload-engine-badge` / `#download-engine-badge` showing
+    `WebCrypto AES-256-GCM` vs `WASM AES-256-GCM`, ARIA `progressbar`
+    attributes, and CSS-only `#receive-kdf-progress` indeterminate bar during
+    `#p1.` Argon2id unwrap (respecting `prefers-reduced-motion`).
+  - `#copy-cli-btn` (`buildCliReceiveCommand` with POSIX single-quote escaping,
+    never embedding passwords), `.btn--copied` confirmation state, `--warn`
+    accent styling on `#send-password-warning`, and 30s live `#receipt-expires`
+    countdown.
+  - Local-only same-origin `#receive-link-form` in the Receive tab (immediate
+    input clear, fragment stripped via `history.replaceState`, click-gated
+    `/claim`, cross-origin rejection), post-receive `#receive-send-another-btn`,
+    per-row `"Saved"` badge in `#bundle-manifest`, and `#text-preview` top
+    copy toolbar.
+  - Full EN/HU i18n parity, restored `.input:focus-visible` keyboard focus
+    rings, standardized `aria-current="page"` nav tabs, eliminated duplicate
+    Tab stop on `#file-input`, and mobile touch targets with zero horizontal
+    overflow at `320x568` and `375x667`.
+- Phase 22 acceptance checklist in `harness/phase-22-web-ux.md` and unit/E2E
+  coverage in `web/tests/unit/web.test.mjs` and `web/tests/e2e/nulldrop.spec.ts`.
+- Zero new npm or Rust dependencies; `Cargo.lock` and `web/package-lock.json`
+  untouched.
+
 ## [2.3.1] - 2026-12-30
 
 ### Security

@@ -8,6 +8,10 @@ export const en = {
   "header.nav_aria": "Primary navigation",
   "header.tab.send": "Send",
   "header.tab.receive": "Receive",
+  "header.theme.to_dark": "Dark",
+  "header.theme.to_light": "Light",
+  "header.theme.to_dark_aria": "Switch to dark theme",
+  "header.theme.to_light_aria": "Switch to light theme",
   "header.language.toggle": "Language",
   "header.relay.unreachable": "unreachable",
 
@@ -28,16 +32,21 @@ export const en = {
   "send.text.placeholder":
     "Paste the secret here. It is encrypted in your browser before upload.",
   "send.text.name_label": "Filename (encrypted inside the drop)",
+  "send.text.counter": "{chars} chars ({size})",
   "send.diceware.button": "Generate strong passphrase",
   "send.diceware.entropy": "{bits} bits of entropy",
   "send.diceware.words_label": "Words:",
+  "send.drop_overlay.text": "Drop files anywhere to encrypt",
   "send.dropzone.aria": "Choose or drop files to encrypt and upload",
   "send.dropzone.input_aria": "Choose files",
   "send.dropzone.title": "No files staged. Drop files or select.",
+  "send.dropzone.hint": "Drop multiple files to bundle, or paste (Ctrl+V / Cmd+V).",
   "send.file.remove_aria": "Remove selected file",
   "send.multifile.label": "{count} files selected",
   "send.multifile.total": "{size} total",
   "send.multifile.remove": "Remove",
+  "send.multifile.add_more": "Add files",
+  "send.multifile.clear_all": "Clear all",
   "send.multifile.license_notice":
     "This relay requires a license code. Multi-file sends need one license per file, so send files one at a time.",
   "send.multifile.cap_notice":
@@ -77,6 +86,8 @@ export const en = {
   "send.success.url_aria": "Share URL",
   "send.success.copy_aria": "Copy share URL",
   "send.success.copy_link": "Copy link",
+  "send.success.copy_cli": "Copy CLI",
+  "send.success.copy_cli_aria": "Copy CLI receive command",
   "send.success.copy": "Copy",
   "send.success.copied": "Copied",
   "send.success.show_qr": "Show QR",
@@ -124,6 +135,12 @@ export const en = {
   "receive_info.title": "Receive",
   "receive_info.text":
     "Open a NullDrop link (/d/<id>#<key>) to decrypt and download a file locally.",
+  "receive_info.input_label": "Paste a NullDrop link",
+  "receive_info.input_placeholder": "https://.../d/<id>#<key>",
+  "receive_info.open": "Open",
+  "receive_info.error.invalid": "Enter a valid NullDrop link (/d/<id>#<key>).",
+  "receive_info.error.cross_origin":
+    "This link belongs to a different relay. Open it directly in your browser address bar.",
   "receive_info.back": "Back to Send",
 
   "receive.section_aria": "Receive a file",
@@ -162,10 +179,15 @@ export const en = {
   "receive.bundle.col_file": "File",
   "receive.bundle.col_size": "Size",
   "receive.bundle.download": "Download",
+  "receive.bundle.saved": "Saved",
   "receive.bundle.download_all": "Download all",
   "receive.success.copy_hash_aria": "Copy SHA-256 hash",
+  "receive.success.send_another": "Send a file",
   "receive.view_as_text": "View as text",
   "receive.text_preview.copy": "Copy text",
+
+  "crypto.engine.webcrypto": "WebCrypto AES-256-GCM",
+  "crypto.engine.wasm": "WASM AES-256-GCM",
 
   "progress.initializing": "Initializing encryption...",
   "progress.pow_request": "Requesting proof-of-work challenge...",

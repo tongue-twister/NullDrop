@@ -1616,3 +1616,180 @@ test("v2.1.0 bundle receive rejects tampered/traversal manifest without exposing
 
   await ctx.close();
 });
+
+test("v2.4.0 theme toggle switches html[data-theme], uses zero storage, and has zero 320x568 overflow", async ({
+  browser,
+}) => {
+  const ctx = await browser.newContext({
+    viewport: { width: 320, height: 568 },
+    colorScheme: "light",
+    locale: "en-US",
+  });
+  const page = await ctx.newPage();
+  await page.goto(`${baseUrl}/`);
+
+  const toggle = page.locator("#theme-toggle");
+  await expect(toggle).toBeVisible();
+  await expect(toggle).toHaveText("Dark");
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+
+  // Toggle to dark
+  await toggle.click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(toggle).toHaveText("Light");
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+
+  // Check zero overflow in dark mode at 320x568
+  const darkOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > window.innerWidth
+  );
+  expect(darkOverflow).toBe(false);
+
+  // Switch language to HU and verify toggle re-translates
+  await page.click("#lang-hu");
+  await expect(toggle).toHaveText("Világos");
+
+  // Toggle back to light
+  await toggle.click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await expect(toggle).toHaveText("Sötét");
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+
+  const lightOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > window.innerWidth
+  );
+  expect(lightOverflow).toBe(false);
+
+  // Rule 7: zero browser storage / cookies
+  const storage = await page.evaluate(() => ({
+    localStorageLen: window.localStorage.length,
+    sessionStorageLen: window.sessionStorage.length,
+    cookie: document.cookie,
+  }));
+  expect(storage.localStorageLen).toBe(0);
+  expect(storage.sessionStorageLen).toBe(0);
+  expect(storage.cookie).toBe("");
+
+  await ctx.close();
+});
+
+test("v2.4.0 copy CLI button copies POSIX-escaped command with .btn--copied feedback and shows crypto engine badge", async ({
+  browser,
+}) => {
+  const inputPath = join(workDir, "cli-copy-sample.txt");
+  writeFileSync(inputPath, Buffer.from("phase 22 copy cli payload"));
+
+  const ctx = await browser.newContext({
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
+  const page = await ctx.newPage();
+  await page.goto(`${baseUrl}/`);
+
+  await page.setInputFiles("#file-input", inputPath);
+  await page.click("#send-btn");
+  await expect(page.locator("#upload-result")).toBeVisible({
+    timeout: 30_000,
+  });
+
+  // Upload crypto engine badge should be populated (WebCrypto or WASM)
+  await expect(page.locator("#upload-engine-badge")).toBeVisible();
+  await expect(page.locator("#upload-engine-badge")).toContainText(
+    /AES-256-GCM/
+  );
+
+  const shareUrl = await page.locator("#share-url").inputValue();
+  const copyCliBtn = page.locator("#copy-cli-btn");
+  await expect(copyCliBtn).toBeVisible();
+  await copyCliBtn.click();
+  await expect(copyCliBtn).toHaveText("Copied");
+  await expect(copyCliBtn).toHaveClass(/btn--copied/);
+
+  const clip = await page.evaluate(() => navigator.clipboard.readText());
+  expect(clip).toBe(`nulldrop receive '${shareUrl}'`);
+
+  await ctx.close();
+});
+
+test("v2.4.0 receive-tab local link opener validates origin, clears input immediately, gates /claim on click, and shows download engine badge", async ({
+  browser,
+}) => {
+  const payload = Buffer.from("phase-22-receive-tab-local-open-payload");
+  const expectedSha256 = createHash("sha256").update(payload).digest("hex");
+  const inputPath = join(workDir, "local-open.txt");
+  writeFileSync(inputPath, payload);
+
+  // 1. Upload a file to obtain a valid same-origin share URL
+  const senderCtx = await browser.newContext();
+  const senderPage = await senderCtx.newPage();
+  await senderPage.goto(`${baseUrl}/`);
+  await senderPage.setInputFiles("#file-input", inputPath);
+  await senderPage.click("#send-btn");
+  await expect(senderPage.locator("#upload-result")).toBeVisible({
+    timeout: 30_000,
+  });
+  const shareUrl = await senderPage.locator("#share-url").inputValue();
+  await senderCtx.close();
+
+  // 2. Open Receive tab on fresh context
+  const recvCtx = await browser.newContext({ acceptDownloads: true });
+  await recvCtx.addInitScript(() => {
+    delete (window as unknown as Record<string, unknown>).showSaveFilePicker;
+  });
+  const page = await recvCtx.newPage();
+  let claimCalls = 0;
+  page.on("request", (req) => {
+    if (req.url().includes("/claim")) {
+      claimCalls += 1;
+    }
+  });
+
+  await page.goto(`${baseUrl}/`);
+  await page.click("#tab-receive");
+  await expect(page.locator("#receive-link-form")).toBeVisible();
+
+  // Cross-origin URL must be rejected cleanly and clear input
+  await page.fill(
+    "#receive-link-input",
+    "https://evil.example/d/AAAAAAAAAAAAAAAAAAAAAA#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+  );
+  await page.click("#receive-link-open-btn");
+  await expect(page.locator("#receive-link-error")).toBeVisible();
+  await expect(page.locator("#receive-link-error")).toContainText(
+    "different relay"
+  );
+  await expect(page.locator("#receive-link-input")).toHaveValue("");
+  expect(claimCalls).toBe(0);
+
+  // Same-origin URL opens #receive-view, clears input, strips fragment, ZERO pre-click /claim
+  await page.fill("#receive-link-input", shareUrl);
+  await page.click("#receive-link-open-btn");
+  await expect(page.locator("#receive-view")).toBeVisible();
+  await expect(page.locator("#receive-info-view")).toBeHidden();
+  await expect(page.locator("#receive-link-input")).toHaveValue("");
+  const locAfterOpen = await page.evaluate(() => ({
+    pathname: window.location.pathname,
+    hash: window.location.hash,
+  }));
+  expect(locAfterOpen.pathname).toMatch(/^\/d\/[A-Za-z0-9_-]{22}$/);
+  expect(locAfterOpen.hash).toBe("");
+  expect(claimCalls).toBe(0);
+
+  // Explicit #claim-btn click triggers download + engine badge + post-receive CTA
+  const dlPromise = page.waitForEvent("download", { timeout: 30_000 });
+  await page.click("#claim-btn");
+  const dl = await dlPromise;
+  expect(dl.suggestedFilename()).toBe("local-open.txt");
+
+  await expect(page.locator("#result-success")).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(page.locator("#result-hash")).toHaveText(expectedSha256);
+  await expect(page.locator("#download-engine-badge")).toBeVisible();
+  await expect(page.locator("#download-engine-badge")).toContainText(
+    /AES-256-GCM/
+  );
+  await expect(page.locator("#receive-send-another-btn")).toBeVisible();
+  expect(claimCalls).toBe(1);
+
+  await recvCtx.close();
+});

@@ -44,6 +44,7 @@
               id="tab-send"
               type="button"
               class="tab tab--active"
+              aria-current="page"
               aria-pressed="true"
               data-i18n="header.tab.send"
             >
@@ -62,37 +63,48 @@
               id="tab-admin"
               type="button"
               class="tab hidden"
-              role="tab"
               aria-pressed="false"
-              aria-selected="false"
             >
               Admin
             </button>
           </nav>
-          <div
-            class="lang-toggle"
-            role="group"
-            aria-label="Language"
-            data-i18n-aria-label="header.language.toggle"
-          >
+          <div class="app-header__toggles">
             <button
-              class="lang-toggle__btn lang-toggle__btn--active"
-              id="lang-en"
-              data-lang="en"
-              type="button"
-              aria-pressed="true"
-            >
-              EN
-            </button>
-            <button
-              class="lang-toggle__btn"
-              id="lang-hu"
-              data-lang="hu"
+              class="theme-toggle"
+              id="theme-toggle"
               type="button"
               aria-pressed="false"
+              aria-label="Switch to dark theme"
+              data-i18n="header.theme.to_dark"
+              data-i18n-aria-label="header.theme.to_dark_aria"
             >
-              HU
+              Dark
             </button>
+            <div
+              class="lang-toggle"
+              role="group"
+              aria-label="Language"
+              data-i18n-aria-label="header.language.toggle"
+            >
+              <button
+                class="lang-toggle__btn lang-toggle__btn--active"
+                id="lang-en"
+                data-lang="en"
+                type="button"
+                aria-pressed="true"
+              >
+                EN
+              </button>
+              <button
+                class="lang-toggle__btn"
+                id="lang-hu"
+                data-lang="hu"
+                type="button"
+                aria-pressed="false"
+              >
+                HU
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -170,12 +182,33 @@
                 class="sr-only"
                 type="file"
                 multiple
+                tabindex="-1"
                 aria-label="Choose files"
                 data-i18n-aria-label="send.dropzone.input_aria"
               />
-              <p class="drop-zone__title" data-i18n="send.dropzone.title">
-                No files staged. Drop files or select.
-              </p>
+              <svg
+                class="drop-zone__icon"
+                width="20"
+                height="20"
+                viewBox="0 0 20 20"
+                fill="none"
+                aria-hidden="true"
+              >
+                <path
+                  d="M10 13V4M10 4L6.5 7.5M10 4L13.5 7.5M3.5 13.5V16H16.5V13.5"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="square"
+                />
+              </svg>
+              <div class="drop-zone__copy">
+                <p class="drop-zone__title" data-i18n="send.dropzone.title">
+                  No files staged. Drop files or select.
+                </p>
+                <p class="drop-zone__hint" data-i18n="send.dropzone.hint">
+                  Drop multiple files to bundle, or paste (Ctrl+V / Cmd+V).
+                </p>
+              </div>
             </div>
 
             <section id="text-mode-section" class="text-mode-section hidden">
@@ -194,6 +227,7 @@
                 placeholder="Paste the secret here. It is encrypted in your browser before upload."
                 data-i18n-placeholder="send.text.placeholder"
               ></textarea>
+              <p id="text-counter" class="text-counter" aria-live="polite"></p>
               <div class="text-mode-name-row">
                 <label
                   class="form-row__label"
@@ -378,15 +412,28 @@
             </p>
           </div>
 
-          <div id="upload-progress" class="progress hidden">
+          <div
+            id="upload-progress"
+            class="progress hidden"
+            role="progressbar"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow="0"
+          >
             <div class="progress__track" aria-hidden="true">
               <div id="upload-progress-fill" class="progress__fill"></div>
             </div>
-            <p
-              id="upload-progress-label"
-              class="progress__label"
-              role="status"
-            ></p>
+            <div class="progress-telemetry">
+              <p
+                id="upload-progress-label"
+                class="progress__label"
+                role="status"
+              ></p>
+              <span
+                id="upload-engine-badge"
+                class="engine-badge hidden"
+              ></span>
+            </div>
           </div>
 
           <div
@@ -491,6 +538,16 @@
                 Copy link
               </button>
               <button
+                id="copy-cli-btn"
+                type="button"
+                class="btn btn--ghost"
+                aria-label="Copy CLI receive command"
+                data-i18n="send.success.copy_cli"
+                data-i18n-aria-label="send.success.copy_cli_aria"
+              >
+                Copy CLI
+              </button>
+              <button
                 id="toggle-qr-btn"
                 type="button"
                 class="btn btn--ghost"
@@ -511,7 +568,7 @@
               <button
                 id="send-another-btn"
                 type="button"
-                class="btn btn--ghost"
+                class="btn btn--ghost btn--send-another"
                 data-i18n="send.success.send_another"
               >
                 Send another file
@@ -693,6 +750,39 @@
           Open a NullDrop link (/d/&lt;id&gt;#&lt;key&gt;) to decrypt and
           download a file locally.
         </p>
+        <form id="receive-link-form" class="receive-link-form" novalidate>
+          <label
+            class="form-row__label"
+            for="receive-link-input"
+            data-i18n="receive_info.input_label"
+          >
+            Paste a NullDrop link
+          </label>
+          <div class="receive-link-row">
+            <input
+              id="receive-link-input"
+              class="input input--mono"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="https://.../d/&lt;id&gt;#&lt;key&gt;"
+              data-i18n-placeholder="receive_info.input_placeholder"
+            />
+            <button
+              id="receive-link-open-btn"
+              type="submit"
+              class="btn btn--primary"
+              data-i18n="receive_info.open"
+            >
+              Open
+            </button>
+          </div>
+          <p
+            id="receive-link-error"
+            class="receive-link-error hidden"
+            role="alert"
+          ></p>
+        </form>
         <button
           id="back-to-send-btn"
           type="button"
@@ -821,6 +911,13 @@
             >
               Deriving key (Argon2id m=64 MiB, t=3, p=4)...
             </p>
+            <div
+              class="kdf-progress hidden"
+              id="receive-kdf-progress"
+              aria-hidden="true"
+            >
+              <div class="kdf-progress__bar"></div>
+            </div>
             <p
               class="receive-password-error hidden"
               id="receive-password-error"
@@ -864,15 +961,28 @@
             </p>
           </div>
 
-          <div id="download-progress" class="progress hidden">
+          <div
+            id="download-progress"
+            class="progress hidden"
+            role="progressbar"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow="0"
+          >
             <div class="progress__track" aria-hidden="true">
               <div id="download-progress-fill" class="progress__fill"></div>
             </div>
-            <p
-              id="download-progress-label"
-              class="progress__label"
-              role="status"
-            ></p>
+            <div class="progress-telemetry">
+              <p
+                id="download-progress-label"
+                class="progress__label"
+                role="status"
+              ></p>
+              <span
+                id="download-engine-badge"
+                class="engine-badge hidden"
+              ></span>
+            </div>
           </div>
 
           <div id="result-success" class="result-success hidden" role="status">
@@ -928,6 +1038,16 @@
               </button>
             </div>
             <div id="text-preview" class="text-preview hidden">
+              <div class="text-preview__toolbar">
+                <button
+                  id="text-preview-copy-btn"
+                  class="btn btn--ghost btn--tiny"
+                  type="button"
+                  data-i18n="receive.text_preview.copy"
+                >
+                  Copy text
+                </button>
+              </div>
               <textarea
                 id="text-preview-content"
                 class="input input--mono text-preview__textarea"
@@ -935,13 +1055,15 @@
                 rows="10"
                 spellcheck="false"
               ></textarea>
+            </div>
+            <div class="result-success__footer">
               <button
-                id="text-preview-copy-btn"
-                class="btn btn--ghost btn--tiny"
+                id="receive-send-another-btn"
                 type="button"
-                data-i18n="receive.text_preview.copy"
+                class="btn btn--ghost"
+                data-i18n="receive.success.send_another"
               >
-                Copy text
+                Send a file
               </button>
             </div>
           </div>
@@ -1197,7 +1319,7 @@
           >
         </p>
         <p class="app-footer__meta">
-          <span>NullDrop v2.3.1</span>
+          <span>NullDrop v2.4.0</span>
           <span>Apache-2.0</span>
           <a
             href="/assets/fonts/OFL-IBMPlexSans.txt"
@@ -1214,6 +1336,14 @@
         </p>
       </div>
     </footer>
+
+    <div id="window-drop-overlay" class="drop-overlay hidden" aria-hidden="true">
+      <div class="drop-overlay__frame">
+        <p class="drop-overlay__text" data-i18n="send.drop_overlay.text">
+          Drop files anywhere to encrypt
+        </p>
+      </div>
+    </div>
 
     <script type="module" src="/assets/app.js"></script>
   </body>

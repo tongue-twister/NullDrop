@@ -1831,3 +1831,66 @@ describe("Phase 21 Wave 21A Web Hardening (M-7, M-10, M-12, L-13)", () => {
     );
   });
 });
+
+describe("Phase 22 Web UX Polish helpers (v2.4.0)", () => {
+  it("buildCliReceiveCommand uses strict POSIX single-quote escaping and never embeds passwords", () => {
+    const standard = "https://nulldrop.com/d/abc123#KeyWith_Hash&n=foo";
+    assert.equal(
+      mainMod.buildCliReceiveCommand(standard),
+      "nulldrop receive 'https://nulldrop.com/d/abc123#KeyWith_Hash&n=foo'"
+    );
+
+    const shellChars =
+      "https://drop.example/d/id#k$(whoami)`id`'single'&foo;rm -rf /";
+    const cmd = mainMod.buildCliReceiveCommand(shellChars);
+    assert.equal(
+      cmd,
+      "nulldrop receive 'https://drop.example/d/id#k$(whoami)`id`'\\''single'\\''&foo;rm -rf /'"
+    );
+    assert.equal(cmd.includes("--password"), false);
+
+    // Control characters, newlines, ANSI ESC bracketed-paste sequences, and Unicode line separators are stripped
+    const controlInjection =
+      "https://drop.example/d/id#k\r\n\x1b[201~evil\u2028\u2029\x00\x7f\u009b";
+    const sanitizedCmd = mainMod.buildCliReceiveCommand(controlInjection);
+    assert.equal(
+      sanitizedCmd,
+      "nulldrop receive 'https://drop.example/d/id#k[201~evil'"
+    );
+    assert.equal(/[\u0000-\u001F\u007F-\u009F\u2028\u2029]/.test(sanitizedCmd), false);
+  });
+
+  it("formatEta formats sub-second, seconds, minutes, hours, and rejects invalid inputs", () => {
+    assert.equal(mainMod.formatEta(-5), "");
+    assert.equal(mainMod.formatEta(Number.NaN), "");
+    assert.equal(mainMod.formatEta(Number.POSITIVE_INFINITY), "");
+    assert.equal(mainMod.formatEta(0), "<1s left");
+    assert.equal(mainMod.formatEta(0.4), "<1s left");
+    assert.equal(mainMod.formatEta(12.2), "~12s left");
+    assert.equal(mainMod.formatEta(60), "~1m left");
+    assert.equal(mainMod.formatEta(125), "~2m 5s left");
+    assert.equal(mainMod.formatEta(3600), "~1h left");
+    assert.equal(mainMod.formatEta(3660), "~1h 1m left");
+  });
+
+  it("createThroughputTracker computes pause-aware delta speed and ETA after 0.5s", () => {
+    const MB = 1024 * 1024;
+    let fakeNow = 10_000;
+    const tracker = mainMod.createThroughputTracker(50 * MB, () => fakeNow);
+
+    // Before 0.5s warm-up: shows bytes and percentage without spurious post-resume spike
+    fakeNow = 10_200;
+    const early = tracker.format(52 * MB, 100 * MB);
+    assert.equal(early, "52.00 MB / 100.00 MB (52%)");
+
+    // At +1.0s with 55 MB total (delta = 5 MB in 1s => 5.0 MB/s, remaining 45 MB => ~9s left)
+    fakeNow = 11_000;
+    const resumed = tracker.format(55 * MB, 100 * MB);
+    assert.equal(resumed, "55.00 MB / 100.00 MB (55%, 5.0 MB/s, ~9s left)");
+
+    // At completion (100 MB): omits ETA
+    fakeNow = 12_000;
+    const done = tracker.format(100 * MB, 100 * MB, true);
+    assert.equal(done, "100.00 MB / 100.00 MB (100%, 25.0 MB/s)");
+  });
+});

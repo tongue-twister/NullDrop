@@ -10,6 +10,10 @@ export const hu: Record<MessageKey, string> = {
   "header.nav_aria": "Fő navigáció",
   "header.tab.send": "Küldés",
   "header.tab.receive": "Fogadás",
+  "header.theme.to_dark": "Sötét",
+  "header.theme.to_light": "Világos",
+  "header.theme.to_dark_aria": "Váltás sötét témára",
+  "header.theme.to_light_aria": "Váltás világos témára",
   "header.language.toggle": "Nyelv",
   "header.relay.unreachable": "nem elérhető",
 
@@ -30,17 +34,23 @@ export const hu: Record<MessageKey, string> = {
   "send.text.placeholder":
     "Illeszd be ide a titkos szöveget. A böngésződben titkosítódik feltöltés előtt.",
   "send.text.name_label": "Fájlnév (a dropban titkosítva)",
+  "send.text.counter": "{chars} karakter ({size})",
   "send.diceware.button": "Erős jelmondat generálása",
   "send.diceware.entropy": "{bits} bit entrópia",
   "send.diceware.words_label": "Szavak:",
+  "send.drop_overlay.text": "Húzd ide a fájlokat a titkosításhoz",
   "send.dropzone.aria":
     "Válassz ki vagy húzz ide fájlokat titkosításhoz és feltöltéshez",
   "send.dropzone.input_aria": "Fájlok kiválasztása",
   "send.dropzone.title": "Nincs kijelölt fájl. Húzd ide vagy válassz.",
+  "send.dropzone.hint":
+    "Húzz be több fájlt csomagoláshoz, vagy illessz be (Ctrl+V / Cmd+V).",
   "send.file.remove_aria": "Kiválasztott fájl eltávolítása",
   "send.multifile.label": "{count} fájl kiválasztva",
   "send.multifile.total": "összesen {size}",
   "send.multifile.remove": "Eltávolítás",
+  "send.multifile.add_more": "Fájlok hozzáadása",
+  "send.multifile.clear_all": "Összes törlése",
   "send.multifile.license_notice":
     "Ez a relay licenckódot igényel. Többfájlos küldéshez fájlonként külön licenc kell, ezért küldd a fájlokat egyenként.",
   "send.multifile.cap_notice":
@@ -80,6 +90,8 @@ export const hu: Record<MessageKey, string> = {
   "send.success.url_aria": "Megosztási URL",
   "send.success.copy_aria": "Link másolása",
   "send.success.copy_link": "Link másolása",
+  "send.success.copy_cli": "CLI másolása",
+  "send.success.copy_cli_aria": "CLI fogadási parancs másolása",
   "send.success.copy": "Másolás",
   "send.success.copied": "Másolva",
   "send.success.show_qr": "QR megjelenítése",
@@ -126,6 +138,13 @@ export const hu: Record<MessageKey, string> = {
   "receive_info.title": "Fogadás",
   "receive_info.text":
     "Nyiss meg egy NullDrop linket (/d/<id>#<key>) a fájl helyi visszafejtéséhez és letöltéséhez.",
+  "receive_info.input_label": "Illessz be egy NullDrop linket",
+  "receive_info.input_placeholder": "https://.../d/<id>#<key>",
+  "receive_info.open": "Megnyitás",
+  "receive_info.error.invalid":
+    "Adj meg egy érvényes NullDrop linket (/d/<id>#<key>).",
+  "receive_info.error.cross_origin":
+    "Ez a link egy másik relay-hez tartozik. Nyisd meg közvetlenül a böngésző címsorában.",
   "receive_info.back": "Vissza a küldéshez",
 
   "receive.section_aria": "Fájl fogadása",
@@ -164,10 +183,15 @@ export const hu: Record<MessageKey, string> = {
   "receive.bundle.col_file": "Fájl",
   "receive.bundle.col_size": "Méret",
   "receive.bundle.download": "Letöltés",
+  "receive.bundle.saved": "Mentve",
   "receive.bundle.download_all": "Összes letöltése",
   "receive.success.copy_hash_aria": "SHA-256 hash másolása",
+  "receive.success.send_another": "Fájl küldése",
   "receive.view_as_text": "Megtekintés szövegként",
   "receive.text_preview.copy": "Szöveg másolása",
+
+  "crypto.engine.webcrypto": "WebCrypto AES-256-GCM",
+  "crypto.engine.wasm": "WASM AES-256-GCM",
 
   "progress.initializing": "Titkosítás előkészítése...",
   "progress.pow_request": "Proof-of-work kihívás lekérése...",
