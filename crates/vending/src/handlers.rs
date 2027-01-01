@@ -163,7 +163,7 @@ async fn security_headers_middleware(req: Request<Body>, next: Next) -> Response
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(
-            "default-src 'none'; script-src 'none'; style-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+            "default-src 'none'; script-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
         ),
     );
     resp
@@ -173,6 +173,7 @@ pub fn build_router(state: VendingState) -> Router {
     let mut router = Router::new()
         .route("/buy", get(get_buy_landing))
         .route("/buy/", get(get_buy_landing))
+        .route("/buy/styles.css", get(get_styles_css))
         .route("/buy/tiers", get(get_tiers))
         .route("/buy/checkout", post(post_checkout))
         .route("/buy/checkout-form", post(post_checkout_form))
@@ -236,6 +237,307 @@ fn format_size_display(bytes: u64) -> String {
     }
 }
 
+const PAPER_MANIFEST_CSS: &str = r#"/* NullDrop Vending — Paper Manifest (zero-JS, strict CSP) */
+:root {
+  --bg: #F1F0EA;
+  --surface: #FAF9F5;
+  --surface-2: #E6E4DC;
+  --ink: #111110;
+  --ink-muted: #5B5952;
+  --rule: #C8C5BC;
+  --rule-strong: #8F8C83;
+  --accent: #BD2B24;
+  --ok: #2F6B3A;
+  --ok-tint: #EAF3EC;
+  --warn: #8A5A12;
+  --warn-tint: #FAF2E1;
+  --font-ui: 'IBM Plex Sans', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0E0E0D;
+    --surface: #151513;
+    --surface-2: #1D1D1A;
+    --ink: #E9E7DF;
+    --ink-muted: #8E8B82;
+    --rule: #2B2A26;
+    --rule-strong: #4D4B44;
+    --accent: #E25C53;
+    --ok: #6FBF7A;
+    --ok-tint: #142618;
+    --warn: #D9A441;
+    --warn-tint: #261E10;
+  }
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 15px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+.site-header {
+  border-bottom: 1px solid var(--rule);
+  background: var(--surface);
+}
+
+.site-header__inner {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 14px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--ink);
+  text-decoration: none;
+  font-weight: 600;
+  font-size: 16px;
+  letter-spacing: -0.01em;
+}
+
+.brand-mark {
+  display: block;
+  flex-shrink: 0;
+}
+
+.header-back {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-muted);
+  text-decoration: none;
+  border: 1px solid var(--rule);
+  border-radius: 2px;
+  padding: 5px 10px;
+}
+
+.header-back:hover {
+  color: var(--ink);
+  border-color: var(--rule-strong);
+}
+
+.page-main {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 28px 20px 48px;
+}
+
+.manifest-card {
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  padding: 24px;
+}
+
+.page-title {
+  margin: 0 0 6px;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.page-subtitle {
+  margin: 0 0 18px;
+  color: var(--ink-muted);
+  font-size: 14px;
+}
+
+.notice {
+  margin: 0 0 20px;
+  padding: 12px 14px;
+  border: 1px solid var(--rule-strong);
+  font-size: 13px;
+}
+
+.notice--demo {
+  background: var(--warn-tint);
+  border-left: 3px solid var(--warn);
+}
+
+.notice--ok {
+  background: var(--ok-tint);
+  border-left: 3px solid var(--ok);
+}
+
+.tier-grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.tier-card {
+  background: var(--surface-2);
+  border: 1px solid var(--rule);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.tier-card__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid var(--rule);
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+}
+
+.tier-card__name {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.tier-card__price {
+  font-family: var(--font-mono);
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.tier-card__specs {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-muted);
+  line-height: 1.65;
+}
+
+.btn {
+  display: inline-block;
+  font-family: var(--font-ui);
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+  text-align: center;
+  padding: 10px 16px;
+  border-radius: 2px;
+  cursor: pointer;
+}
+
+.btn--primary {
+  width: 100%;
+  background: var(--ink);
+  color: var(--surface);
+  border: 1px solid var(--ink);
+}
+
+.btn--primary:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #FAF9F5;
+}
+
+.btn--ghost {
+  background: transparent;
+  color: var(--ink);
+  border: 1px solid var(--rule-strong);
+}
+
+.btn--ghost:hover {
+  border-color: var(--ink);
+}
+
+.checkout-meta {
+  margin: 0 0 18px;
+  padding: 12px 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--rule);
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+.license-label {
+  display: block;
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.license-textarea {
+  width: 100%;
+  min-height: 96px;
+  padding: 10px 12px;
+  background: var(--surface-2);
+  color: var(--ink);
+  border: 1px solid var(--rule-strong);
+  border-radius: 2px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.actions-row {
+  margin-top: 18px;
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 600px) {
+  .tier-grid {
+    grid-template-columns: 1fr;
+  }
+  .manifest-card {
+    padding: 16px;
+  }
+}
+"#;
+
+const BRAND_MARK_SVG: &str = r##"<svg class="brand-mark" width="22" height="22" viewBox="0 0 100 100" aria-hidden="true"><polygon points="12,10 88,10 88,62 50,92 12,62" fill="#111110" stroke="#3A3935" stroke-width="1.2" stroke-linejoin="miter"/><polygon points="12,10 88,10 50,40" fill="#111110"/><polygon points="12,22 50,52 12,53" fill="#262624"/><polygon points="88,22 88,53 50,52" fill="#262624"/><polygon points="12,62 50,52 50,92" fill="#111110"/><polygon points="88,62 50,92 50,52" fill="#111110"/><polygon points="50,52 69,77 50,92 31,77" fill="#2E2E2B"/><polygon points="41,45 50,52 12,62 12,53" fill="#C8C7C1"/><polygon points="59,45 50,52 88,62 88,53" fill="#B8B7B1"/><polygon points="12,10 50,40 50,52 12,22" fill="#E5E4DE"/><polygon points="88,10 50,40 50,52 88,22" fill="#D4D3CD"/></svg>"##;
+
+async fn get_styles_css() -> Response {
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        PAPER_MANIFEST_CSS,
+    )
+        .into_response()
+}
+
+fn render_manifest_page(title: &str, back_url: &str, body_html: &str) -> Response {
+    let escaped_title = html_escape(title);
+    let escaped_back = html_escape(back_url);
+    let html = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+         <meta name=\"referrer\" content=\"no-referrer\">\
+         <title>{escaped_title}</title>\
+         <link rel=\"stylesheet\" href=\"/buy/styles.css\"></head>\
+         <body>\
+         <header class=\"site-header\"><div class=\"site-header__inner\">\
+         <a class=\"brand\" href=\"{escaped_back}\">{BRAND_MARK_SVG}<span>NullDrop</span></a>\
+         <a class=\"header-back\" href=\"{escaped_back}\">Back to NullDrop</a>\
+         </div></header>\
+         <main class=\"page-main\"><section class=\"manifest-card\">{body_html}</section></main>\
+         </body></html>"
+    );
+    (StatusCode::OK, Html(html)).into_response()
+}
+
 async fn get_buy_landing(State(state): State<VendingState>) -> Response {
     let mut items = String::new();
     for tier in &state.config.tiers {
@@ -246,29 +548,36 @@ async fn get_buy_landing(State(state): State<VendingState>) -> Response {
         let days = (tier.max_ttl_secs / 86_400).max(1);
         let valid_days = tier.valid_days;
         items.push_str(&format!(
-            "<li><h2>{label} — {price}</h2>\
-             <p>Up to {size}, {days}d drop retention, license valid for {valid_days}d (single-use).</p>\
+            "<li class=\"tier-card\">\
+             <div>\
+             <div class=\"tier-card__head\">\
+             <h2 class=\"tier-card__name\">{label}</h2>\
+             <span class=\"tier-card__price\">{price}</span>\
+             </div>\
+             <p class=\"tier-card__specs\">Up to {size}<br>{days}d drop retention<br>Single-use · valid {valid_days}d</p>\
+             </div>\
              <form method=\"POST\" action=\"/buy/checkout-form\">\
              <input type=\"hidden\" name=\"tier\" value=\"{id}\">\
-             <button type=\"submit\">Buy {label} ({price})</button>\
+             <button class=\"btn btn--primary\" type=\"submit\">Buy {label} ({price})</button>\
              </form></li>"
         ));
     }
-    let back_url = html_escape(&state.config.public_url);
     let mode_note = if state.provider.is_demo() {
-        "<p><strong>Local demo mode (loopback only).</strong> No real payment is collected.</p>"
+        "<p class=\"notice notice--demo\"><strong>Local demo mode (loopback only).</strong> No real payment is collected.</p>"
     } else {
-        "<p>No account or email required. Each license unlocks one larger or longer-lived encrypted drop.</p>"
+        ""
     };
-    let html = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
-         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
-         <title>NullDrop — Buy a single-use license</title></head>\
-         <body><main><h1>NullDrop — Buy a single-use license</h1>\
-         {mode_note}<ul>{items}</ul>\
-         <p><a href=\"{back_url}\">Back to NullDrop</a></p></main></body></html>"
+    let content = format!(
+        "<h1 class=\"page-title\">Buy a single-use license</h1>\
+         <p class=\"page-subtitle\">No account or email required. Each license unlocks one larger or longer-lived encrypted drop.</p>\
+         {mode_note}\
+         <ul class=\"tier-grid\">{items}</ul>"
     );
-    (StatusCode::OK, Html(html)).into_response()
+    render_manifest_page(
+        "NullDrop — Buy a single-use license",
+        &state.config.public_url,
+        &content,
+    )
 }
 
 struct CreatedOrderInfo {
@@ -754,16 +1063,30 @@ async fn get_demo_checkout(
         return err_json(StatusCode::NOT_FOUND, "ORDER_NOT_FOUND", "order not found");
     };
 
-    let body = if status == "paid" {
+    let escaped_tier = html_escape(&tier);
+    let escaped_inv = html_escape(&invoice_id);
+    let content = if status == "paid" {
         format!(
-            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>NullDrop Demo Checkout</title></head><body><h1>Demo Payment Settled</h1><p>Tier: {tier}</p><p>You may close this tab and return to NullDrop.</p></body></html>"
+            "<h1 class=\"page-title\">Demo Payment Settled</h1>\
+             <p class=\"notice notice--ok\">This local demo order has already been settled.</p>\
+             <div class=\"checkout-meta\">Tier: {escaped_tier} · Order: {escaped_inv}</div>\
+             <p class=\"page-subtitle\">You may close this tab and return to NullDrop.</p>"
         )
     } else {
         format!(
-            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>NullDrop Demo Checkout</title></head><body><h1>NullDrop Local Demo Checkout</h1><p>Loopback testing only. Tier: {tier}</p><form method=\"POST\" action=\"/buy/demo-settle/{invoice_id}\"><button type=\"submit\">Simulate Payment Settled</button></form></body></html>"
+            "<h1 class=\"page-title\">Local Demo Checkout</h1>\
+             <p class=\"notice notice--demo\"><strong>Loopback testing only.</strong> Click below to simulate a settled payment and mint a real Ed25519-signed license.</p>\
+             <div class=\"checkout-meta\">Tier: {escaped_tier} · Order: {escaped_inv}</div>\
+             <form method=\"POST\" action=\"/buy/demo-settle/{escaped_inv}\">\
+             <button class=\"btn btn--primary\" type=\"submit\">Simulate Payment Settled</button>\
+             </form>"
         )
     };
-    (StatusCode::OK, Html(body)).into_response()
+    render_manifest_page(
+        "NullDrop — Local Demo Checkout",
+        &state.config.public_url,
+        &content,
+    )
 }
 
 async fn post_demo_settle(
@@ -794,20 +1117,24 @@ async fn post_demo_settle(
                 Some(b) => {
                     let escaped = html_escape(b.as_str());
                     format!(
-                        "<p>Copy this single-use license code and paste it into NullDrop:</p>\
-                         <textarea readonly rows=\"4\" cols=\"80\">{escaped}</textarea>"
+                        "<label class=\"license-label\" for=\"minted-license\">Single-use license code</label>\
+                         <textarea id=\"minted-license\" class=\"license-textarea\" readonly rows=\"4\">{escaped}</textarea>"
                     )
                 }
-                None => "<p>Return to NullDrop to claim your license.</p>".to_string(),
+                None => "<p class=\"page-subtitle\">Return to NullDrop to claim your license.</p>"
+                    .to_string(),
             };
-            let html = format!(
-                "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
-                 <title>NullDrop Demo Settled</title></head>\
-                 <body><main><h1>Payment Settled</h1>\
+            let content = format!(
+                "<h1 class=\"page-title\">Payment Settled</h1>\
+                 <p class=\"notice notice--ok\">Your single-use Ed25519 license is ready. Paste it into NullDrop before uploading.</p>\
                  {license_section}\
-                 <p><a href=\"{back_url}\">Return to NullDrop</a></p></main></body></html>"
+                 <div class=\"actions-row\"><a class=\"btn btn--ghost\" href=\"{back_url}\">Return to NullDrop</a></div>"
             );
-            (StatusCode::OK, Html(html)).into_response()
+            render_manifest_page(
+                "NullDrop — Payment Settled",
+                &state.config.public_url,
+                &content,
+            )
         }
         Ok(SettleOutcome::NotFound) => {
             err_json(StatusCode::NOT_FOUND, "ORDER_NOT_FOUND", "order not found")

@@ -556,7 +556,7 @@ async fn standalone_buy_landing_form_checkout_and_demo_settle_renders_valid_lice
     let state = nulldrop_vending::build_state(cfg).expect("build_state");
     let app = build_router(state);
 
-    // 1. GET /buy returns 200 HTML with all 4 tiers and strict CSP (no inline JS/CSS)
+    // 1. GET /buy returns 200 HTML with all 4 tiers and strict CSP (style-src 'self', script-src 'none')
     let landing = app
         .clone()
         .oneshot(Request::builder().uri("/buy").body(Body::empty()).unwrap())
@@ -570,7 +570,36 @@ async fn standalone_buy_landing_form_checkout_and_demo_settle_renders_valid_lice
         .to_str()
         .unwrap();
     assert!(csp.contains("script-src 'none'"));
-    assert!(csp.contains("style-src 'none'"));
+    assert!(csp.contains("style-src 'self'"));
+
+    // 1b. GET /buy/styles.css returns 200 text/css with Paper Manifest tokens
+    let css_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/buy/styles.css")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(css_resp.status(), StatusCode::OK);
+    assert!(css_resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("text/css"));
+    let css_text = String::from_utf8(
+        axum::body::to_bytes(css_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(css_text.contains("#F1F0EA"));
+    assert!(css_text.contains("prefers-color-scheme: dark"));
     let landing_html = String::from_utf8(
         axum::body::to_bytes(landing.into_body(), 1024 * 1024)
             .await
