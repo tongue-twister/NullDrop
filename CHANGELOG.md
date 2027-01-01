@@ -5,6 +5,51 @@ All notable changes to NullDrop are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.0] - 2027-01-01
+
+### Added
+- **Isolated Payment & License Vending (`crates/vending`, `nulldrop vending serve`):**
+  - New workspace crate `nulldrop-vending` (`#![forbid(unsafe_code)]`) compiled
+    into the single `nulldrop` binary under `nulldrop vending serve`, keeping
+    `privkey.pem`, payment credentials, and `vending.db` strictly isolated from
+    the blind relay (which holds `pubkey.txt` only).
+  - Production **BTCPay Server** Greenfield API integration with strict
+    verify-before-parse `BTCPay-Sig` HMAC-SHA256 webhooks (`ring::hmac::verify`),
+    disabled redirects/env-proxies, `checkoutLink` origin validation, atomic
+    idempotent settlement (`TransactionBehavior::Immediate`), constant-time
+    Bearer `claim_secret` polling (`subtle::ConstantTimeEq`), and automatic
+    24-hour order purging.
+  - Opt-in loopback-only `demo` provider (`NULLDROP_VENDING_PROVIDER=demo`) for
+    instant local end-to-end testing (hard-refuses non-loopback binds).
+  - Configurable tier catalog via `--tiers-file` / `NULLDROP_VENDING_TIERS_FILE`
+    defaulting to Plus (€1 / 5 GiB / 7d), Pro (€3 / 25 GiB / 30d), Vault
+    (€10 / 50 GiB / 90d), and Enterprise (€30 / 100 GiB / 90d).
+- **Relay Payment Advertisement (`crates/relay`):**
+  - Added `NULLDROP_PAYMENT_URL` with strict validation (allows `/buy`-style
+    relative paths, `https://`, and loopback `http://`; rejects `//`, `..`,
+    `?`, `#`, `\`, `javascript:`, `data:`, and non-loopback `http://`).
+  - `/v1/capabilities` now advertises `payment_enabled` and `payment_url` when
+    both `NULLDROP_LICENSE_PUBKEY` and `NULLDROP_PAYMENT_URL` are configured.
+- **Web UI Payment Modal & Smart Upgrade UX (`web/`):**
+  - Paper Manifest `#payment-modal` (tier selection, checkout link, live
+    polling, one-click license auto-fill & copy), header `#header-upgrade-btn`,
+    license-section `#buy-license-btn`, and smart `#send-upgrade-banner`
+    recommending the smallest fitting tier when staged files exceed the free
+    limit — all hidden when `payment_enabled: false` and localized across all 7
+    languages (`EN`/`ZH`/`HI`/`ES`/`FR`/`DE`/`HU`).
+  - `#buy-claim=<invoice_id>.<claim_secret>` fragment stripped immediately on
+    load via `history.replaceState` with zero browser storage (Rule 7) and
+    unchanged strict CSP (`connect-src 'self'`).
+- **Docker & Operator Docs:**
+  - Added hardened `vending` service to `docker-compose.yml` under
+    `profiles: ["payments"]` (`read_only: true`, `cap_drop: [ALL]`,
+    `no-new-privileges:true`).
+  - Added `docs/PAYMENTS.md` and `harness/phase-24-payments.md`; updated
+    `docs/HOSTED.md` and `docs/API.md`.
+- Zero new third-party Rust crates or npm packages (`Cargo.lock` adds only
+  internal workspace member `nulldrop-vending`; `web/package-lock.json`
+  untouched).
+
 ## [2.5.0] - 2026-12-30
 
 ### Added

@@ -657,3 +657,42 @@ fn idempotent_schema_migration_backfills_pre_v170_drops() {
     assert_eq!(max_b, 555_555);
     assert_eq!(ttl, 99_999);
 }
+
+#[tokio::test]
+async fn capabilities_payment_advertisement_requires_pubkey_and_payment_url() {
+    // 1. Neither payment_url nor pubkey set -> payment_enabled: false, payment_url omitted.
+    let h_none = LicenseHarness::new(RelayConfig::default(), false);
+    let req = h_none.req(Method::GET, "/v1/capabilities", Body::empty());
+    let (status, _, val) = h_none.send(req).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(val["data"]["payment_enabled"], json!(false));
+    assert!(val["data"].get("payment_url").is_none());
+
+    // 2. payment_url set without pubkey -> payment_enabled: false, payment_url omitted.
+    let h_no_pk = LicenseHarness::new(
+        RelayConfig {
+            payment_url: Some("/buy".to_string()),
+            ..RelayConfig::default()
+        },
+        false,
+    );
+    let req = h_no_pk.req(Method::GET, "/v1/capabilities", Body::empty());
+    let (status, _, val) = h_no_pk.send(req).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(val["data"]["payment_enabled"], json!(false));
+    assert!(val["data"].get("payment_url").is_none());
+
+    // 3. Both pubkey and payment_url set -> payment_enabled: true, payment_url: "/buy".
+    let h_both = LicenseHarness::new(
+        RelayConfig {
+            payment_url: Some("/buy".to_string()),
+            ..RelayConfig::default()
+        },
+        true,
+    );
+    let req = h_both.req(Method::GET, "/v1/capabilities", Body::empty());
+    let (status, _, val) = h_both.send(req).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(val["data"]["payment_enabled"], json!(true));
+    assert_eq!(val["data"]["payment_url"], json!("/buy"));
+}

@@ -98,6 +98,12 @@ sudo systemctl enable --now nulldrop
 
 ```caddyfile
 nulldrop.com {
+    # Optional: route automated license vending sidecar on the same origin
+    # handle /buy/* {
+    #     reverse_proxy 127.0.0.1:8090 {
+    #         header_up X-Forwarded-For {remote_host}
+    #     }
+    # }
     reverse_proxy 127.0.0.1:8080 {
         header_up X-Forwarded-For {remote_host}
     }
@@ -106,6 +112,16 @@ nulldrop.com {
 
 Caddy handles TLS automatically and has no default request body size limit,
 so no extra configuration is needed for batched chunk transfers.
+
+### Automated payments (optional, `v2.6.0+`)
+
+To let users purchase single-use paid-tier licenses directly from the web UI
+without accounts or emails, run the isolated vending sidecar
+(`nulldrop vending serve`, bound to `127.0.0.1:8090`), uncomment the `/buy/*`
+reverse-proxy block above, and set `NULLDROP_PAYMENT_URL=/buy` alongside
+`NULLDROP_LICENSE_PUBKEY` in `/etc/nulldrop/env`. The relay never holds
+`privkey.pem` or payment credentials. See [`docs/PAYMENTS.md`](PAYMENTS.md)
+for full BTCPay Server and Docker Compose `--profile payments` instructions.
 
 ### Nginx reverse proxy (optional)
 

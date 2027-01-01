@@ -70,6 +70,8 @@ export interface Capabilities {
   max_batch_chunks: number;
   admin_enabled?: boolean;
   admin_auth_required?: boolean;
+  payment_enabled?: boolean;
+  payment_url?: string;
 }
 
 export const DEFAULT_CAPABILITIES: Capabilities = {
@@ -81,7 +83,38 @@ export const DEFAULT_CAPABILITIES: Capabilities = {
   max_batch_chunks: 0,
   admin_enabled: false,
   admin_auth_required: false,
+  payment_enabled: false,
 };
+
+export interface PaymentTier {
+  id: string;
+  label: string;
+  price_cents: number;
+  currency: string;
+  max_drop_bytes: number;
+  max_ttl_secs: number;
+  valid_days: number;
+}
+
+export interface PaymentTiersData {
+  provider: string;
+  tiers: PaymentTier[];
+}
+
+export interface PaymentCheckoutData {
+  invoice_id: string;
+  claim_secret: string;
+  checkout_url: string;
+  tier: string;
+  amount_cents: number;
+  currency: string;
+}
+
+export interface PaymentOrderData {
+  status: "pending" | "paid" | "expired";
+  tier: string;
+  license_blob?: string;
+}
 
 export interface AdminLicenseConfig {
   configured: boolean;
@@ -549,6 +582,78 @@ export class RelayClient {
       cache: "no-store",
     });
     return resp.status;
+  }
+
+  private normalizePaymentBasePath(paymentPath: string): string {
+    const trimmed = paymentPath.trim().replace(/\/+$/, "");
+    if (!trimmed.startsWith("/") || trimmed.startsWith("//")) {
+      throw new RelayHttpError(400, "INVALID_PAYMENT_URL", "Invalid payment path");
+    }
+    return trimmed;
+  }
+
+  public async getPaymentTiers(paymentPath: string): Promise<PaymentTiersData> {
+    const base = this.normalizePaymentBasePath(paymentPath);
+    const url = buildApiUrl(this.origin, `${base}/tiers`);
+    const resp = await fetch(url, {
+      method: "GET",
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      cache: "no-store",
+    });
+    if (!resp.ok) throw await parseErrorResponse(resp);
+    const env = (await resp.json()) as ApiEnvelope<PaymentTiersData>;
+    if (!env.data) {
+      throw new RelayHttpError(resp.status, "INTERNAL_ERROR", "Missing tiers data");
+    }
+    return env.data;
+  }
+
+  public async createPaymentCheckout(
+    paymentPath: string,
+    tier: string
+  ): Promise<PaymentCheckoutData> {
+    const base = this.normalizePaymentBasePath(paymentPath);
+    const url = buildApiUrl(this.origin, `${base}/checkout`);
+    const resp = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tier }),
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      cache: "no-store",
+    });
+    if (!resp.ok) throw await parseErrorResponse(resp);
+    const env = (await resp.json()) as ApiEnvelope<PaymentCheckoutData>;
+    if (!env.data) {
+      throw new RelayHttpError(resp.status, "INTERNAL_ERROR", "Missing checkout data");
+    }
+    return env.data;
+  }
+
+  public async pollPaymentOrder(
+    paymentPath: string,
+    invoiceId: string,
+    claimSecret: string
+  ): Promise<PaymentOrderData> {
+    const base = this.normalizePaymentBasePath(paymentPath);
+    const url = buildApiUrl(
+      this.origin,
+      `${base}/orders/${encodeURIComponent(invoiceId)}`
+    );
+    const resp = await fetch(url, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${claimSecret}` },
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      cache: "no-store",
+    });
+    if (!resp.ok) throw await parseErrorResponse(resp);
+    const env = (await resp.json()) as ApiEnvelope<PaymentOrderData>;
+    if (!env.data) {
+      throw new RelayHttpError(resp.status, "INTERNAL_ERROR", "Missing order data");
+    }
+    return env.data;
   }
 
   private adminHeaders(adminToken: string | null, hasJsonBody = false): Record<string, string> {

@@ -286,6 +286,32 @@ export const en = {
   "admin.auth.label": "Admin token",
   "admin.auth.unlock": "Unlock",
   "admin.auth.lock": "Lock / Clear token",
+
+  "payment.header_btn": "Upgrade",
+  "payment.buy_license_btn": "Buy a license",
+  "payment.upgrade_btn": "Buy license",
+  "payment.upgrade_banner_fit":
+    "Selected files ({size}) exceed the free limit ({limit}). Unlock {tier} ({price}) for this drop.",
+  "payment.upgrade_banner_generic":
+    "Selected files ({size}) exceed the free limit ({limit}). Buy a single-use license to raise the limit.",
+  "payment.modal.title": "Buy a single-use license",
+  "payment.modal.subtitle":
+    "No account or email required. Each license unlocks one larger or longer-lived encrypted drop.",
+  "payment.modal.close_aria": "Close",
+  "payment.modal.tier_meta": "Up to {size}, {days}d retention",
+  "payment.modal.continue": "Continue to payment",
+  "payment.modal.creating": "Creating invoice...",
+  "payment.modal.waiting": "Waiting for payment confirmation...",
+  "payment.modal.open_checkout": "Open payment page",
+  "payment.modal.cancel": "Cancel",
+  "payment.modal.ready_title":
+    "Payment confirmed. Your single-use license is ready.",
+  "payment.modal.use_license": "Use this license",
+  "payment.modal.copy_license": "Copy license",
+  "payment.modal.error_load": "Could not load payment tiers. Try again.",
+  "payment.modal.error_checkout": "Could not start checkout. Try again.",
+  "payment.modal.error_expired": "This payment order has expired.",
+  "payment.modal.error_poll": "Could not verify payment status. Try again.",
 } as const;
 
 export type MessageKey = keyof typeof en;

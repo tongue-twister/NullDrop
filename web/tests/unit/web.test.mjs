@@ -1922,3 +1922,68 @@ describe("Phase 22 Web UX Polish helpers (v2.4.0)", () => {
     assert.equal(done, "100.00 MB / 100.00 MB (100%, 25.0 MB/s)");
   });
 });
+
+describe("Integrated payments & license vending helpers (v2.6.0)", () => {
+  it("parseBuyClaimFragment parses valid #buy-claim= and rejects malformed", () => {
+    const valid = mainMod.parseBuyClaimFragment(
+      "#buy-claim=demo_inv123.AbCdEfGhIjKlMnOpQrStUvWx"
+    );
+    assert.deepEqual(valid, {
+      invoiceId: "demo_inv123",
+      claimSecret: "AbCdEfGhIjKlMnOpQrStUvWx",
+    });
+
+    assert.equal(mainMod.parseBuyClaimFragment(""), null);
+    assert.equal(mainMod.parseBuyClaimFragment("#not-a-claim"), null);
+    assert.equal(mainMod.parseBuyClaimFragment("#buy-claim=onlyone"), null);
+    assert.equal(mainMod.parseBuyClaimFragment("#buy-claim=id.short"), null);
+    assert.equal(
+      mainMod.parseBuyClaimFragment("#buy-claim=id.a.b.extra_secret_123456"),
+      null
+    );
+    assert.equal(
+      mainMod.parseBuyClaimFragment("#buy-claim=bad/id.AbCdEfGhIjKlMnOpQrStUvWx"),
+      null
+    );
+  });
+
+  it("recommendTierForSize picks smallest fitting tier", () => {
+    const tiers = [
+      { id: "pro", label: "Pro", price_cents: 300, currency: "EUR", max_drop_bytes: 25 * 1024 ** 3, max_ttl_secs: 2592000, valid_days: 30 },
+      { id: "plus", label: "Plus", price_cents: 100, currency: "EUR", max_drop_bytes: 5 * 1024 ** 3, max_ttl_secs: 604800, valid_days: 30 },
+      { id: "vault", label: "Vault", price_cents: 1000, currency: "EUR", max_drop_bytes: 50 * 1024 ** 3, max_ttl_secs: 7776000, valid_days: 30 },
+    ];
+    assert.equal(mainMod.recommendTierForSize(2 * 1024 ** 3, tiers)?.id, "plus");
+    assert.equal(mainMod.recommendTierForSize(10 * 1024 ** 3, tiers)?.id, "pro");
+    assert.equal(mainMod.recommendTierForSize(40 * 1024 ** 3, tiers)?.id, "vault");
+    assert.equal(mainMod.recommendTierForSize(200 * 1024 ** 3, tiers), null);
+    assert.equal(mainMod.recommendTierForSize(0, tiers), null);
+  });
+
+  it("isSameOriginPaymentPath and isSafeCheckoutUrl block XSS and open redirects", () => {
+    assert.equal(mainMod.isSameOriginPaymentPath("/buy"), true);
+    assert.equal(mainMod.isSameOriginPaymentPath("/payments/v1"), true);
+    assert.equal(mainMod.isSameOriginPaymentPath("//evil.example/buy"), false);
+    assert.equal(mainMod.isSameOriginPaymentPath("/buy/../admin"), false);
+    assert.equal(mainMod.isSameOriginPaymentPath("/buy?x=1"), false);
+    assert.equal(mainMod.isSameOriginPaymentPath("https://pay.example"), false);
+    assert.equal(mainMod.isSameOriginPaymentPath(undefined), false);
+
+    assert.equal(mainMod.isSafeCheckoutUrl("/buy/demo-checkout/abc"), true);
+    assert.equal(mainMod.isSafeCheckoutUrl("https://btcpay.example/i/123"), true);
+    assert.equal(mainMod.isSafeCheckoutUrl("http://127.0.0.1:8090/buy/demo-checkout/abc"), true);
+    assert.equal(mainMod.isSafeCheckoutUrl("http://evil.example/phish"), false);
+    assert.equal(mainMod.isSafeCheckoutUrl("https://user:pass@btcpay.example/i/123"), false);
+    assert.equal(mainMod.isSafeCheckoutUrl("javascript:alert(1)"), false);
+    assert.equal(mainMod.isSafeCheckoutUrl("data:text/html,hi"), false);
+    assert.equal(mainMod.isSafeCheckoutUrl("//evil.example/phish"), false);
+  });
+
+  it("formatTierPrice formats EUR, USD, GBP, and fallback currencies", () => {
+    assert.equal(mainMod.formatTierPrice(100, "EUR"), "€1");
+    assert.equal(mainMod.formatTierPrice(350, "EUR"), "€3.50");
+    assert.equal(mainMod.formatTierPrice(500, "USD"), "$5");
+    assert.equal(mainMod.formatTierPrice(200, "GBP"), "£2");
+    assert.equal(mainMod.formatTierPrice(1000, "CHF"), "10 CHF");
+  });
+});

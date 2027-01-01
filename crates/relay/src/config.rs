@@ -56,6 +56,7 @@ pub struct RelayConfig {
     pub license_pubkey: Option<[u8; 32]>,
     pub require_license: bool,
     pub licensed_max_ttl_secs: u64,
+    pub payment_url: Option<String>,
 }
 
 impl Default for RelayConfig {
@@ -82,6 +83,7 @@ impl Default for RelayConfig {
             license_pubkey: None,
             require_license: false,
             licensed_max_ttl_secs: DEFAULT_LICENSED_MAX_TTL_SECS,
+            payment_url: None,
         }
     }
 }
@@ -170,6 +172,12 @@ impl RelayConfig {
         }
         if let Some(v) = parse_env_u64("NULLDROP_LICENSED_MAX_TTL_SECS")? {
             cfg.licensed_max_ttl_secs = v;
+        }
+        if let Ok(v) = env::var("NULLDROP_PAYMENT_URL") {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                cfg.payment_url = Some(trimmed.trim_end_matches('/').to_string());
+            }
         }
 
         cfg.validate()?;
@@ -277,8 +285,101 @@ impl RelayConfig {
                 }
             }
         }
+        if let Some(ref url) = self.payment_url {
+            validate_payment_url(url)?;
+        }
         Ok(())
     }
+}
+
+fn parse_payment_authority_host(authority: &str) -> Option<&str> {
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    if let Some(after_open) = authority.strip_prefix('[') {
+        let (host, rest) = after_open.split_once(']')?;
+        if host.is_empty() {
+            return None;
+        }
+        if !rest.is_empty() {
+            let port_str = rest.strip_prefix(':')?;
+            let port: u16 = port_str.parse().ok()?;
+            if port == 0 {
+                return None;
+            }
+        }
+        return Some(host);
+    }
+    if authority.contains('[') || authority.contains(']') {
+        return None;
+    }
+    if let Some((host, port_str)) = authority.split_once(':') {
+        if host.is_empty() {
+            return None;
+        }
+        let port: u16 = port_str.parse().ok()?;
+        if port == 0 {
+            return None;
+        }
+        Some(host)
+    } else {
+        Some(authority)
+    }
+}
+
+/// Strictly validate `NULLDROP_PAYMENT_URL`: allows only a clean relative path
+/// starting with `/` (not `//`, no `?`/`#`/`..`/whitespace/control chars), a
+/// valid `https://` URL, or a loopback `http://` URL (dev/testing).
+pub fn validate_payment_url(raw: &str) -> Result<(), ConfigError> {
+    if raw.is_empty()
+        || raw.contains('#')
+        || raw.contains('?')
+        || raw.contains('\\')
+        || raw.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(ConfigError::Invalid(
+            "NULLDROP_PAYMENT_URL contains forbidden characters".to_string(),
+        ));
+    }
+    if raw.starts_with('/') {
+        if raw.starts_with("//") || raw.len() < 2 || raw.contains("..") {
+            return Err(ConfigError::Invalid(
+                "NULLDROP_PAYMENT_URL relative path must start with single '/' (e.g. '/buy')"
+                    .to_string(),
+            ));
+        }
+        return Ok(());
+    }
+    if let Some(rest) = raw.strip_prefix("https://") {
+        let authority = rest.split('/').next().unwrap_or("");
+        if parse_payment_authority_host(authority).is_none() {
+            return Err(ConfigError::Invalid(
+                "NULLDROP_PAYMENT_URL https:// URL must have a valid host".to_string(),
+            ));
+        }
+        return Ok(());
+    }
+    if let Some(rest) = raw.strip_prefix("http://") {
+        let authority = rest.split('/').next().unwrap_or("");
+        let Some(host) = parse_payment_authority_host(authority) else {
+            return Err(ConfigError::Invalid(
+                "NULLDROP_PAYMENT_URL http:// URL must have a valid loopback host".to_string(),
+            ));
+        };
+        if matches!(
+            host.to_ascii_lowercase().as_str(),
+            "127.0.0.1" | "localhost" | "::1"
+        ) {
+            return Ok(());
+        }
+        return Err(ConfigError::Invalid(
+            "NULLDROP_PAYMENT_URL http:// is allowed only for loopback hosts".to_string(),
+        ));
+    }
+    Err(ConfigError::Invalid(
+        "NULLDROP_PAYMENT_URL must be a relative path ('/buy'), https:// URL, or loopback http:// URL"
+            .to_string(),
+    ))
 }
 
 /// Persistent operator license settings stored in `{data_dir}/relay.json`.
@@ -683,5 +784,46 @@ fn parse_env_bool(var: &'static str) -> Result<Option<bool>, ConfigError> {
             var,
             reason: "value is not valid UTF-8".to_string(),
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_payment_url_accepts_safe_forms() {
+        assert!(validate_payment_url("/buy").is_ok());
+        assert!(validate_payment_url("/payments/v1").is_ok());
+        assert!(validate_payment_url("https://pay.nulldrop.com/buy").is_ok());
+        assert!(validate_payment_url("http://127.0.0.1:8090/buy").is_ok());
+        assert!(validate_payment_url("http://localhost:8090/buy").is_ok());
+        assert!(validate_payment_url("http://[::1]:8090/buy").is_ok());
+    }
+
+    #[test]
+    fn validate_payment_url_rejects_unsafe_forms() {
+        for bad in [
+            "",
+            "/",
+            "//evil.example/buy",
+            "/buy/../admin",
+            "/buy?foo=1",
+            "/buy#frag",
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "http://example.com/buy",
+            "http://[::1].evil.com/buy",
+            "http://localhost:99999/buy",
+            "http://localhost:0/buy",
+            "https://pay.nulldrop.com\\evil",
+            "https://user:pass@example.com/buy",
+            "https://example.com/buy\n",
+        ] {
+            assert!(
+                validate_payment_url(bad).is_err(),
+                "expected validate_payment_url({bad:?}) to fail"
+            );
+        }
     }
 }

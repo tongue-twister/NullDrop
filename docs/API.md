@@ -208,7 +208,8 @@ no rate limiting.
       "max_total_bytes": 10737418240,
       "max_batch_chunks": 64,
       "admin_enabled": true,
-      "admin_auth_required": false
+      "admin_auth_required": false,
+      "payment_enabled": false
     },
     "error": null,
     "meta": {}
@@ -218,6 +219,9 @@ no rate limiting.
   set, or when the request arrives from loopback with `NULLDROP_TRUST_PROXY=false`
   and no proxy headers; `false` behind a proxy without a token).
   `admin_auth_required` is `true` when `NULLDROP_ADMIN_TOKEN` is set.
+  `payment_enabled` is `true` only when BOTH `NULLDROP_LICENSE_PUBKEY` and
+  `NULLDROP_PAYMENT_URL` are configured; when `true`, `payment_url` is also
+  included (omitted when `payment_enabled` is `false`).
 
 ### 3.2 `POST /v1/drops`
 Creates a new drop in state `uploading`.
@@ -427,6 +431,7 @@ Senders and receivers MAY use batch endpoints when the relay advertises
 | `NULLDROP_LICENSE_PUBKEY` | *(unset)* | Optional Ed25519 public key for verifying paid-tier licenses: unpadded base64url of 32 raw bytes (43 chars) OR `@/path/to/file` (base64url text or PEM SPKI block) |
 | `NULLDROP_REQUIRE_LICENSE` | `false` | When `true`, `POST /v1/drops` without a valid license returns `401 LICENSE_REQUIRED`. Startup fails if `true` without `NULLDROP_LICENSE_PUBKEY`. |
 | `NULLDROP_LICENSED_MAX_TTL_SECS` | `7776000` | Hard upper cap on unclaimed TTL for licensed drops (90 days; range `1..=31536000`, 365 days max) |
+| `NULLDROP_PAYMENT_URL` | *(unset)* | Optional payment / license vending endpoint advertised in `/v1/capabilities` when `NULLDROP_LICENSE_PUBKEY` is also set (e.g. `/buy` for same-origin `nulldrop vending serve` behind a reverse proxy, or an `https://` URL). Rejects `//`, `..`, `?`, `#`, `\`, `javascript:`, `data:`, and non-loopback `http://`. |
 
 ### 4.2 Relay CLI subcommands
 - `relay serve` (default when no subcommand is given)

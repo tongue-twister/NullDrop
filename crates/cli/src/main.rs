@@ -300,6 +300,36 @@ enum Command {
         #[command(subcommand)]
         command: LicenseCommand,
     },
+    /// Run the isolated payment and license vending daemon
+    Vending {
+        #[command(subcommand)]
+        command: VendingCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum VendingCommand {
+    /// Start the isolated payment & single-use license vending HTTP server
+    Serve {
+        /// Bind address (overrides NULLDROP_VENDING_BIND; default 127.0.0.1:8090)
+        #[arg(long)]
+        bind: Option<String>,
+        /// Data directory for vending.db (overrides NULLDROP_VENDING_DATA_DIR)
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+        /// Path to Ed25519 PKCS#8 PEM/DER private key (overrides NULLDROP_VENDING_PRIVKEY)
+        #[arg(long)]
+        privkey: Option<PathBuf>,
+        /// Payment provider: btcpay or demo (demo requires loopback bind)
+        #[arg(long)]
+        provider: Option<String>,
+        /// Public NullDrop URL for post-checkout redirects (overrides NULLDROP_VENDING_PUBLIC_URL)
+        #[arg(long)]
+        public_url: Option<String>,
+        /// Path to JSON tiers override file (overrides NULLDROP_VENDING_TIERS_FILE)
+        #[arg(long)]
+        tiers_file: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -506,6 +536,74 @@ fn main() -> ExitCode {
                 Err(err) => report_cli_error(&err, cli.json),
             };
         }
+        Some(Command::Vending { command }) => {
+            let VendingCommand::Serve {
+                bind,
+                data_dir,
+                privkey,
+                provider,
+                public_url,
+                tiers_file,
+            } = command;
+            let mut cfg = match nulldrop_vending::config::VendingConfig::from_env_unvalidated() {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(EXIT_GENERAL);
+                }
+            };
+            if let Some(b) = bind {
+                cfg.bind = b;
+            }
+            if let Some(d) = data_dir {
+                cfg.data_dir = d;
+            }
+            if let Some(p) = privkey {
+                cfg.privkey_path = p;
+            }
+            if let Some(pr) = provider {
+                match nulldrop_vending::config::ProviderKind::parse(&pr) {
+                    Ok(kind) => cfg.provider = kind,
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return ExitCode::from(EXIT_GENERAL);
+                    }
+                }
+            }
+            if let Some(u) = public_url {
+                cfg.public_url = u.trim_end_matches('/').to_string();
+            }
+            if let Some(tf) = tiers_file {
+                match nulldrop_vending::config::load_tiers_file(&tf) {
+                    Ok(tiers) => cfg.tiers = tiers,
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return ExitCode::from(EXIT_GENERAL);
+                    }
+                }
+            }
+            if let Err(e) = cfg.validate() {
+                eprintln!("error: {e}");
+                return ExitCode::from(EXIT_GENERAL);
+            }
+            let rt = match tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("error: failed to start runtime: {e}");
+                    return ExitCode::from(EXIT_GENERAL);
+                }
+            };
+            return match rt.block_on(nulldrop_vending::serve(cfg)) {
+                Ok(()) => ExitCode::from(EXIT_OK),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    ExitCode::from(EXIT_GENERAL)
+                }
+            };
+        }
         Some(other) => other,
     };
 
@@ -600,7 +698,8 @@ fn main() -> ExitCode {
             | Command::Status { .. }
             | Command::Stop { .. }
             | Command::Relay { .. }
-            | Command::License { .. } => Ok(()),
+            | Command::License { .. }
+            | Command::Vending { .. } => Ok(()),
         },
     };
 

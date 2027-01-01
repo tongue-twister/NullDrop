@@ -173,6 +173,9 @@ struct CapabilitiesResponse {
     max_batch_chunks: u32,
     admin_enabled: bool,
     admin_auth_required: bool,
+    payment_enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    payment_url: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -287,17 +290,24 @@ async fn get_capabilities(
     headers: HeaderMap,
     connect_info: Option<ConnectInfo<SocketAddr>>,
 ) -> Response {
-    let (require_license, licensed_max_ttl_secs) = {
+    let (require_license, licensed_max_ttl_secs, has_pubkey) = {
         let cfg = state
             .license_config
             .read()
             .unwrap_or_else(|e| e.into_inner());
-        let max_ttl = if cfg.license_pubkey.is_some() {
+        let has_pk = cfg.license_pubkey.is_some();
+        let max_ttl = if has_pk {
             cfg.licensed_max_ttl_secs
         } else {
             state.config.unclaimed_ttl_secs
         };
-        (cfg.require_license, max_ttl)
+        (cfg.require_license, max_ttl, has_pk)
+    };
+    let payment_enabled = has_pubkey && state.config.payment_url.is_some();
+    let payment_url = if payment_enabled {
+        state.config.payment_url.clone()
+    } else {
+        None
     };
     let (admin_enabled, admin_auth_required) =
         crate::admin::is_admin_enabled_for_request(&state, &headers, connect_info);
@@ -310,6 +320,8 @@ async fn get_capabilities(
         max_batch_chunks: state.config.max_batch_chunks,
         admin_enabled,
         admin_auth_required,
+        payment_enabled,
+        payment_url,
     })
     .into_response()
 }

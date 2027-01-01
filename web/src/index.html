@@ -94,6 +94,14 @@
           </nav>
           <div class="app-header__toggles">
             <button
+              class="header-upgrade-btn hidden"
+              id="header-upgrade-btn"
+              type="button"
+              data-i18n="payment.header_btn"
+            >
+              Upgrade
+            </button>
+            <button
               class="theme-toggle"
               id="theme-toggle"
               type="button"
@@ -284,15 +292,44 @@
               role="status"
             ></p>
 
+            <div
+              id="send-upgrade-banner"
+              class="send-upgrade-banner hidden"
+              role="status"
+            >
+              <p
+                id="send-upgrade-banner-text"
+                class="send-upgrade-banner__text"
+              ></p>
+              <button
+                id="send-upgrade-btn"
+                type="button"
+                class="btn btn--primary btn--tiny"
+                data-i18n="payment.upgrade_btn"
+              >
+                Buy license
+              </button>
+            </div>
+
             <div class="options-block">
               <div class="license-section" id="license-section" hidden>
-                <label
-                  class="form-row__label"
-                  for="license-input"
-                  data-i18n="send.license.label"
-                >
-                  License code
-                </label>
+                <div class="license-section__header">
+                  <label
+                    class="form-row__label"
+                    for="license-input"
+                    data-i18n="send.license.label"
+                  >
+                    License code
+                  </label>
+                  <button
+                    id="buy-license-btn"
+                    type="button"
+                    class="btn btn--ghost btn--tiny hidden"
+                    data-i18n="payment.buy_license_btn"
+                  >
+                    Buy a license
+                  </button>
+                </div>
                 <input
                   class="input input--mono"
                   id="license-input"
@@ -1328,7 +1365,7 @@
           >
         </p>
         <p class="app-footer__meta">
-          <span>NullDrop v2.5.0</span>
+          <span>NullDrop v2.6.0</span>
           <span>Apache-2.0</span>
           <a
             href="/assets/fonts/OFL-IBMPlexSans.txt"
@@ -1351,6 +1388,132 @@
         <p class="drop-overlay__text" data-i18n="send.drop_overlay.text">
           Drop files anywhere to encrypt
         </p>
+      </div>
+    </div>
+
+    <div
+      id="payment-modal"
+      class="payment-modal hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="payment-modal-title"
+    >
+      <div class="payment-modal__dialog">
+        <div class="payment-modal__header">
+          <h2
+            id="payment-modal-title"
+            class="payment-modal__title"
+            data-i18n="payment.modal.title"
+          >
+            Buy a single-use license
+          </h2>
+          <button
+            id="payment-modal-close"
+            type="button"
+            class="file-chip__remove"
+            aria-label="Close"
+            data-i18n-aria-label="payment.modal.close_aria"
+          >
+            &times;
+          </button>
+        </div>
+
+        <p
+          id="payment-modal-subtitle"
+          class="payment-modal__subtitle"
+          data-i18n="payment.modal.subtitle"
+        >
+          No account or email required. Each license unlocks one larger or longer-lived encrypted drop.
+        </p>
+
+        <div
+          id="payment-modal-error"
+          class="payment-modal__error hidden"
+          role="alert"
+        ></div>
+
+        <div id="payment-step-tiers" class="payment-step">
+          <div id="payment-tiers-grid" class="payment-tiers-grid"></div>
+          <div class="payment-modal__actions">
+            <button
+              id="payment-continue-btn"
+              type="button"
+              class="btn btn--primary"
+              disabled
+              data-i18n="payment.modal.continue"
+            >
+              Continue to payment
+            </button>
+          </div>
+        </div>
+
+        <div id="payment-step-pending" class="payment-step hidden">
+          <p
+            id="payment-pending-text"
+            class="payment-modal__status"
+            data-i18n="payment.modal.waiting"
+          >
+            Waiting for payment confirmation...
+          </p>
+          <div class="kdf-progress" aria-hidden="true">
+            <div class="kdf-progress__bar"></div>
+          </div>
+          <div class="payment-modal__actions">
+            <a
+              id="payment-open-checkout-link"
+              class="btn btn--primary"
+              href="#"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-i18n="payment.modal.open_checkout"
+            >
+              Open payment page
+            </a>
+            <button
+              id="payment-cancel-btn"
+              type="button"
+              class="btn btn--ghost"
+              data-i18n="payment.modal.cancel"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+
+        <div id="payment-step-ready" class="payment-step hidden">
+          <p
+            class="payment-modal__ready-msg"
+            data-i18n="payment.modal.ready_title"
+          >
+            Payment confirmed. Your single-use license is ready.
+          </p>
+          <input
+            id="payment-license-output"
+            class="input input--mono"
+            type="text"
+            readonly
+            aria-label="License code"
+            data-i18n-aria-label="send.license.label"
+          />
+          <div class="payment-modal__actions">
+            <button
+              id="payment-use-license-btn"
+              type="button"
+              class="btn btn--primary"
+              data-i18n="payment.modal.use_license"
+            >
+              Use this license
+            </button>
+            <button
+              id="payment-copy-license-btn"
+              type="button"
+              class="btn btn--ghost"
+              data-i18n="payment.modal.copy_license"
+            >
+              Copy license
+            </button>
+          </div>
+        </div>
       </div>
     </div>
 

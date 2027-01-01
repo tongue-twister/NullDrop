@@ -11,7 +11,7 @@ tags:
 > **Read order for agents:** Start here (`00-Index.md`) and [[05-Now]], then pull only the 1–3 notes relevant to your task. Normative specs live in `docs/THREAT_MODEL.md`, `docs/FORMAT.md`, and `docs/API.md` (never duplicate them here).
 
 ## Current State
-- [[05-Now]] — Rolling `< 40`-line status: shipped baseline (`v2.5.0`), open tech debt, and next 3 priorities.
+- [[05-Now]] — Rolling `< 40`-line status: shipped baseline (`v2.6.0`), open tech debt, and next 3 priorities.
 
 ## 01 — Architecture
 - [[01-Architecture/System-Overview|System Overview]] — Crate DAG (`crypto`, `relay`, `cli`, `license`, `loadtest`), vanilla TS + WASM web client, blind-relay boundaries, and wire format v1/v2 summary.
@@ -24,9 +24,11 @@ tags:
 - [[02-ADRs/ADR-005-Multi-File-Bundles|ADR-005: Multi-File Bundles]] — Raw concatenated v2 stream + encrypted `kind: "bundle"` metadata manifest, flat sanitized filenames, 1 link / 1 license.
 - [[02-ADRs/ADR-006-WebCrypto-AES-GCM-Acceleration|ADR-006: WebCrypto AES-GCM Acceleration]] — Hybrid WASM framing + native `crypto.subtle` AES-256-GCM with automatic WASM fallback and KAT parity.
 - [[02-ADRs/ADR-007-Pipelined-CLI-Batching|ADR-007: Pipelined CLI Batching]] — Bounded 1-deep `std::thread::scope` + `sync_channel(1)` upload/download pipeline with zero new crates.
+- [[02-ADRs/ADR-008-Isolated-Payment-Vending|ADR-008: Isolated Payment Vending]] — Separate `crates/vending` daemon (`nulldrop vending serve`), zero new crates, BTCPay Greenfield + loopback demo, strict key/DB isolation.
 
 ## 03 — Active Specs
 - [[03-Specs/README|Specs Index & Template]] — Spec authoring rules, lifecycle statuses, and active feature specs.
+- [[03-Specs/v2-6-0-payments-vending|v2.6.0 Payments & License Vending Spec]] — Completed Phase 24 spec (`crates/vending`, relay `/v1/capabilities` advertisement, Paper Manifest payment modal + auto-fill across 7 languages, Docker `--profile payments`).
 - [[03-Specs/v2-5-0-brand-i18n-polish|v2.5.0 Brand Identity, 7-Language i18n & Polish Spec]] — Completed Phase 23 spec (3A Faceted Sealed Drop SVG + Windows `.exe` icon, 7 languages EN/ZH/HI/ES/FR/DE/HU, 5-word Diceware, fixed receipt/QR layout, README overhaul).
 - [[03-Specs/v2-4-0-web-ux-polish|v2.4.0 Web UI & UX Polish Spec]] — Completed Phase 22 spec (Paper Manifest UX polish, in-memory theme toggle, full-window D&D/paste, live ETA/WebCrypto badge, Copy CLI, local Receive-tab link opener).
 - [[03-Specs/v2-3-1-security-hardening|v2.3.1 Security Hardening & Repo Polish Spec]] — Completed Phase 21 spec (Wave 21A code hardening + fuzzing; Wave 21B CI/supply-chain, Docker, and repo polish).

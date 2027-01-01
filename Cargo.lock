@@ -927,7 +927,7 @@ dependencies = [
 
 [[package]]
 name = "nulldrop-cli"
-version = "2.5.0"
+version = "2.6.0"
 dependencies = [
  "axum",
  "base64",
@@ -939,6 +939,7 @@ dependencies = [
  "nulldrop-crypto",
  "nulldrop-license",
  "nulldrop-relay",
+ "nulldrop-vending",
  "qrcodegen",
  "ring",
  "rpassword",
@@ -955,7 +956,7 @@ dependencies = [
 
 [[package]]
 name = "nulldrop-crypto"
-version = "2.5.0"
+version = "2.6.0"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -971,7 +972,7 @@ dependencies = [
 
 [[package]]
 name = "nulldrop-license"
-version = "2.5.0"
+version = "2.6.0"
 dependencies = [
  "base64",
  "getrandom 0.2.17",
@@ -985,14 +986,14 @@ dependencies = [
 
 [[package]]
 name = "nulldrop-loadtest"
-version = "2.5.0"
+version = "2.6.0"
 dependencies = [
  "clap",
 ]
 
 [[package]]
 name = "nulldrop-relay"
-version = "2.5.0"
+version = "2.6.0"
 dependencies = [
  "axum",
  "base64",
@@ -1015,6 +1016,31 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
+ "zeroize",
+]
+
+[[package]]
+name = "nulldrop-vending"
+version = "2.6.0"
+dependencies = [
+ "axum",
+ "base64",
+ "hex",
+ "nulldrop-license",
+ "ring",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "thiserror 1.0.69",
+ "time",
+ "tokio",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "ureq",
  "zeroize",
 ]
 

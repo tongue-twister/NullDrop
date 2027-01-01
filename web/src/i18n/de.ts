@@ -283,4 +283,30 @@ export const de: Record<MessageKey, string> = {
   "admin.auth.label": "Admin-Token",
   "admin.auth.unlock": "Entsperren",
   "admin.auth.lock": "Sperren / Token löschen",
+
+  "payment.header_btn": "Upgrade",
+  "payment.buy_license_btn": "Lizenz kaufen",
+  "payment.upgrade_btn": "Lizenz kaufen",
+  "payment.upgrade_banner_fit":
+    "Ausgewählte Dateien ({size}) überschreiten das kostenlose Limit ({limit}). Schalte {tier} ({price}) für diesen Drop frei.",
+  "payment.upgrade_banner_generic":
+    "Ausgewählte Dateien ({size}) überschreiten das kostenlose Limit ({limit}). Kaufe eine Einmal-Lizenz für ein höheres Limit.",
+  "payment.modal.title": "Einmal-Lizenz kaufen",
+  "payment.modal.subtitle":
+    "Kein Konto und keine E-Mail erforderlich. Jede Lizenz schaltet einen größeren oder länger gespeicherten verschlüsselten Drop frei.",
+  "payment.modal.close_aria": "Schließen",
+  "payment.modal.tier_meta": "Bis zu {size}, {days} Tage Aufbewahrung",
+  "payment.modal.continue": "Weiter zur Zahlung",
+  "payment.modal.creating": "Rechnung wird erstellt...",
+  "payment.modal.waiting": "Warte auf Zahlungsbestätigung...",
+  "payment.modal.open_checkout": "Zahlungsseite öffnen",
+  "payment.modal.cancel": "Abbrechen",
+  "payment.modal.ready_title":
+    "Zahlung bestätigt. Deine Einmal-Lizenz ist bereit.",
+  "payment.modal.use_license": "Diese Lizenz verwenden",
+  "payment.modal.copy_license": "Lizenz kopieren",
+  "payment.modal.error_load": "Tarife konnten nicht geladen werden. Bitte erneut versuchen.",
+  "payment.modal.error_checkout": "Zahlung konnte nicht gestartet werden. Bitte erneut versuchen.",
+  "payment.modal.error_expired": "Dieser Zahlungsauftrag ist abgelaufen.",
+  "payment.modal.error_poll": "Zahlungsstatus konnte nicht geprüft werden. Bitte erneut versuchen.",
 };

@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 nulldrop-crypto  = { path = "../crypto" }
 nulldrop-relay   = { path = "../relay" }
+nulldrop-vending = { path = "../vending" }
 nulldrop-license = { workspace = true }
 ring             = { workspace = true }
 include_dir     = { workspace = true }

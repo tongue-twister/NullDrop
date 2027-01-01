@@ -263,4 +263,29 @@ export const zh: Record<MessageKey, string> = {
   "admin.auth.label": "管理员令牌",
   "admin.auth.unlock": "解锁",
   "admin.auth.lock": "锁定 / 清除令牌",
+
+  "payment.header_btn": "升级",
+  "payment.buy_license_btn": "购买许可证",
+  "payment.upgrade_btn": "购买许可证",
+  "payment.upgrade_banner_fit":
+    "所选文件（{size}）超出免费限额（{limit}）。为此传输解锁 {tier}（{price}）。",
+  "payment.upgrade_banner_generic":
+    "所选文件（{size}）超出免费限额（{limit}）。购买一次性许可证以提高限额。",
+  "payment.modal.title": "购买一次性许可证",
+  "payment.modal.subtitle":
+    "无需账户或邮箱。每个许可证可解锁一次更大容量或更长保留期的加密传输。",
+  "payment.modal.close_aria": "关闭",
+  "payment.modal.tier_meta": "最大 {size}，保留 {days} 天",
+  "payment.modal.continue": "前往支付",
+  "payment.modal.creating": "正在创建账单...",
+  "payment.modal.waiting": "正在等待支付确认...",
+  "payment.modal.open_checkout": "打开支付页面",
+  "payment.modal.cancel": "取消",
+  "payment.modal.ready_title": "支付已确认。你的一次性许可证已就绪。",
+  "payment.modal.use_license": "使用此许可证",
+  "payment.modal.copy_license": "复制许可证",
+  "payment.modal.error_load": "无法加载套餐方案，请重试。",
+  "payment.modal.error_checkout": "无法启动支付流程，请重试。",
+  "payment.modal.error_expired": "此支付订单已过期。",
+  "payment.modal.error_poll": "无法查询支付状态，请重试。",
 };

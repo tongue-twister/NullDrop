@@ -1868,3 +1868,208 @@ test("v2.5.0 7-language selector, 320px zero overflow, 3A SVG brand mark, 5-word
 
   await ctx.close();
 });
+
+test("v2.6.0 payment UI stays hidden when payment_enabled is false", async ({
+  browser,
+}) => {
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  await page.goto(`${baseUrl}/`);
+  await expect(page.locator("#send-view")).toBeVisible();
+  await expect(page.locator("#header-upgrade-btn")).toBeHidden();
+  await expect(page.locator("#buy-license-btn")).toBeHidden();
+  await expect(page.locator("#send-upgrade-banner")).toBeHidden();
+  await ctx.close();
+});
+
+test("v2.6.0 payment modal, smart upgrade banner, #buy-claim strip, and license auto-fill", async ({
+  browser,
+}) => {
+  // Mint a real Ed25519 license via the live relay's loopback admin API
+  const keygenResp = await fetch(`${baseUrl}/admin/keygen`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
+  expect(keygenResp.status).toBe(200);
+  const issueResp = await fetch(`${baseUrl}/admin/issue`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      tier: "plus",
+      max_ttl_secs: 604800,
+      max_drop_bytes: 5 * 1024 * 1024 * 1024,
+      valid_days: 30,
+      max_uses: 1,
+    }),
+  });
+  expect(issueResp.status).toBe(200);
+  const issueJson = (await issueResp.json()) as { data: { blob: string } };
+  const mintedBlob = issueJson.data.blob;
+  expect(mintedBlob.startsWith("ndl1.")).toBe(true);
+
+  const ctx = await browser.newContext({
+    viewport: { width: 320, height: 568 },
+    locale: "en-US",
+  });
+  const page = await ctx.newPage();
+
+  // Stub window.open so checkout popup does not steal focus in headless Chromium
+  await page.addInitScript(() => {
+    window.open = () => null;
+  });
+
+  await page.route("**/v1/capabilities", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          require_license: false,
+          free_max_ttl_secs: 172800,
+          licensed_max_ttl_secs: 7776000,
+          max_drop_bytes: 1024,
+          max_total_bytes: 10737418240,
+          max_batch_chunks: 16,
+          admin_enabled: false,
+          admin_auth_required: false,
+          payment_enabled: true,
+          payment_url: "/buy",
+        },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  await page.route("**/buy/tiers", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          provider: "demo",
+          tiers: [
+            {
+              id: "plus",
+              label: "Plus",
+              price_cents: 100,
+              currency: "EUR",
+              max_drop_bytes: 5368709120,
+              max_ttl_secs: 604800,
+              valid_days: 30,
+            },
+            {
+              id: "pro",
+              label: "Pro",
+              price_cents: 300,
+              currency: "EUR",
+              max_drop_bytes: 26843545600,
+              max_ttl_secs: 2592000,
+              valid_days: 30,
+            },
+          ],
+        },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  let pollCount = 0;
+  await page.route("**/buy/checkout", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          invoice_id: "demo_inv_e2e",
+          claim_secret: "SecretClaimTokenForE2ETest123456",
+          checkout_url: "/buy/demo-checkout/demo_inv_e2e",
+          tier: "plus",
+          amount_cents: 100,
+          currency: "EUR",
+        },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  await page.route("**/buy/orders/demo_inv_e2e", async (route) => {
+    const auth = route.request().headers()["authorization"] ?? "";
+    expect(auth).toBe("Bearer SecretClaimTokenForE2ETest123456");
+    pollCount += 1;
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          status: "paid",
+          tier: "plus",
+          license_blob: mintedBlob,
+        },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  await page.goto(`${baseUrl}/`);
+  await expect(page.locator("#header-upgrade-btn")).toBeVisible();
+  await expect(page.locator("#buy-license-btn")).toBeVisible();
+
+  // Stage a 2 KiB file (exceeds mocked 1024-byte free cap) -> smart banner appears
+  const oversizedPath = join(workDir, "v26-oversized.bin");
+  writeFileSync(oversizedPath, Buffer.alloc(2048, 0x42));
+  await page.setInputFiles("#file-input", oversizedPath);
+  await expect(page.locator("#send-upgrade-banner")).toBeVisible();
+  await expect(page.locator("#send-upgrade-banner-text")).toContainText("Plus");
+
+  // Click upgrade banner -> modal opens with Plus selected -> continue -> paid -> use license
+  await page.click("#send-upgrade-btn");
+  await expect(page.locator("#payment-modal")).toBeVisible();
+  const overflowModal = await page.evaluate(
+    () => document.documentElement.scrollWidth > window.innerWidth
+  );
+  expect(overflowModal).toBe(false);
+
+  await page.click("#payment-continue-btn");
+  await expect(page.locator("#payment-step-ready")).toBeVisible({
+    timeout: 10_000,
+  });
+  expect(pollCount).toBeGreaterThanOrEqual(1);
+  await expect(page.locator("#payment-license-output")).toHaveValue(mintedBlob);
+
+  await page.click("#payment-use-license-btn");
+  await expect(page.locator("#payment-modal")).toBeHidden();
+  await expect(page.locator("#license-input")).toHaveValue(mintedBlob);
+  await expect(page.locator("#ttl-section")).toBeVisible();
+  await expect(page.locator("#send-upgrade-banner")).toBeHidden();
+
+  // Upload succeeds using the auto-filled license
+  await page.click("#send-btn");
+  await expect(page.locator("#upload-result")).toBeVisible({ timeout: 30_000 });
+
+  // Verify #buy-claim= fragment is stripped immediately on full page load (redirect return)
+  await page.goto("about:blank");
+  await page.goto(
+    `${baseUrl}/#buy-claim=demo_inv_e2e.SecretClaimTokenForE2ETest123456`
+  );
+  expect(await page.evaluate(() => window.location.hash)).toBe("");
+  await expect(page.locator("#payment-step-ready")).toBeVisible({
+    timeout: 10_000,
+  });
+
+  // Rule 7: zero browser storage / cookies
+  const storage = await page.evaluate(() => ({
+    localStorageLen: window.localStorage.length,
+    sessionStorageLen: window.sessionStorage.length,
+    cookie: document.cookie,
+  }));
+  expect(storage.localStorageLen).toBe(0);
+  expect(storage.sessionStorageLen).toBe(0);
+  expect(storage.cookie).toBe("");
+
+  await ctx.close();
+});

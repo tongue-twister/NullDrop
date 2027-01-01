@@ -283,4 +283,30 @@ export const fr: Record<MessageKey, string> = {
   "admin.auth.label": "Jeton administrateur",
   "admin.auth.unlock": "Déverrouiller",
   "admin.auth.lock": "Verrouiller / Effacer le jeton",
+
+  "payment.header_btn": "Mettre à niveau",
+  "payment.buy_license_btn": "Acheter une licence",
+  "payment.upgrade_btn": "Acheter une licence",
+  "payment.upgrade_banner_fit":
+    "Les fichiers sélectionnés ({size}) dépassent la limite gratuite ({limit}). Débloquez {tier} ({price}) pour ce dépôt.",
+  "payment.upgrade_banner_generic":
+    "Les fichiers sélectionnés ({size}) dépassent la limite gratuite ({limit}). Achetez une licence à usage unique pour augmenter la limite.",
+  "payment.modal.title": "Acheter une licence à usage unique",
+  "payment.modal.subtitle":
+    "Sans compte ni e-mail. Chaque licence débloque un dépôt chiffré plus volumineux ou conservé plus longtemps.",
+  "payment.modal.close_aria": "Fermer",
+  "payment.modal.tier_meta": "Jusqu'à {size}, conservation {days} j",
+  "payment.modal.continue": "Continuer vers le paiement",
+  "payment.modal.creating": "Création de la facture...",
+  "payment.modal.waiting": "En attente de confirmation du paiement...",
+  "payment.modal.open_checkout": "Ouvrir la page de paiement",
+  "payment.modal.cancel": "Annuler",
+  "payment.modal.ready_title":
+    "Paiement confirmé. Votre licence à usage unique est prête.",
+  "payment.modal.use_license": "Utiliser cette licence",
+  "payment.modal.copy_license": "Copier la licence",
+  "payment.modal.error_load": "Impossible de charger les offres. Réessayez.",
+  "payment.modal.error_checkout": "Impossible de lancer le paiement. Réessayez.",
+  "payment.modal.error_expired": "Cette commande de paiement a expiré.",
+  "payment.modal.error_poll": "Impossible de vérifier le statut du paiement. Réessayez.",
 };

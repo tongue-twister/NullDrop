@@ -288,4 +288,30 @@ export const hu: Record<MessageKey, string> = {
   "admin.auth.label": "Admin token",
   "admin.auth.unlock": "Feloldás",
   "admin.auth.lock": "Zárolás / Token törlése",
+
+  "payment.header_btn": "Bővítés",
+  "payment.buy_license_btn": "Licenc vásárlása",
+  "payment.upgrade_btn": "Licenc vásárlása",
+  "payment.upgrade_banner_fit":
+    "A kiválasztott fájlok ({size}) meghaladják az ingyenes korlátot ({limit}). Oldd fel a(z) {tier} ({price}) csomagot ehhez a drophoz.",
+  "payment.upgrade_banner_generic":
+    "A kiválasztott fájlok ({size}) meghaladják az ingyenes korlátot ({limit}). Vásárolj egyszer használatos licencet a korlát növeléséhez.",
+  "payment.modal.title": "Egyszer használatos licenc vásárlása",
+  "payment.modal.subtitle":
+    "Nincs szükség fiókra vagy e-mailre. Minden licenc egy nagyobb méretű vagy hosszabb lejáratú titkosított dropot old fel.",
+  "payment.modal.close_aria": "Bezárás",
+  "payment.modal.tier_meta": "Legfeljebb {size}, {days} napos megőrzés",
+  "payment.modal.continue": "Tovább a fizetéshez",
+  "payment.modal.creating": "Számla létrehozása...",
+  "payment.modal.waiting": "Várakozás a fizetés megerősítésére...",
+  "payment.modal.open_checkout": "Fizetési oldal megnyitása",
+  "payment.modal.cancel": "Mégse",
+  "payment.modal.ready_title":
+    "Fizetés megerősítve. Az egyszer használatos licenced elkészült.",
+  "payment.modal.use_license": "Licenc használata",
+  "payment.modal.copy_license": "Licenc másolása",
+  "payment.modal.error_load": "Nem sikerült betölteni a csomagokat. Próbáld újra.",
+  "payment.modal.error_checkout": "Nem sikerült elindítani a fizetést. Próbáld újra.",
+  "payment.modal.error_expired": "Ez a fizetési megbízás lejárt.",
+  "payment.modal.error_poll": "Nem sikerült ellenőrizni a fizetés állapotát. Próbáld újra.",
 };

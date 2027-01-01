@@ -274,4 +274,30 @@ export const hi: Record<MessageKey, string> = {
   "admin.auth.label": "एडमिन टोकन",
   "admin.auth.unlock": "अनलॉक करें",
   "admin.auth.lock": "लॉक / टोकन साफ़ करें",
+
+  "payment.header_btn": "अपग्रेड",
+  "payment.buy_license_btn": "लाइसेंस खरीदें",
+  "payment.upgrade_btn": "लाइसेंस खरीदें",
+  "payment.upgrade_banner_fit":
+    "चुनी गई फ़ाइलें ({size}) मुफ़्त सीमा ({limit}) से अधिक हैं। इस ड्रॉप के लिए {tier} ({price}) अनलॉक करें।",
+  "payment.upgrade_banner_generic":
+    "चुनी गई फ़ाइलें ({size}) मुफ़्त सीमा ({limit}) से अधिक हैं। सीमा बढ़ाने के लिए एकल-उपयोग लाइसेंस खरीदें।",
+  "payment.modal.title": "एकल-उपयोग लाइसेंस खरीदें",
+  "payment.modal.subtitle":
+    "किसी खाते या ईमेल की आवश्यकता नहीं। प्रत्येक लाइसेंस एक बड़ा या अधिक अवधि वाला एन्क्रिप्टेड ड्रॉप अनलॉक करता है।",
+  "payment.modal.close_aria": "बंद करें",
+  "payment.modal.tier_meta": "{size} तक, {days} दिन अवधि",
+  "payment.modal.continue": "भुगतान पर आगे बढ़ें",
+  "payment.modal.creating": "इनवॉइस बनाया जा रहा है...",
+  "payment.modal.waiting": "भुगतान पुष्टि की प्रतीक्षा है...",
+  "payment.modal.open_checkout": "भुगतान पृष्ठ खोलें",
+  "payment.modal.cancel": "रद्द करें",
+  "payment.modal.ready_title":
+    "भुगतान की पुष्टि हो गई। आपका एकल-उपयोग लाइसेंस तैयार है।",
+  "payment.modal.use_license": "इस लाइसेंस का उपयोग करें",
+  "payment.modal.copy_license": "लाइसेंस कॉपी करें",
+  "payment.modal.error_load": "भुगतान विकल्प लोड नहीं हो सके। पुनः प्रयास करें।",
+  "payment.modal.error_checkout": "चेकआउट शुरू नहीं हो सका। पुनः प्रयास करें।",
+  "payment.modal.error_expired": "यह भुगतान ऑर्डर समाप्त हो गया है।",
+  "payment.modal.error_poll": "भुगतान स्थिति सत्यापित नहीं हो सकी। पुनः प्रयास करें।",
 };

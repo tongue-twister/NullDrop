@@ -75,6 +75,45 @@ services:
         exec tor -f /tmp/torrc
     restart: unless-stopped
 
+  # Optional isolated payment & license vending sidecar (Compose v2+ profile: "payments").
+  # Holds the Ed25519 signing private key (privkey.pem) and vending SQLite DB strictly
+  # separate from the blind relay (which holds only pubkey.txt).
+  #
+  # Start alongside the relay:
+  #   docker compose --profile payments up -d
+  #
+  # Route `/buy/*` from your reverse proxy (Caddy/nginx) to 127.0.0.1:8090 and set
+  # `NULLDROP_PAYMENT_URL=/buy` + `NULLDROP_LICENSE_PUBKEY=@/path/to/pubkey.txt` on `relay`.
+  # See docs/PAYMENTS.md for full BTCPay Server and local demo setup instructions.
+  vending:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: nulldrop-relay:dev
+    profiles: ["payments"]
+    command: ["vending", "serve"]
+    ports:
+      - "127.0.0.1:8090:8090"
+    environment:
+      NULLDROP_VENDING_BIND: "0.0.0.0:8090"
+      NULLDROP_VENDING_DATA_DIR: "/vending-data"
+      NULLDROP_VENDING_PRIVKEY: "/vending-data/privkey.pem"
+      NULLDROP_VENDING_PROVIDER: "${NULLDROP_VENDING_PROVIDER:-btcpay}"
+      NULLDROP_VENDING_PUBLIC_URL: "${NULLDROP_VENDING_PUBLIC_URL:-http://127.0.0.1:8080}"
+      NULLDROP_BTCPAY_URL: "${NULLDROP_BTCPAY_URL:-}"
+      NULLDROP_BTCPAY_STORE_ID: "${NULLDROP_BTCPAY_STORE_ID:-}"
+      NULLDROP_BTCPAY_API_KEY: "${NULLDROP_BTCPAY_API_KEY:-}"
+      NULLDROP_BTCPAY_WEBHOOK_SECRET: "${NULLDROP_BTCPAY_WEBHOOK_SECRET:-}"
+    volumes:
+      - vending-data:/vending-data
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
 volumes:
   relay-data:
   tor-data:
+  vending-data:

@@ -17,6 +17,7 @@ import {
   DEFAULT_CAPABILITIES,
   isPausableUploadError,
   mapErrorToUx,
+  type PaymentTier,
   RelayClient,
   RelayHttpError,
 } from "./api";
@@ -53,6 +54,106 @@ const COPY_FEEDBACK_MS = 2000;
 export const MAX_WEB_MULTI_FILES = 20;
 export const MAX_METADATA_BYTES = 4096;
 export const TEXT_PREVIEW_MAX_BYTES = 1024 * 1024;
+
+export interface BuyClaimFragment {
+  invoiceId: string;
+  claimSecret: string;
+}
+
+const BUY_CLAIM_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const BUY_CLAIM_SECRET_RE = /^[A-Za-z0-9_-]{16,128}$/;
+
+export function parseBuyClaimFragment(hash: string): BuyClaimFragment | null {
+  const raw = hash.startsWith("#") ? hash.slice(1) : hash;
+  if (!raw.startsWith("buy-claim=")) {
+    return null;
+  }
+  const rest = raw.slice("buy-claim=".length);
+  const parts = rest.split(".");
+  if (parts.length !== 2) {
+    return null;
+  }
+  const [invoiceId, claimSecret] = parts;
+  if (!BUY_CLAIM_ID_RE.test(invoiceId) || !BUY_CLAIM_SECRET_RE.test(claimSecret)) {
+    return null;
+  }
+  return { invoiceId, claimSecret };
+}
+
+export function recommendTierForSize(
+  bytes: number,
+  tiers: readonly PaymentTier[]
+): PaymentTier | null {
+  if (!Number.isFinite(bytes) || bytes <= 0 || tiers.length === 0) {
+    return null;
+  }
+  const fitting = tiers
+    .filter((tier) => tier.max_drop_bytes >= bytes)
+    .sort((a, b) => {
+      if (a.max_drop_bytes !== b.max_drop_bytes) {
+        return a.max_drop_bytes - b.max_drop_bytes;
+      }
+      return a.price_cents - b.price_cents;
+    });
+  return fitting.length > 0 ? fitting[0] : null;
+}
+
+export function isSameOriginPaymentPath(paymentUrl: string | undefined): boolean {
+  if (typeof paymentUrl !== "string") {
+    return false;
+  }
+  const trimmed = paymentUrl.trim();
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//")) {
+    return false;
+  }
+  if (
+    trimmed.includes("..") ||
+    trimmed.includes("?") ||
+    trimmed.includes("#") ||
+    trimmed.includes("\\") ||
+    /[\u0000-\u001f\u007f]/.test(trimmed)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function isSafeCheckoutUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f\\]/.test(trimmed)) {
+    return false;
+  }
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+    return !trimmed.includes("..");
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.username || parsed.password) {
+      return false;
+    }
+    if (parsed.protocol === "https:") {
+      return parsed.hostname.length > 0;
+    }
+    if (parsed.protocol === "http:") {
+      const host = parsed.hostname.toLowerCase();
+      return host === "127.0.0.1" || host === "localhost" || host === "[::1]" || host === "::1";
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function formatTierPrice(priceCents: number, currency: string): string {
+  const whole = Math.floor(priceCents / 100);
+  const rem = Math.abs(priceCents % 100);
+  const amount = rem === 0 ? String(whole) : `${whole}.${String(rem).padStart(2, "0")}`;
+  const cur = currency.trim().toUpperCase();
+  if (cur === "EUR") return `€${amount}`;
+  if (cur === "USD") return `$${amount}`;
+  if (cur === "GBP") return `£${amount}`;
+  return `${amount} ${cur}`;
+}
 
 export interface BundleFileEntry {
   name: string;
@@ -2139,7 +2240,10 @@ export async function receiveFile(
   return "completed";
 }
 
-function initSendView(client: RelayClient): void {
+function initSendView(
+  client: RelayClient,
+  initialBuyClaim: BuyClaimFragment | null = null
+): void {
   const sendView = byId<HTMLElement>("send-view");
   const receiveInfoView = byId<HTMLElement>("receive-info-view");
   const receiveView = document.getElementById("receive-view");
@@ -2258,6 +2362,414 @@ function initSendView(client: RelayClient): void {
   const licenseInput = document.getElementById("license-input") as HTMLInputElement | null;
   const ttlSection = document.getElementById("ttl-section");
   const ttlSelector = document.getElementById("ttl-selector") as HTMLSelectElement | null;
+
+  const headerUpgradeBtn = document.getElementById(
+    "header-upgrade-btn"
+  ) as HTMLButtonElement | null;
+  const buyLicenseBtn = document.getElementById(
+    "buy-license-btn"
+  ) as HTMLButtonElement | null;
+  const sendUpgradeBanner = document.getElementById("send-upgrade-banner");
+  const sendUpgradeBannerText = document.getElementById("send-upgrade-banner-text");
+  const sendUpgradeBtn = document.getElementById(
+    "send-upgrade-btn"
+  ) as HTMLButtonElement | null;
+  const paymentModal = document.getElementById("payment-modal");
+  const paymentModalClose = document.getElementById(
+    "payment-modal-close"
+  ) as HTMLButtonElement | null;
+  const paymentModalError = document.getElementById("payment-modal-error");
+  const paymentStepTiers = document.getElementById("payment-step-tiers");
+  const paymentTiersGrid = document.getElementById("payment-tiers-grid");
+  const paymentContinueBtn = document.getElementById(
+    "payment-continue-btn"
+  ) as HTMLButtonElement | null;
+  const paymentStepPending = document.getElementById("payment-step-pending");
+  const paymentOpenCheckoutLink = document.getElementById(
+    "payment-open-checkout-link"
+  ) as HTMLAnchorElement | null;
+  const paymentCancelBtn = document.getElementById(
+    "payment-cancel-btn"
+  ) as HTMLButtonElement | null;
+  const paymentStepReady = document.getElementById("payment-step-ready");
+  const paymentLicenseOutput = document.getElementById(
+    "payment-license-output"
+  ) as HTMLInputElement | null;
+  const paymentUseLicenseBtn = document.getElementById(
+    "payment-use-license-btn"
+  ) as HTMLButtonElement | null;
+  const paymentCopyLicenseBtn = document.getElementById(
+    "payment-copy-license-btn"
+  ) as HTMLButtonElement | null;
+
+  let paymentTiers: PaymentTier[] = [];
+  let selectedTierId: string | null = null;
+  let activePaymentOrder: { invoiceId: string; claimSecret: string } | null = null;
+  let paymentPollTimer: ReturnType<typeof setTimeout> | null = null;
+  let paymentModalOpener: HTMLElement | null = null;
+  let pendingBuyClaim: BuyClaimFragment | null = initialBuyClaim;
+
+  const stopPaymentPolling = () => {
+    if (paymentPollTimer !== null) {
+      clearTimeout(paymentPollTimer);
+      paymentPollTimer = null;
+    }
+  };
+
+  const showPaymentError = (msg: string) => {
+    if (!paymentModalError) return;
+    paymentModalError.textContent = msg;
+    show(paymentModalError);
+  };
+
+  const hidePaymentError = () => {
+    if (!paymentModalError) return;
+    paymentModalError.textContent = "";
+    hide(paymentModalError);
+  };
+
+  const setPaymentStep = (step: "tiers" | "pending" | "ready") => {
+    if (paymentStepTiers) {
+      if (step === "tiers") show(paymentStepTiers);
+      else hide(paymentStepTiers);
+    }
+    if (paymentStepPending) {
+      if (step === "pending") show(paymentStepPending);
+      else hide(paymentStepPending);
+    }
+    if (paymentStepReady) {
+      if (step === "ready") show(paymentStepReady);
+      else hide(paymentStepReady);
+    }
+  };
+
+  const closePaymentModal = () => {
+    stopPaymentPolling();
+    activePaymentOrder = null;
+    pendingBuyClaim = null;
+    if (paymentLicenseOutput) {
+      paymentLicenseOutput.value = "";
+    }
+    if (paymentOpenCheckoutLink) {
+      paymentOpenCheckoutLink.href = "#";
+      hide(paymentOpenCheckoutLink);
+    }
+    hidePaymentError();
+    if (paymentModal) {
+      hide(paymentModal);
+    }
+    if (paymentModalOpener) {
+      paymentModalOpener.focus();
+      paymentModalOpener = null;
+    }
+  };
+
+  const renderPaymentTiers = () => {
+    if (!paymentTiersGrid) return;
+    paymentTiersGrid.textContent = "";
+    for (const tier of paymentTiers) {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className =
+        tier.id === selectedTierId
+          ? "payment-tier-card payment-tier-card--selected"
+          : "payment-tier-card";
+      card.setAttribute("aria-pressed", String(tier.id === selectedTierId));
+      card.dataset.tierId = tier.id;
+
+      const top = document.createElement("div");
+      top.className = "payment-tier-card__top";
+
+      const nameEl = document.createElement("span");
+      nameEl.className = "payment-tier-card__name";
+      nameEl.textContent = tier.label;
+
+      const priceEl = document.createElement("span");
+      priceEl.className = "payment-tier-card__price";
+      priceEl.textContent = formatTierPrice(tier.price_cents, tier.currency);
+
+      top.appendChild(nameEl);
+      top.appendChild(priceEl);
+
+      const metaEl = document.createElement("span");
+      metaEl.className = "payment-tier-card__meta";
+      const days = Math.max(1, Math.round(tier.max_ttl_secs / 86_400));
+      metaEl.textContent = t("payment.modal.tier_meta", {
+        size: formatBytes(tier.max_drop_bytes),
+        days,
+      });
+
+      card.appendChild(top);
+      card.appendChild(metaEl);
+
+      card.addEventListener("click", () => {
+        selectedTierId = tier.id;
+        renderPaymentTiers();
+      });
+
+      paymentTiersGrid.appendChild(card);
+    }
+    if (paymentContinueBtn) {
+      paymentContinueBtn.disabled = !selectedTierId;
+    }
+  };
+
+  const pollActivePaymentOrder = (paymentPath: string) => {
+    stopPaymentPolling();
+    const order = activePaymentOrder;
+    if (!order) return;
+
+    void client
+      .pollPaymentOrder(paymentPath, order.invoiceId, order.claimSecret)
+      .then((res) => {
+        if (
+          !activePaymentOrder ||
+          activePaymentOrder.invoiceId !== order.invoiceId
+        ) {
+          return;
+        }
+        if (res.status === "paid" && res.license_blob) {
+          stopPaymentPolling();
+          activePaymentOrder = null;
+          hidePaymentError();
+          if (paymentLicenseOutput) {
+            paymentLicenseOutput.value = res.license_blob;
+          }
+          setPaymentStep("ready");
+          return;
+        }
+        if (res.status === "expired") {
+          stopPaymentPolling();
+          activePaymentOrder = null;
+          showPaymentError(t("payment.modal.error_expired"));
+          return;
+        }
+        paymentPollTimer = setTimeout(() => {
+          pollActivePaymentOrder(paymentPath);
+        }, 2000);
+      })
+      .catch((err) => {
+        if (
+          !activePaymentOrder ||
+          activePaymentOrder.invoiceId !== order.invoiceId
+        ) {
+          return;
+        }
+        if (err instanceof RelayHttpError && err.status === 404) {
+          stopPaymentPolling();
+          activePaymentOrder = null;
+          showPaymentError(t("payment.modal.error_expired"));
+          return;
+        }
+        paymentPollTimer = setTimeout(() => {
+          pollActivePaymentOrder(paymentPath);
+        }, 3000);
+      });
+  };
+
+  const openPaymentModal = async (
+    opener: HTMLElement | null,
+    preferredTierId?: string | null
+  ) => {
+    const paymentUrl = currentCapabilities.payment_url;
+    if (!currentCapabilities.payment_enabled || !paymentUrl) return;
+
+    if (!isSameOriginPaymentPath(paymentUrl)) {
+      if (isSafeCheckoutUrl(paymentUrl)) {
+        window.open(paymentUrl, "_blank", "noopener,noreferrer");
+      }
+      return;
+    }
+
+    paymentModalOpener = opener;
+    hidePaymentError();
+    stopPaymentPolling();
+    activePaymentOrder = null;
+    setPaymentStep("tiers");
+    if (paymentContinueBtn) {
+      paymentContinueBtn.disabled = true;
+      paymentContinueBtn.textContent = t("payment.modal.continue");
+    }
+    if (paymentModal) {
+      show(paymentModal);
+    }
+    if (paymentModalClose) {
+      paymentModalClose.focus();
+    }
+
+    if (paymentTiers.length === 0) {
+      try {
+        const data = await client.getPaymentTiers(paymentUrl);
+        paymentTiers = data.tiers;
+      } catch {
+        showPaymentError(t("payment.modal.error_load"));
+        return;
+      }
+    }
+
+    if (preferredTierId && paymentTiers.some((tier) => tier.id === preferredTierId)) {
+      selectedTierId = preferredTierId;
+    } else if (!selectedTierId && paymentTiers.length > 0) {
+      selectedTierId = paymentTiers[0].id;
+    }
+    renderPaymentTiers();
+  };
+
+  const openPaymentClaimFlow = (claim: BuyClaimFragment, paymentPath: string) => {
+    hidePaymentError();
+    activePaymentOrder = {
+      invoiceId: claim.invoiceId,
+      claimSecret: claim.claimSecret,
+    };
+    if (paymentOpenCheckoutLink) {
+      paymentOpenCheckoutLink.href = "#";
+      hide(paymentOpenCheckoutLink);
+    }
+    setPaymentStep("pending");
+    if (paymentModal) {
+      show(paymentModal);
+    }
+    pollActivePaymentOrder(paymentPath);
+  };
+
+  const updateUpgradeBanner = () => {
+    if (!sendUpgradeBanner || !sendUpgradeBannerText) return;
+    const caps = currentCapabilities;
+    const hasLicense = Boolean(licenseInput && licenseInput.value.trim().length > 0);
+    if (
+      !caps.payment_enabled ||
+      !caps.payment_url ||
+      sendMode !== "file" ||
+      selectedFiles.length === 0 ||
+      caps.max_drop_bytes <= 0 ||
+      hasLicense
+    ) {
+      hide(sendUpgradeBanner);
+      return;
+    }
+    const totalBytes = selectedFiles.reduce((acc, f) => acc + f.size, 0);
+    if (totalBytes <= caps.max_drop_bytes) {
+      hide(sendUpgradeBanner);
+      return;
+    }
+    const rec = recommendTierForSize(totalBytes, paymentTiers);
+    if (rec) {
+      sendUpgradeBannerText.textContent = t("payment.upgrade_banner_fit", {
+        size: formatBytes(totalBytes),
+        limit: formatBytes(caps.max_drop_bytes),
+        tier: rec.label,
+        price: formatTierPrice(rec.price_cents, rec.currency),
+      });
+      if (sendUpgradeBtn) {
+        sendUpgradeBtn.dataset.recommendedTier = rec.id;
+      }
+    } else {
+      sendUpgradeBannerText.textContent = t("payment.upgrade_banner_generic", {
+        size: formatBytes(totalBytes),
+        limit: formatBytes(caps.max_drop_bytes),
+      });
+      if (sendUpgradeBtn) {
+        delete sendUpgradeBtn.dataset.recommendedTier;
+      }
+    }
+    show(sendUpgradeBanner);
+  };
+
+  if (headerUpgradeBtn) {
+    headerUpgradeBtn.addEventListener("click", () => {
+      void openPaymentModal(headerUpgradeBtn);
+    });
+  }
+  if (buyLicenseBtn) {
+    buyLicenseBtn.addEventListener("click", () => {
+      void openPaymentModal(buyLicenseBtn);
+    });
+  }
+  if (sendUpgradeBtn) {
+    sendUpgradeBtn.addEventListener("click", () => {
+      const recId = sendUpgradeBtn.dataset.recommendedTier ?? null;
+      void openPaymentModal(sendUpgradeBtn, recId);
+    });
+  }
+  if (paymentModalClose) {
+    paymentModalClose.addEventListener("click", closePaymentModal);
+  }
+  if (paymentCancelBtn) {
+    paymentCancelBtn.addEventListener("click", closePaymentModal);
+  }
+  if (paymentModal) {
+    paymentModal.addEventListener("click", (ev) => {
+      if (ev.target === paymentModal) {
+        closePaymentModal();
+      }
+    });
+  }
+  document.addEventListener("keydown", (ev) => {
+    if (
+      ev.key === "Escape" &&
+      paymentModal &&
+      !paymentModal.classList.contains("hidden")
+    ) {
+      ev.preventDefault();
+      closePaymentModal();
+    }
+  });
+  if (paymentContinueBtn) {
+    paymentContinueBtn.addEventListener("click", async () => {
+      const paymentPath = currentCapabilities.payment_url;
+      if (!paymentPath || !isSameOriginPaymentPath(paymentPath) || !selectedTierId) {
+        return;
+      }
+      hidePaymentError();
+      paymentContinueBtn.disabled = true;
+      paymentContinueBtn.textContent = t("payment.modal.creating");
+      try {
+        const checkout = await client.createPaymentCheckout(
+          paymentPath,
+          selectedTierId
+        );
+        if (!isSafeCheckoutUrl(checkout.checkout_url)) {
+          throw new Error("Unsafe checkout URL");
+        }
+        activePaymentOrder = {
+          invoiceId: checkout.invoice_id,
+          claimSecret: checkout.claim_secret,
+        };
+        if (paymentOpenCheckoutLink) {
+          paymentOpenCheckoutLink.href = checkout.checkout_url;
+          show(paymentOpenCheckoutLink);
+        }
+        setPaymentStep("pending");
+        window.open(checkout.checkout_url, "_blank", "noopener,noreferrer");
+        pollActivePaymentOrder(paymentPath);
+      } catch {
+        showPaymentError(t("payment.modal.error_checkout"));
+        paymentContinueBtn.disabled = false;
+        paymentContinueBtn.textContent = t("payment.modal.continue");
+      }
+    });
+  }
+  if (paymentCopyLicenseBtn && paymentLicenseOutput) {
+    paymentCopyLicenseBtn.addEventListener("click", () => {
+      const blob = paymentLicenseOutput.value.trim();
+      if (!blob) return;
+      void copyWithFeedback(blob, paymentCopyLicenseBtn);
+    });
+  }
+  if (paymentUseLicenseBtn && paymentLicenseOutput) {
+    paymentUseLicenseBtn.addEventListener("click", () => {
+      const blob = paymentLicenseOutput.value.trim();
+      if (!blob) return;
+      if (licenseSection) {
+        licenseSection.hidden = false;
+      }
+      if (licenseInput) {
+        licenseInput.value = blob;
+        licenseInput.dispatchEvent(new Event("input"));
+      }
+      closePaymentModal();
+    });
+  }
 
   let currentCapabilities: Capabilities = { ...DEFAULT_CAPABILITIES };
   let currentTtlSecs: number | undefined;
@@ -2406,6 +2918,10 @@ function initSendView(client: RelayClient): void {
     updateTextCounter();
     renderMultifileNotice();
     updateRelayStatusUI();
+    updateUpgradeBanner();
+    if (paymentModal && !paymentModal.classList.contains("hidden")) {
+      renderPaymentTiers();
+    }
   });
 
   if (licenseInput && ttlSection && ttlSelector) {
@@ -2416,6 +2932,7 @@ function initSendView(client: RelayClient): void {
         ttlSelector.value = "";
         currentTtlSecs = undefined;
       }
+      updateUpgradeBanner();
     });
     ttlSelector.addEventListener("change", () => {
       const parsed = Number.parseInt(ttlSelector.value, 10);
@@ -2427,10 +2944,21 @@ function initSendView(client: RelayClient): void {
     setRelayReachable(reachable);
   }).then((caps) => {
     currentCapabilities = caps;
+    const paymentActive = Boolean(caps.payment_enabled && caps.payment_url);
     const showLicense =
-      caps.require_license || caps.licensed_max_ttl_secs > caps.free_max_ttl_secs;
+      caps.require_license ||
+      caps.licensed_max_ttl_secs > caps.free_max_ttl_secs ||
+      paymentActive;
     if (licenseSection) {
       licenseSection.hidden = !showLicense;
+    }
+    if (headerUpgradeBtn) {
+      if (paymentActive) show(headerUpgradeBtn);
+      else hide(headerUpgradeBtn);
+    }
+    if (buyLicenseBtn) {
+      if (paymentActive) show(buyLicenseBtn);
+      else hide(buyLicenseBtn);
     }
     refreshLicensePlaceholders();
     if (tabAdmin) {
@@ -2439,6 +2967,42 @@ function initSendView(client: RelayClient): void {
       } else {
         hide(tabAdmin);
       }
+    }
+    if (paymentActive && caps.payment_url && isSameOriginPaymentPath(caps.payment_url)) {
+      const paymentPath = caps.payment_url;
+      void client
+        .getPaymentTiers(paymentPath)
+        .then((data) => {
+          paymentTiers = data.tiers;
+          updateUpgradeBanner();
+        })
+        .catch(() => {
+          // Non-fatal: tiers will be fetched on demand when user opens modal.
+        });
+      if (pendingBuyClaim) {
+        const claim = pendingBuyClaim;
+        pendingBuyClaim = null;
+        openPaymentClaimFlow(claim, paymentPath);
+      }
+    } else {
+      pendingBuyClaim = null;
+    }
+    updateUpgradeBanner();
+  });
+
+  window.addEventListener("hashchange", () => {
+    const claim = parseBuyClaimFragment(location.hash);
+    if (!claim) return;
+    history.replaceState(null, "", location.pathname || "/");
+    const paymentPath = currentCapabilities.payment_url;
+    if (
+      currentCapabilities.payment_enabled &&
+      paymentPath &&
+      isSameOriginPaymentPath(paymentPath)
+    ) {
+      openPaymentClaimFlow(claim, paymentPath);
+    } else {
+      pendingBuyClaim = claim;
     }
   });
 
@@ -2695,6 +3259,7 @@ function initSendView(client: RelayClient): void {
 
   if (tabAdmin && adminView) {
     tabAdmin.addEventListener("click", async () => {
+      closePaymentModal();
       leaveSpaReceiveView();
       if (receiveLinkInput) receiveLinkInput.value = "";
       stopExpiryCountdown();
@@ -2883,6 +3448,7 @@ function initSendView(client: RelayClient): void {
   });
 
   tabReceive.addEventListener("click", () => {
+    closePaymentModal();
     leaveSpaReceiveView();
     stopExpiryCountdown();
     clearAdminToken();
@@ -3054,6 +3620,7 @@ function initSendView(client: RelayClient): void {
       if (textModeSection) show(textModeSection);
       updateTextCounter();
       sendBtn.disabled = false;
+      updateUpgradeBanner();
     } else {
       if (textModeSection) hide(textModeSection);
       show(dropZone);
@@ -3153,6 +3720,7 @@ function initSendView(client: RelayClient): void {
         hide(fileListEl);
       }
       sendBtn.disabled = true;
+      updateUpgradeBanner();
       return;
     }
     if (selectedFiles.length === 1) {
@@ -3165,6 +3733,7 @@ function initSendView(client: RelayClient): void {
         hide(fileListEl);
       }
       sendBtn.disabled = false;
+      updateUpgradeBanner();
       return;
     }
     // 2+ files: hide single #file-chip, render #file-list
@@ -3253,6 +3822,7 @@ function initSendView(client: RelayClient): void {
       show(fileListEl);
     }
     sendBtn.disabled = false;
+    updateUpgradeBanner();
   };
 
   const setSelectedFiles = (
@@ -4680,7 +5250,14 @@ export function bootstrap(): void {
   if (location.pathname.startsWith("/d/")) {
     initReceiveView(client);
   } else {
-    initSendView(client);
+    let initialBuyClaim: BuyClaimFragment | null = null;
+    if (location.hash) {
+      initialBuyClaim = parseBuyClaimFragment(location.hash);
+      if (initialBuyClaim) {
+        history.replaceState(null, "", location.pathname || "/");
+      }
+    }
+    initSendView(client, initialBuyClaim);
   }
 }
 

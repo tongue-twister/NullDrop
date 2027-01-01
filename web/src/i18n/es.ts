@@ -283,4 +283,30 @@ export const es: Record<MessageKey, string> = {
   "admin.auth.label": "Token de administrador",
   "admin.auth.unlock": "Desbloquear",
   "admin.auth.lock": "Bloquear / Borrar token",
+
+  "payment.header_btn": "Mejorar",
+  "payment.buy_license_btn": "Comprar licencia",
+  "payment.upgrade_btn": "Comprar licencia",
+  "payment.upgrade_banner_fit":
+    "Los archivos seleccionados ({size}) superan el límite gratuito ({limit}). Desbloquea {tier} ({price}) para este envío.",
+  "payment.upgrade_banner_generic":
+    "Los archivos seleccionados ({size}) superan el límite gratuito ({limit}). Compra una licencia de un solo uso para ampliar el límite.",
+  "payment.modal.title": "Comprar licencia de un solo uso",
+  "payment.modal.subtitle":
+    "Sin cuenta ni correo electrónico. Cada licencia desbloquea un envío cifrado más grande o con mayor retención.",
+  "payment.modal.close_aria": "Cerrar",
+  "payment.modal.tier_meta": "Hasta {size}, {days} días de retención",
+  "payment.modal.continue": "Continuar al pago",
+  "payment.modal.creating": "Creando factura...",
+  "payment.modal.waiting": "Esperando confirmación del pago...",
+  "payment.modal.open_checkout": "Abrir página de pago",
+  "payment.modal.cancel": "Cancelar",
+  "payment.modal.ready_title":
+    "Pago confirmado. Tu licencia de un solo uso está lista.",
+  "payment.modal.use_license": "Usar esta licencia",
+  "payment.modal.copy_license": "Copiar licencia",
+  "payment.modal.error_load": "No se pudieron cargar los planes. Inténtalo de nuevo.",
+  "payment.modal.error_checkout": "No se pudo iniciar el pago. Inténtalo de nuevo.",
+  "payment.modal.error_expired": "Este pedido de pago ha caducado.",
+  "payment.modal.error_poll": "No se pudo verificar el estado del pago. Inténtalo de nuevo.",
 };
