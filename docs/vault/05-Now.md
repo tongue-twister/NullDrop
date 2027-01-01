@@ -1,13 +1,14 @@
 ---
 title: NullDrop — Current State (Now)
 updated: 2027-01-01
-baseline: v2.6.1
+baseline: v2.6.1 (1abfdff + packaging bump)
 ---
 
 # Now
 
 ## Shipped
-- **`v2.6.1` (Live-testing hotfix):** Fixed `NULLDROP_PAYMENT_URL` loading + `--payment-url` flag in `load_config_with_file()` / `nulldrop relay serve` / `nulldrop start` (`crates/relay`, `crates/cli`); added zero-JS strict-CSP standalone `GET /buy`, `POST /buy/checkout-form`, and copyable `ndl1.` demo settlement page (`crates/vending`).
+- **`v2.6.1` packaging bump:** Updated Scoop, Winget 1.9.0, AUR manifests (`packaging/`), `README.md`, and `docs/INSTALL.md` to `v2.6.1` with verified `SHA256SUMS.txt` hashes.
+- **`v2.6.1` (`1abfdff`, Live-testing hotfix):** Fixed `NULLDROP_PAYMENT_URL` loading + `--payment-url` flag in `load_config_with_file()` / `nulldrop relay serve` / `nulldrop start` (`crates/relay`, `crates/cli`); added zero-JS strict-CSP standalone `GET /buy`, `POST /buy/checkout-form`, and copyable `ndl1.` demo settlement page (`crates/vending`).
 - **`v2.6.0` (`a95ed66`, Phase 24 — Integrated Automated Payments & License Vending):**
   - Isolated `crates/vending` (`nulldrop vending serve`) with BTCPay Server Greenfield API + verify-before-parse HMAC webhooks, loopback-only `demo` provider, `vending.db` (`0600`, 50k order cap, 24h auto-purge), fail-closed rate limiter, and zero new third-party crates.
   - Relay `NULLDROP_PAYMENT_URL` + `/v1/capabilities` (`payment_enabled`, `payment_url`); Windows NTFS retry in `save_relay_file`.
@@ -19,9 +20,9 @@ baseline: v2.6.1
 - None.
 
 ## Next 3 Priorities
-1. **Bump `packaging/` & Docs to `v2.6.1`:** Update Scoop, Winget, AUR manifests and `README.md`/`docs/INSTALL.md` with verified `v2.6.1` `SHA256SUMS.txt` hashes once GitHub Release publishes.
-2. **Upstream Package Manager Submissions:** Submit Winget PR (`microsoft/winget-pkgs`) and AUR `nulldrop-bin` package from `packaging/`.
-3. **`nulldrop.com` Hosted Launch & BTCPay Live Deployment:** Provision VPS + BTCPay Server + `nulldrop vending serve` (see [[private/hosted-nulldrop-com|private notes]]).
+1. **Upstream Package Manager Submissions:** Submit `v2.6.1` Winget PR (`microsoft/winget-pkgs`) and AUR `nulldrop-bin` package from `packaging/`.
+2. **`nulldrop.com` Hosted Launch & BTCPay Live Deployment:** Provision VPS + BTCPay Server + `nulldrop vending serve` (see [[private/hosted-nulldrop-com|private notes]]).
+3. **Plan Next Feature Roadmap (`v2.7.0+`):** Scope next milestone with `nulldrop-advisor`.
 
 ## Links
 - [[00-Index|Vault Index]] | [[04-Gotchas/Engineering-Gotchas|Gotchas]]
