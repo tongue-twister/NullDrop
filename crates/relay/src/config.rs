@@ -423,6 +423,7 @@ pub struct RelayFlagOverrides {
     pub license_pubkey: Option<String>,
     pub require_license: bool,
     pub licensed_max_ttl_secs: Option<u64>,
+    pub payment_url: Option<String>,
 }
 
 pub fn relay_config_file_path(data_dir: &Path) -> PathBuf {
@@ -652,6 +653,12 @@ pub fn load_config_with_file(
         }
         cfg.licensed_max_ttl_secs = v;
     }
+    if let Ok(v) = env::var("NULLDROP_PAYMENT_URL") {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            cfg.payment_url = Some(trimmed.trim_end_matches('/').to_string());
+        }
+    }
 
     // 3. CLI flag overrides (highest precedence)
     if let Some(ref b) = overrides.bind {
@@ -680,6 +687,12 @@ pub fn load_config_with_file(
     }
     if let Some(v) = overrides.licensed_max_ttl_secs {
         cfg.licensed_max_ttl_secs = v;
+    }
+    if let Some(ref url) = overrides.payment_url {
+        let trimmed = url.trim();
+        if !trimmed.is_empty() {
+            cfg.payment_url = Some(trimmed.trim_end_matches('/').to_string());
+        }
     }
 
     cfg.validate()?;
@@ -852,5 +865,42 @@ mod tests {
                 "expected validate_payment_url({bad:?}) to fail"
             );
         }
+    }
+
+    #[test]
+    fn load_config_with_file_loads_and_validates_payment_url_from_env_and_override() {
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        // 1. CLI override takes precedence and normalizes trailing slash
+        let overrides = RelayFlagOverrides {
+            payment_url: Some("http://127.0.0.1:8090/buy/".to_string()),
+            ..RelayFlagOverrides::default()
+        };
+        let cfg = load_config_with_file(dir.path(), &overrides).expect("valid override");
+        assert_eq!(
+            cfg.payment_url.as_deref(),
+            Some("http://127.0.0.1:8090/buy")
+        );
+
+        // 2. Invalid payment_url override is rejected by validate_payment_url
+        let bad_overrides = RelayFlagOverrides {
+            payment_url: Some("javascript:alert(1)".to_string()),
+            ..RelayFlagOverrides::default()
+        };
+        assert!(load_config_with_file(dir.path(), &bad_overrides).is_err());
+
+        // 3. NULLDROP_PAYMENT_URL env var is loaded when CLI override is None
+        //    (safe in unit test: restore immediately after)
+        let prev = env::var("NULLDROP_PAYMENT_URL").ok();
+        env::set_var("NULLDROP_PAYMENT_URL", "/buy/");
+        let env_cfg = load_config_with_file(dir.path(), &RelayFlagOverrides::default());
+        match prev {
+            Some(v) => env::set_var("NULLDROP_PAYMENT_URL", v),
+            None => env::remove_var("NULLDROP_PAYMENT_URL"),
+        }
+        assert_eq!(
+            env_cfg.expect("env valid").payment_url.as_deref(),
+            Some("/buy")
+        );
     }
 }

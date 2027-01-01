@@ -312,6 +312,29 @@ impl VendingStore {
         }))
     }
 
+    /// Return the minted license blob for a settled demo order (demo mode only).
+    pub fn get_demo_license_blob(
+        &self,
+        invoice_id: &str,
+        now_unix: i64,
+    ) -> Result<Option<Zeroizing<String>>, StoreError> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let row: Option<(Option<String>, i64)> = conn
+            .query_row(
+                "SELECT license_blob, expires_at FROM orders WHERE invoice_id = ?1",
+                params![invoice_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(row.and_then(|(blob, exp)| {
+            if exp > now_unix {
+                blob.map(Zeroizing::new)
+            } else {
+                None
+            }
+        }))
+    }
+
     pub fn sweep_expired(&self, now_unix: i64) -> Result<usize, StoreError> {
         let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;

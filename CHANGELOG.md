@@ -5,6 +5,28 @@ All notable changes to NullDrop are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.1] - 2027-01-01
+
+### Fixed
+- **Single-binary `NULLDROP_PAYMENT_URL` & `--payment-url` (`crates/relay`, `crates/cli`):**
+  - `load_config_with_file()` (used by `nulldrop relay serve` and `nulldrop start`)
+    now reads `NULLDROP_PAYMENT_URL` from the environment and accepts the new
+    `--payment-url <URL>` CLI flag (also forwarded by `nulldrop start --background`).
+- **Standalone zero-JS `/buy` checkout landing page (`crates/vending`):**
+  - Added `GET /buy` (and `/buy/`) rendering a zero-JS, strict-CSP
+    (`script-src 'none'; style-src 'none'`) HTML tier selector, plus
+    `POST /buy/checkout-form` (rate-limited, 4 KiB body cap, 10s timeout)
+    returning `303 See Other` to `/buy/demo-checkout/<id>` (demo) or the
+    validated BTCPay `checkout_url` (btcpay).
+  - Updated `POST /buy/demo-settle/<id>` to render the minted single-use
+    `ndl1.` license blob in a readonly `<textarea>` with a link back to
+    `public_url` so standalone local demo users can copy/paste the license
+    without a reverse proxy.
+- **Windows NTFS atomic save retry (`crates/relay`):**
+  - Retries transient `PermissionDenied` (`os error 5`) in `save_relay_file`
+    on Windows with bounded backoff.
+- No new dependencies; `Cargo.lock` workspace version bump only (`2.6.0 -> 2.6.1`).
+
 ## [2.6.0] - 2027-01-01
 
 ### Added

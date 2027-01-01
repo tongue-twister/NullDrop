@@ -176,6 +176,7 @@ pub struct RelayOverrides {
     pub license_pubkey: Option<String>,
     pub require_license: bool,
     pub licensed_max_ttl_secs: Option<u64>,
+    pub payment_url: Option<String>,
 }
 
 fn load_relay_config(
@@ -201,6 +202,7 @@ fn load_relay_config(
         license_pubkey: overrides.license_pubkey.clone(),
         require_license: overrides.require_license,
         licensed_max_ttl_secs: overrides.licensed_max_ttl_secs,
+        payment_url: overrides.payment_url.clone(),
     };
     load_config_with_file(data_dir, &flag_overrides).map_err(|e| e.to_string())
 }
@@ -413,6 +415,9 @@ fn run_start_background(
     }
     if overrides.require_license {
         cmd.arg("--require-license");
+    }
+    if let Some(ref url) = overrides.payment_url {
+        cmd.args(["--payment-url", url]);
     }
     if let Some(v) = overrides.licensed_max_ttl_secs {
         cmd.args(["--licensed-max-ttl-secs", &v.to_string()]);

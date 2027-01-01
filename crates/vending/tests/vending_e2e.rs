@@ -530,3 +530,111 @@ fn rate_limiter_fails_closed_at_max_tracked_keys() {
         "new IP at capacity must fail closed instead of clearing table"
     );
 }
+
+#[tokio::test]
+async fn standalone_buy_landing_form_checkout_and_demo_settle_renders_valid_license() {
+    let dir = TempDir::new().expect("tempdir");
+    let (priv_der, pubkey) = generate_keypair().expect("keygen");
+    let priv_pem = der_to_pem("PRIVATE KEY", &priv_der);
+    let priv_path = dir.path().join("privkey.pem");
+    fs::write(&priv_path, priv_pem.as_bytes()).expect("write privkey");
+
+    let cfg = VendingConfig {
+        bind: "127.0.0.1:8090".to_string(),
+        data_dir: dir.path().to_path_buf(),
+        privkey_path: priv_path,
+        provider: ProviderKind::Demo,
+        public_url: "http://127.0.0.1:8080".to_string(),
+        tiers: default_tiers(),
+        order_ttl_secs: 3600,
+        trust_proxy: false,
+        btcpay_url: None,
+        btcpay_store_id: None,
+        btcpay_api_key: None,
+        btcpay_webhook_secret: None,
+    };
+    let state = nulldrop_vending::build_state(cfg).expect("build_state");
+    let app = build_router(state);
+
+    // 1. GET /buy returns 200 HTML with all 4 tiers and strict CSP (no inline JS/CSS)
+    let landing = app
+        .clone()
+        .oneshot(Request::builder().uri("/buy").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(landing.status(), StatusCode::OK);
+    let csp = landing
+        .headers()
+        .get(header::CONTENT_SECURITY_POLICY)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(csp.contains("script-src 'none'"));
+    assert!(csp.contains("style-src 'none'"));
+    let landing_html = String::from_utf8(
+        axum::body::to_bytes(landing.into_body(), 1024 * 1024)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    for label in ["Plus", "Pro", "Vault", "Enterprise"] {
+        assert!(landing_html.contains(label), "missing tier {label}");
+    }
+
+    // 2. POST /buy/checkout-form creates order and returns 303 to /buy/demo-checkout/<id>
+    let form_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/buy/checkout-form")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from("tier=plus"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(form_resp.status(), StatusCode::SEE_OTHER);
+    let loc = form_resp
+        .headers()
+        .get(header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let inv_id = loc
+        .strip_prefix("/buy/demo-checkout/")
+        .expect("redirect to demo-checkout");
+
+    // 3. POST /buy/demo-settle/<id> renders HTML containing a valid verifiable ndl1. license
+    let settle_resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/buy/demo-settle/{inv_id}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(settle_resp.status(), StatusCode::OK);
+    let settle_html = String::from_utf8(
+        axum::body::to_bytes(settle_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    let start = settle_html
+        .find("ndl1.")
+        .expect("settled HTML must contain ndl1. license");
+    let end = settle_html[start..]
+        .find("</textarea>")
+        .expect("license inside textarea");
+    let blob = &settle_html[start..start + end];
+    let now_u64 = u64::try_from(OffsetDateTime::now_utc().unix_timestamp()).unwrap();
+    let verified = verify_blob(blob, &pubkey, now_u64).expect("rendered license must verify");
+    assert_eq!(verified.tier, "plus");
+    assert_eq!(verified.max_uses, 1);
+}

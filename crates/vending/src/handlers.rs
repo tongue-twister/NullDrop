@@ -30,6 +30,7 @@ use crate::store::{
 };
 
 const MAX_BODY_BYTES: usize = 64 * 1024; // 64 KiB
+const MAX_FORM_BODY_BYTES: usize = 4 * 1024; // 4 KiB
 const BODY_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const CLAIM_SECRET_BYTES: usize = 32;
 
@@ -170,8 +171,11 @@ async fn security_headers_middleware(req: Request<Body>, next: Next) -> Response
 
 pub fn build_router(state: VendingState) -> Router {
     let mut router = Router::new()
+        .route("/buy", get(get_buy_landing))
+        .route("/buy/", get(get_buy_landing))
         .route("/buy/tiers", get(get_tiers))
         .route("/buy/checkout", post(post_checkout))
+        .route("/buy/checkout-form", post(post_checkout_form))
         .route("/buy/orders/:invoice_id", get(get_order));
 
     if state.provider.is_demo() {
@@ -185,6 +189,275 @@ pub fn build_router(state: VendingState) -> Router {
     router
         .layer(middleware::from_fn(security_headers_middleware))
         .with_state(state)
+}
+
+fn html_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn format_price_display(price_cents: u64, currency: &str) -> String {
+    let whole = price_cents / 100;
+    let rem = price_cents % 100;
+    let amount = if rem == 0 {
+        format!("{whole}")
+    } else {
+        format!("{whole}.{rem:02}")
+    };
+    match currency.trim().to_ascii_uppercase().as_str() {
+        "EUR" => format!("€{amount}"),
+        "USD" => format!("${amount}"),
+        "GBP" => format!("£{amount}"),
+        cur => format!("{amount} {cur}"),
+    }
+}
+
+fn format_size_display(bytes: u64) -> String {
+    const GIB: u64 = 1024 * 1024 * 1024;
+    const MIB: u64 = 1024 * 1024;
+    if bytes >= GIB && bytes % GIB == 0 {
+        format!("{} GiB", bytes / GIB)
+    } else if bytes >= GIB {
+        format!("{:.1} GiB", bytes as f64 / GIB as f64)
+    } else if bytes >= MIB {
+        format!("{} MiB", bytes / MIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+async fn get_buy_landing(State(state): State<VendingState>) -> Response {
+    let mut items = String::new();
+    for tier in &state.config.tiers {
+        let id = html_escape(&tier.id);
+        let label = html_escape(&tier.label);
+        let price = html_escape(&format_price_display(tier.price_cents, &tier.currency));
+        let size = format_size_display(tier.max_drop_bytes);
+        let days = (tier.max_ttl_secs / 86_400).max(1);
+        let valid_days = tier.valid_days;
+        items.push_str(&format!(
+            "<li><h2>{label} — {price}</h2>\
+             <p>Up to {size}, {days}d drop retention, license valid for {valid_days}d (single-use).</p>\
+             <form method=\"POST\" action=\"/buy/checkout-form\">\
+             <input type=\"hidden\" name=\"tier\" value=\"{id}\">\
+             <button type=\"submit\">Buy {label} ({price})</button>\
+             </form></li>"
+        ));
+    }
+    let back_url = html_escape(&state.config.public_url);
+    let mode_note = if state.provider.is_demo() {
+        "<p><strong>Local demo mode (loopback only).</strong> No real payment is collected.</p>"
+    } else {
+        "<p>No account or email required. Each license unlocks one larger or longer-lived encrypted drop.</p>"
+    };
+    let html = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+         <title>NullDrop — Buy a single-use license</title></head>\
+         <body><main><h1>NullDrop — Buy a single-use license</h1>\
+         {mode_note}<ul>{items}</ul>\
+         <p><a href=\"{back_url}\">Back to NullDrop</a></p></main></body></html>"
+    );
+    (StatusCode::OK, Html(html)).into_response()
+}
+
+struct CreatedOrderInfo {
+    invoice_id: String,
+    claim_secret_b64: Zeroizing<String>,
+    checkout_url: String,
+    expires_at: i64,
+}
+
+async fn create_order_for_tier(
+    state: &VendingState,
+    tier: &PaymentTier,
+    now: i64,
+) -> Result<CreatedOrderInfo, Response> {
+    let mut claim_secret_bytes = Zeroizing::new([0u8; CLAIM_SECRET_BYTES]);
+    if SystemRandom::new()
+        .fill(claim_secret_bytes.as_mut())
+        .is_err()
+    {
+        return Err(err_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL_ERROR",
+            "CSPRNG failure",
+        ));
+    }
+    let claim_secret_b64 = Zeroizing::new(URL_SAFE_NO_PAD.encode(*claim_secret_bytes));
+    let claim_hash = hash_claim_secret(&*claim_secret_bytes);
+
+    let provider = Arc::clone(&state.provider);
+    let public_url = state.config.public_url.clone();
+    let tier_for_call = tier.clone();
+    let secret_for_call = claim_secret_b64.clone();
+
+    let created = match tokio::task::spawn_blocking(move || {
+        provider.create_invoice(&tier_for_call, &public_url, &secret_for_call)
+    })
+    .await
+    {
+        Ok(Ok(inv)) => inv,
+        Ok(Err(ProviderError::InvalidCheckoutUrl)) => {
+            tracing::warn!("provider returned invalid checkout URL");
+            return Err(err_json(
+                StatusCode::BAD_GATEWAY,
+                "PROVIDER_ERROR",
+                "payment provider returned invalid checkout URL",
+            ));
+        }
+        Ok(Err(_)) | Err(_) => {
+            tracing::warn!("failed to create invoice with payment provider");
+            return Err(err_json(
+                StatusCode::BAD_GATEWAY,
+                "PROVIDER_ERROR",
+                "failed to create payment invoice",
+            ));
+        }
+    };
+
+    let expires_at =
+        now.saturating_add(i64::try_from(state.config.order_ttl_secs).unwrap_or(86_400));
+    let new_order = NewOrder {
+        invoice_id: created.invoice_id.clone(),
+        tier: tier.id.clone(),
+        max_drop_bytes: tier.max_drop_bytes,
+        max_ttl_secs: tier.max_ttl_secs,
+        valid_days: tier.valid_days,
+        claim_hash,
+        created_at: now,
+        expires_at,
+    };
+
+    match state.store.create_order(&new_order) {
+        Ok(()) => {}
+        Err(StoreError::CapacityExceeded) => {
+            return Err(err_json(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "SERVICE_UNAVAILABLE",
+                "vending order capacity reached; try again later",
+            ));
+        }
+        Err(_) => {
+            return Err(err_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL_ERROR",
+                "failed to store order",
+            ));
+        }
+    }
+
+    tracing::info!(tier = %tier.id, "vending order created");
+    Ok(CreatedOrderInfo {
+        invoice_id: created.invoice_id,
+        claim_secret_b64,
+        checkout_url: created.checkout_url,
+        expires_at,
+    })
+}
+
+async fn post_checkout_form(
+    State(state): State<VendingState>,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let now = now_unix();
+    let peer_ip = extract_peer_ip(&headers, connect_info.as_ref(), state.config.trust_proxy);
+    if let Err(retry_after) = state
+        .rate_limiter
+        .check(VendingBucket::Checkout, peer_ip, now)
+    {
+        let mut resp = err_json(
+            StatusCode::TOO_MANY_REQUESTS,
+            "RATE_LIMITED",
+            "too many checkout requests; try again shortly",
+        );
+        if let Ok(val) = HeaderValue::from_str(&retry_after.to_string()) {
+            resp.headers_mut().insert(header::RETRY_AFTER, val);
+        }
+        return resp;
+    }
+
+    let bytes = match tokio::time::timeout(
+        BODY_READ_TIMEOUT,
+        axum::body::to_bytes(body, MAX_FORM_BODY_BYTES),
+    )
+    .await
+    {
+        Ok(Ok(b)) => b,
+        Ok(Err(_)) => {
+            return err_json(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "PAYLOAD_TOO_LARGE",
+                "form body exceeds 4 KiB limit",
+            );
+        }
+        Err(_) => {
+            return err_json(
+                StatusCode::REQUEST_TIMEOUT,
+                "REQUEST_TIMEOUT",
+                "request body read timed out",
+            );
+        }
+    };
+
+    let form_str = match std::str::from_utf8(&bytes) {
+        Ok(s) => s,
+        Err(_) => {
+            return err_json(
+                StatusCode::BAD_REQUEST,
+                "BAD_REQUEST",
+                "invalid UTF-8 form body",
+            );
+        }
+    };
+    let tier_id = form_str
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(k, _)| *k == "tier")
+        .map(|(_, v)| v.trim())
+        .unwrap_or("");
+
+    let Some(tier) = state.config.find_tier(tier_id).cloned() else {
+        return err_json(
+            StatusCode::BAD_REQUEST,
+            "UNKNOWN_TIER",
+            "requested payment tier does not exist",
+        );
+    };
+
+    let created = match create_order_for_tier(&state, &tier, now).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+
+    let location = if state.provider.is_demo() {
+        format!("/buy/demo-checkout/{}", created.invoice_id)
+    } else {
+        created.checkout_url
+    };
+    let Ok(loc_val) = HeaderValue::from_str(&location) else {
+        return err_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL_ERROR",
+            "invalid redirect location",
+        );
+    };
+
+    let mut resp = StatusCode::SEE_OTHER.into_response();
+    resp.headers_mut().insert(header::LOCATION, loc_val);
+    resp
 }
 
 #[derive(Serialize)]
@@ -278,87 +551,16 @@ async fn post_checkout(
         );
     };
 
-    let mut claim_secret_bytes = Zeroizing::new([0u8; CLAIM_SECRET_BYTES]);
-    if SystemRandom::new()
-        .fill(claim_secret_bytes.as_mut())
-        .is_err()
-    {
-        return err_json(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "INTERNAL_ERROR",
-            "CSPRNG failure",
-        );
-    }
-    let claim_secret_b64 = Zeroizing::new(URL_SAFE_NO_PAD.encode(*claim_secret_bytes));
-    let claim_hash = hash_claim_secret(&*claim_secret_bytes);
-
-    let provider = Arc::clone(&state.provider);
-    let public_url = state.config.public_url.clone();
-    let tier_for_call = tier.clone();
-    let secret_for_call = claim_secret_b64.clone();
-
-    let created = match tokio::task::spawn_blocking(move || {
-        provider.create_invoice(&tier_for_call, &public_url, &secret_for_call)
-    })
-    .await
-    {
-        Ok(Ok(inv)) => inv,
-        Ok(Err(ProviderError::InvalidCheckoutUrl)) => {
-            tracing::warn!("provider returned invalid checkout URL");
-            return err_json(
-                StatusCode::BAD_GATEWAY,
-                "PROVIDER_ERROR",
-                "payment provider returned invalid checkout URL",
-            );
-        }
-        Ok(Err(_)) | Err(_) => {
-            tracing::warn!("failed to create invoice with payment provider");
-            return err_json(
-                StatusCode::BAD_GATEWAY,
-                "PROVIDER_ERROR",
-                "failed to create payment invoice",
-            );
-        }
+    let created = match create_order_for_tier(&state, &tier, now).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
     };
-
-    let expires_at =
-        now.saturating_add(i64::try_from(state.config.order_ttl_secs).unwrap_or(86_400));
-    let new_order = NewOrder {
-        invoice_id: created.invoice_id.clone(),
-        tier: tier.id.clone(),
-        max_drop_bytes: tier.max_drop_bytes,
-        max_ttl_secs: tier.max_ttl_secs,
-        valid_days: tier.valid_days,
-        claim_hash,
-        created_at: now,
-        expires_at,
-    };
-
-    match state.store.create_order(&new_order) {
-        Ok(()) => {}
-        Err(StoreError::CapacityExceeded) => {
-            return err_json(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "SERVICE_UNAVAILABLE",
-                "vending order capacity reached; try again later",
-            );
-        }
-        Err(_) => {
-            return err_json(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "INTERNAL_ERROR",
-                "failed to store order",
-            );
-        }
-    }
-
-    tracing::info!(tier = %tier.id, "vending order created");
 
     ok_json(CheckoutResponse {
         invoice_id: created.invoice_id,
-        claim_secret: (*claim_secret_b64).clone(),
+        claim_secret: (*created.claim_secret_b64).clone(),
         checkout_url: created.checkout_url,
-        expires_at: format_rfc3339(expires_at),
+        expires_at: format_rfc3339(created.expires_at),
     })
 }
 
@@ -582,7 +784,29 @@ async fn post_demo_settle(
             mint_license_for_order(privkey_der.as_slice(), meta)
         }) {
         Ok(SettleOutcome::SettledNow | SettleOutcome::AlreadyPaid) => {
-            let html = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>NullDrop Demo Settled</title></head><body><h1>Payment Settled</h1><p>Single-use license minted. Return to NullDrop to claim it.</p></body></html>";
+            let blob = state
+                .store
+                .get_demo_license_blob(&invoice_id, now)
+                .ok()
+                .flatten();
+            let back_url = html_escape(&state.config.public_url);
+            let license_section = match blob {
+                Some(b) => {
+                    let escaped = html_escape(b.as_str());
+                    format!(
+                        "<p>Copy this single-use license code and paste it into NullDrop:</p>\
+                         <textarea readonly rows=\"4\" cols=\"80\">{escaped}</textarea>"
+                    )
+                }
+                None => "<p>Return to NullDrop to claim your license.</p>".to_string(),
+            };
+            let html = format!(
+                "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+                 <title>NullDrop Demo Settled</title></head>\
+                 <body><main><h1>Payment Settled</h1>\
+                 {license_section}\
+                 <p><a href=\"{back_url}\">Return to NullDrop</a></p></main></body></html>"
+            );
             (StatusCode::OK, Html(html)).into_response()
         }
         Ok(SettleOutcome::NotFound) => {

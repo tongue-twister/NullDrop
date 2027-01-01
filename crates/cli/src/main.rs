@@ -188,6 +188,9 @@ enum Command {
         /// Hard upper cap on licensed unclaimed TTL in seconds (overrides NULLDROP_LICENSED_MAX_TTL_SECS)
         #[arg(long)]
         licensed_max_ttl_secs: Option<u64>,
+        /// Payment / license vending URL advertised in /v1/capabilities (overrides NULLDROP_PAYMENT_URL)
+        #[arg(long)]
+        payment_url: Option<String>,
     },
     /// Show status of a background relay
     Status {
@@ -411,6 +414,9 @@ enum RelayCommand {
         /// Hard upper cap on licensed unclaimed TTL in seconds (overrides NULLDROP_LICENSED_MAX_TTL_SECS)
         #[arg(long)]
         licensed_max_ttl_secs: Option<u64>,
+        /// Payment / license vending URL advertised in /v1/capabilities (overrides NULLDROP_PAYMENT_URL)
+        #[arg(long)]
+        payment_url: Option<String>,
         /// Internal flag: create a new session on Unix when spawned by `start --background`
         #[arg(long, hide = true)]
         detached: bool,
@@ -448,6 +454,7 @@ fn main() -> ExitCode {
             license_pubkey,
             require_license,
             licensed_max_ttl_secs,
+            payment_url,
         }) => {
             return start::run_start(
                 start::RelayOverrides {
@@ -460,6 +467,7 @@ fn main() -> ExitCode {
                     license_pubkey,
                     require_license,
                     licensed_max_ttl_secs,
+                    payment_url,
                 },
                 no_browser,
                 portable,
@@ -480,6 +488,7 @@ fn main() -> ExitCode {
                     license_pubkey,
                     require_license,
                     licensed_max_ttl_secs,
+                    payment_url,
                     detached,
                 } => start::run_relay_serve(
                     start::RelayOverrides {
@@ -492,6 +501,7 @@ fn main() -> ExitCode {
                         license_pubkey,
                         require_license,
                         licensed_max_ttl_secs,
+                        payment_url,
                     },
                     detached,
                 ),
