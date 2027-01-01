@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
 
 PackageIdentifier: TongueTwister.NullDrop
-PackageVersion: 2.5.0
+PackageVersion: 2.6.0
 PackageLocale: en-US
 Publisher: tongue-twister
 PublisherUrl: https://github.com/tongue-twister
@@ -25,6 +25,6 @@ Tags:
   - security
   - tor
   - cli
-ReleaseNotesUrl: https://github.com/tongue-twister/NullDrop/releases/tag/v2.5.0
+ReleaseNotesUrl: https://github.com/tongue-twister/NullDrop/releases/tag/v2.6.0
 ManifestType: defaultLocale
 ManifestVersion: 1.9.0

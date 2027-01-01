@@ -48,8 +48,8 @@ Grab the latest binary from [GitHub Releases](https://github.com/tongue-twister/
 
 | Platform | Binary | Run |
 |---|---|---|
-| Windows x64 | `nulldrop-2.5.0-windows-x64.exe` | Double-click (or `.\nulldrop-2.5.0-windows-x64.exe`) |
-| Linux x64 | `nulldrop-2.5.0-linux-x64` | `chmod +x nulldrop-2.5.0-linux-x64 && ./nulldrop-2.5.0-linux-x64` |
+| Windows x64 | `nulldrop-2.6.0-windows-x64.exe` | Double-click (or `.\nulldrop-2.6.0-windows-x64.exe`) |
+| Linux x64 | `nulldrop-2.6.0-linux-x64` | `chmod +x nulldrop-2.6.0-linux-x64 && ./nulldrop-2.6.0-linux-x64` |
 
 ```powershell
 # Scoop (Windows)
@@ -98,17 +98,17 @@ docker compose --profile tor up -d      # publishes a Tor v3 .onion hidden servi
 ```sh
 # 1. Baseline SHA-256 check (works offline)
 sha256sum -c --ignore-missing SHA256SUMS.txt                     # Linux
-Get-FileHash nulldrop-2.5.0-windows-x64.exe -Algorithm SHA256    # Windows (PowerShell)
+Get-FileHash nulldrop-2.6.0-windows-x64.exe -Algorithm SHA256    # Windows (PowerShell)
 
 # 2. GitHub SLSA build provenance (recommended)
-gh attestation verify nulldrop-2.5.0-windows-x64.exe --repo tongue-twister/NullDrop
+gh attestation verify nulldrop-2.6.0-windows-x64.exe --repo tongue-twister/NullDrop
 
 # 3. Sigstore Cosign keyless bundle
 cosign verify-blob \
-  --bundle nulldrop-2.5.0-windows-x64.exe.sigstore.json \
+  --bundle nulldrop-2.6.0-windows-x64.exe.sigstore.json \
   --certificate-identity-regexp 'https://github\.com/tongue-twister/NullDrop/.*' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  nulldrop-2.5.0-windows-x64.exe
+  nulldrop-2.6.0-windows-x64.exe
 ```
 
 </details>
@@ -149,7 +149,8 @@ See [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) and [`SECURITY.md`](SECURITY.
 | [`docs/FAQ.md`](docs/FAQ.md) — Common questions & troubleshooting | [`docs/API.md`](docs/API.md) — Relay HTTP API & batch endpoints |
 | [`docs/HOSTED.md`](docs/HOSTED.md) — Production & `.onion` hosting | [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) — Adversaries A1–A4 |
 | [`docs/OPERATIONS.md`](docs/OPERATIONS.md) — Admin panel & licenses | [`docs/ABUSE.md`](docs/ABUSE.md) — PoW & rate-limit design |
-| [`SECURITY.md`](SECURITY.md) · [`CONTRIBUTING.md`](CONTRIBUTING.md) | [`docs/HARDENING.md`](docs/HARDENING.md) — Fuzzing & load benchmarks |
+| [`docs/PAYMENTS.md`](docs/PAYMENTS.md) — Automated license vending (BTCPay / demo) | [`docs/HARDENING.md`](docs/HARDENING.md) — Fuzzing & load benchmarks |
+| [`SECURITY.md`](SECURITY.md) · [`CONTRIBUTING.md`](CONTRIBUTING.md) | [`CHANGELOG.md`](CHANGELOG.md) — Release history |
 
 ## License
 
