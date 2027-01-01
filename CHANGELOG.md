@@ -5,6 +5,19 @@ All notable changes to NullDrop are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.2] - 2027-01-01
+
+### Changed
+- **Paper Manifest styling for standalone `/buy` pages (`crates/vending`):**
+  - Added static `GET /buy/styles.css` matching NullDrop's Light & Dark Paper
+    Manifest tokens (`style-src 'self'`, `script-src 'none'`, zero inline
+    styles) with the 3A Faceted Sealed Drop header, responsive 2-column tier
+    grid, styled demo checkout confirmation, and monospace `<textarea readonly>`
+    license output.
+- **Dependency & toolchain updates:**
+  - Updated `tokio` to `1.55.1` (`#6`) and `Dockerfile` builder image to
+    `rust:1.101.0-bookworm` (`#7`).
+
 ## [2.6.1] - 2027-01-01
 
 ### Fixed
