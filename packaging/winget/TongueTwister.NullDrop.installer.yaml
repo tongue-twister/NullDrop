@@ -1,14 +1,14 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json
 
 PackageIdentifier: TongueTwister.NullDrop
-PackageVersion: 2.6.0
+PackageVersion: 2.6.1
 InstallerType: portable
 Commands:
   - nulldrop
 ReleaseDate: 2027-01-01
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/tongue-twister/NullDrop/releases/download/v2.6.0/nulldrop-2.6.0-windows-x64.exe
-    InstallerSha256: EB0F0A35820C7F72000B0B120C0044DDEB142D0BFBBA4AD4AF77A109634DCCF8
+    InstallerUrl: https://github.com/tongue-twister/NullDrop/releases/download/v2.6.1/nulldrop-2.6.1-windows-x64.exe
+    InstallerSha256: F5A2E62B87F7DEEAB08FDEDE3EE807EBC1EEEA0677971310D6C48A54B0ECDFE7
 ManifestType: installer
 ManifestVersion: 1.9.0
