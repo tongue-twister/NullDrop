@@ -927,7 +927,7 @@ dependencies = [
 
 [[package]]
 name = "nulldrop-cli"
-version = "2.6.2"
+version = "2.6.3"
 dependencies = [
  "axum",
  "base64",
@@ -956,7 +956,7 @@ dependencies = [
 
 [[package]]
 name = "nulldrop-crypto"
-version = "2.6.2"
+version = "2.6.3"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -972,7 +972,7 @@ dependencies = [
 
 [[package]]
 name = "nulldrop-license"
-version = "2.6.2"
+version = "2.6.3"
 dependencies = [
  "base64",
  "getrandom 0.2.17",
@@ -986,14 +986,14 @@ dependencies = [
 
 [[package]]
 name = "nulldrop-loadtest"
-version = "2.6.2"
+version = "2.6.3"
 dependencies = [
  "clap",
 ]
 
 [[package]]
 name = "nulldrop-relay"
-version = "2.6.2"
+version = "2.6.3"
 dependencies = [
  "axum",
  "base64",
@@ -1021,7 +1021,7 @@ dependencies = [
 
 [[package]]
 name = "nulldrop-vending"
-version = "2.6.2"
+version = "2.6.3"
 dependencies = [
  "axum",
  "base64",

@@ -25,9 +25,11 @@ tags:
 - [[02-ADRs/ADR-006-WebCrypto-AES-GCM-Acceleration|ADR-006: WebCrypto AES-GCM Acceleration]] — Hybrid WASM framing + native `crypto.subtle` AES-256-GCM with automatic WASM fallback and KAT parity.
 - [[02-ADRs/ADR-007-Pipelined-CLI-Batching|ADR-007: Pipelined CLI Batching]] — Bounded 1-deep `std::thread::scope` + `sync_channel(1)` upload/download pipeline with zero new crates.
 - [[02-ADRs/ADR-008-Isolated-Payment-Vending|ADR-008: Isolated Payment Vending]] — Separate `crates/vending` daemon (`nulldrop vending serve`), zero new crates, BTCPay Greenfield + loopback demo, strict key/DB isolation.
+- [[02-ADRs/ADR-009-RFC9474-Blind-Quota-Credits|ADR-009: RFC 9474 Blind Quota Credits]] — Blind-signed fungible 1 GiB `ndc1.` credits (`RSABSSA-SHA384-PSS-Randomized`), monthly epoch keys, ephemeral `drop_credit_acks`, monotonic packs, explicit-click minting.
 
 ## 03 — Active Specs
 - [[03-Specs/README|Specs Index & Template]] — Spec authoring rules, lifecycle statuses, and active feature specs.
+- [[03-Specs/v2-7-0-blind-quota-credits|v2.7.0 RFC 9474 Blind Quota Credits Spec]] — Active Phase 25 spec (Step 0 `v2.6.3` PURB hotfix + Phase 25A blind-credit protocol + Phase 25B pure-TS Web & CLI UX).
 - [[03-Specs/v2-6-0-payments-vending|v2.6.0 Payments & License Vending Spec]] — Completed Phase 24 spec (`crates/vending`, relay `/v1/capabilities` advertisement, Paper Manifest payment modal + auto-fill across 7 languages, Docker `--profile payments`).
 - [[03-Specs/v2-5-0-brand-i18n-polish|v2.5.0 Brand Identity, 7-Language i18n & Polish Spec]] — Completed Phase 23 spec (3A Faceted Sealed Drop SVG + Windows `.exe` icon, 7 languages EN/ZH/HI/ES/FR/DE/HU, 5-word Diceware, fixed receipt/QR layout, README overhaul).
 - [[03-Specs/v2-4-0-web-ux-polish|v2.4.0 Web UI & UX Polish Spec]] — Completed Phase 22 spec (Paper Manifest UX polish, in-memory theme toggle, full-window D&D/paste, live ETA/WebCrypto badge, Copy CLI, local Receive-tab link opener).

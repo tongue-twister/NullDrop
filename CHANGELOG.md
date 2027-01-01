@@ -5,6 +5,27 @@ All notable changes to NullDrop are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.3] - 2027-01-01
+
+### Fixed
+- **PURB wire-size headroom on exact tier boundaries (`crates/vending`, `web/`):**
+  - Added `exact_purb_wire_v2()` in `crates/vending/src/config.rs` so default
+    paid tiers (`5 / 25 / 50 / 100 GiB`) include exact v2 PURB + 4 KiB metadata
+    headroom (`5_402_263_552`, `26_977_763_328`, `53_955_526_656`,
+    `107_911_053_312` bytes), ensuring an exact-boundary upload never trips
+    `413 DROP_TOO_LARGE`.
+  - Added `estimateV2WireBytes()` in `web/src/main.ts` so `#send-upgrade-banner`
+    and `recommendTierForSize()` compare estimated v2 PURB wire bytes against
+    relay/tier caps (staging an exact `100 MiB` file on a `100 MiB` free relay
+    now shows the upgrade banner immediately).
+  - Aligned `PaymentOrderData` in `web/src/api.ts` with optional `invoice_id`
+    and `expires_at` fields returned by `crates/vending`.
+- **Web header cleanup (`web/`):**
+  - Removed the redundant `#relay-status` host label and status pixel from the
+    header (`b31a57d`).
+- Zero new third-party crates; `Cargo.lock` contains only internal `nulldrop-*`
+  workspace bumps (`2.6.2 -> 2.6.3`).
+
 ## [2.6.2] - 2027-01-01
 
 ### Changed

@@ -1946,16 +1946,29 @@ describe("Integrated payments & license vending helpers (v2.6.0)", () => {
     );
   });
 
-  it("recommendTierForSize picks smallest fitting tier", () => {
+  it("estimateV2WireBytes matches exact PURB v2 wire sizes for 100 MiB and 5/25/50/100 GiB", () => {
+    const MIB = 1024 * 1024;
+    const GIB = 1024 * 1024 * 1024;
+    const wire100MiB = mainMod.estimateV2WireBytes(100 * MIB);
+    assert.equal(wire100MiB, 105_381_888);
+    assert.ok(wire100MiB > 100 * MIB);
+    assert.equal(mainMod.estimateV2WireBytes(5 * GIB), 5_402_263_552);
+    assert.equal(mainMod.estimateV2WireBytes(25 * GIB), 26_977_763_328);
+    assert.equal(mainMod.estimateV2WireBytes(50 * GIB), 53_955_526_656);
+    assert.equal(mainMod.estimateV2WireBytes(100 * GIB), 107_911_053_312);
+  });
+
+  it("recommendTierForSize picks smallest fitting tier using v2 PURB wire size", () => {
+    const GIB = 1024 ** 3;
     const tiers = [
-      { id: "pro", label: "Pro", price_cents: 300, currency: "EUR", max_drop_bytes: 25 * 1024 ** 3, max_ttl_secs: 2592000, valid_days: 30 },
-      { id: "plus", label: "Plus", price_cents: 100, currency: "EUR", max_drop_bytes: 5 * 1024 ** 3, max_ttl_secs: 604800, valid_days: 30 },
-      { id: "vault", label: "Vault", price_cents: 1000, currency: "EUR", max_drop_bytes: 50 * 1024 ** 3, max_ttl_secs: 7776000, valid_days: 30 },
+      { id: "pro", label: "Pro", price_cents: 300, currency: "EUR", max_drop_bytes: 26_977_763_328, max_ttl_secs: 2592000, valid_days: 30 },
+      { id: "plus", label: "Plus", price_cents: 100, currency: "EUR", max_drop_bytes: 5_402_263_552, max_ttl_secs: 604800, valid_days: 30 },
+      { id: "vault", label: "Vault", price_cents: 1000, currency: "EUR", max_drop_bytes: 53_955_526_656, max_ttl_secs: 7776000, valid_days: 30 },
     ];
-    assert.equal(mainMod.recommendTierForSize(2 * 1024 ** 3, tiers)?.id, "plus");
-    assert.equal(mainMod.recommendTierForSize(10 * 1024 ** 3, tiers)?.id, "pro");
-    assert.equal(mainMod.recommendTierForSize(40 * 1024 ** 3, tiers)?.id, "vault");
-    assert.equal(mainMod.recommendTierForSize(200 * 1024 ** 3, tiers), null);
+    assert.equal(mainMod.recommendTierForSize(5 * GIB, tiers)?.id, "plus");
+    assert.equal(mainMod.recommendTierForSize(25 * GIB, tiers)?.id, "pro");
+    assert.equal(mainMod.recommendTierForSize(50 * GIB, tiers)?.id, "vault");
+    assert.equal(mainMod.recommendTierForSize(200 * GIB, tiers), null);
     assert.equal(mainMod.recommendTierForSize(0, tiers), null);
   });
 

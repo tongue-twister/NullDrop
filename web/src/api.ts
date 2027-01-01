@@ -111,9 +111,11 @@ export interface PaymentCheckoutData {
 }
 
 export interface PaymentOrderData {
+  invoice_id?: string;
   status: "pending" | "paid" | "expired";
   tier: string;
   license_blob?: string;
+  expires_at?: string;
 }
 
 export interface AdminLicenseConfig {

@@ -80,6 +80,63 @@ export function parseBuyClaimFragment(hash: string): BuyClaimFragment | null {
   return { invoiceId, claimSecret };
 }
 
+export function estimateV2WireBytes(
+  plaintextBytes: number,
+  metadataBytes = MAX_METADATA_BYTES
+): number {
+  if (!Number.isFinite(plaintextBytes) || plaintextBytes < 0) {
+    return 0;
+  }
+  const HEADER = 40n;
+  const CHUNK = 65_536n;
+  const TAG = 16n;
+  const FRAME_MAX = CHUNK + TAG;
+  const meta = BigInt(
+    Math.min(MAX_METADATA_BYTES, Math.max(0, Math.floor(metadataBytes)))
+  );
+  const unpaddedLen = 12n + meta + BigInt(Math.ceil(plaintextBytes));
+  const minChunks = (unpaddedLen + CHUNK - 1n) / CHUNK;
+  const unpaddedTotal = HEADER + unpaddedLen + TAG * minChunks;
+
+  const nextPurbBucket = (needed: bigint): bigint => {
+    let best: bigint | null = null;
+    for (let e = 0n; e < 48n; e++) {
+      const base = 1n << e;
+      let m = (needed + base - 1n) / base;
+      if (m < 1n) m = 1n;
+      if (m > 255n) continue;
+      const cand = m * base;
+      if (cand >= needed && (best === null || cand < best)) {
+        best = cand;
+      }
+    }
+    return best ?? needed;
+  };
+
+  let bucket = nextPurbBucket(unpaddedTotal);
+  for (let guard = 0; guard < 256; guard++) {
+    const body = bucket > HEADER ? bucket - HEADER : 0n;
+    const minFromBucket = (body + FRAME_MAX - 1n) / FRAME_MAX;
+    let n = minChunks > minFromBucket ? minChunks : minFromBucket;
+    while (n <= 0xffffffffn) {
+      const overhead = HEADER + TAG * n;
+      if (bucket < overhead) break;
+      const paddedLen = bucket - overhead;
+      if (paddedLen < unpaddedLen) break;
+      const neededChunks = (paddedLen + CHUNK - 1n) / CHUNK;
+      if (neededChunks === n) {
+        return Number(bucket);
+      }
+      if (neededChunks < n) break;
+      n += 1n;
+    }
+    const nextBucket = nextPurbBucket(bucket + 1n);
+    if (nextBucket <= bucket) break;
+    bucket = nextBucket;
+  }
+  return Number(unpaddedTotal);
+}
+
 export function recommendTierForSize(
   bytes: number,
   tiers: readonly PaymentTier[]
@@ -87,8 +144,9 @@ export function recommendTierForSize(
   if (!Number.isFinite(bytes) || bytes <= 0 || tiers.length === 0) {
     return null;
   }
+  const requiredWireBytes = estimateV2WireBytes(bytes);
   const fitting = tiers
-    .filter((tier) => tier.max_drop_bytes >= bytes)
+    .filter((tier) => tier.max_drop_bytes >= requiredWireBytes)
     .sort((a, b) => {
       if (a.max_drop_bytes !== b.max_drop_bytes) {
         return a.max_drop_bytes - b.max_drop_bytes;
@@ -2579,7 +2637,8 @@ function initSendView(
       return;
     }
     const totalBytes = selectedFiles.reduce((acc, f) => acc + f.size, 0);
-    if (totalBytes <= caps.max_drop_bytes) {
+    const estimatedWireBytes = estimateV2WireBytes(totalBytes);
+    if (estimatedWireBytes <= caps.max_drop_bytes) {
       hide(sendUpgradeBanner);
       return;
     }

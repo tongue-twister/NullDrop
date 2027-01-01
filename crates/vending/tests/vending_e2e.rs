@@ -277,7 +277,7 @@ async fn btcpay_webhook_hmac_idempotent_settlement_and_constant_time_claim() {
     let verified = verify_blob(&blob1, &pubkey, now_u64).expect("license must verify");
     assert_eq!(verified.tier, "pro");
     assert_eq!(verified.max_uses, 1);
-    assert_eq!(verified.max_drop_bytes, 25 * 1024 * 1024 * 1024);
+    assert_eq!(verified.max_drop_bytes, 26_977_763_328);
 
     // 6. Idempotent webhook retry returns 200 and MUST NOT mint a different license blob
     let retry_resp = app
@@ -437,7 +437,7 @@ async fn demo_provider_checkout_settle_and_claim_roundtrip() {
     let now_u64 = u64::try_from(OffsetDateTime::now_utc().unix_timestamp()).unwrap();
     let verified = verify_blob(blob, &pubkey, now_u64).expect("demo license verifies");
     assert_eq!(verified.tier, "plus");
-    assert_eq!(verified.max_drop_bytes, 5 * 1024 * 1024 * 1024);
+    assert_eq!(verified.max_drop_bytes, 5_402_263_552);
 
     // BTCPay webhook route MUST NOT be registered in demo mode (404)
     let wh_resp = build_router(

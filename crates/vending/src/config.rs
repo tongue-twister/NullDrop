@@ -70,6 +70,77 @@ pub struct PaymentTier {
     pub valid_days: u64,
 }
 
+/// Exact v2 PURB-padded wire size for `plaintext_bytes` with maximum v2
+/// metadata (`4096` bytes), matching `nulldrop-crypto`'s `compute_pad_len_v2`.
+pub fn exact_purb_wire_v2(plaintext_bytes: u64) -> u64 {
+    const HEADER_LEN: u64 = 40;
+    const CHUNK_SIZE: u64 = 65_536;
+    const TAG_LEN: u64 = 16;
+    const FRAME_MAX_LEN: u64 = CHUNK_SIZE + TAG_LEN;
+    const V2_PREFIX_LEN: u64 = 12 + 4096; // uint64 len + uint32 meta_len + max 4 KiB metadata
+
+    fn next_purb_bucket(needed: u64) -> u64 {
+        let mut best = u64::MAX;
+        for e in 0..48u32 {
+            let Some(base) = 1u64.checked_shl(e) else {
+                continue;
+            };
+            let m = needed.div_ceil(base).max(1);
+            if m > 255 {
+                continue;
+            }
+            if let Some(candidate) = m.checked_mul(base) {
+                if candidate >= needed && candidate < best {
+                    best = candidate;
+                }
+            }
+        }
+        best
+    }
+
+    let unpadded_len = V2_PREFIX_LEN.saturating_add(plaintext_bytes);
+    let min_chunks = unpadded_len.div_ceil(CHUNK_SIZE);
+    let unpadded_total = HEADER_LEN
+        .saturating_add(unpadded_len)
+        .saturating_add(TAG_LEN.saturating_mul(min_chunks));
+
+    let mut bucket = next_purb_bucket(unpadded_total);
+    loop {
+        let mut n = min_chunks.max(bucket.saturating_sub(HEADER_LEN).div_ceil(FRAME_MAX_LEN));
+        while let Some(tag_bytes) = TAG_LEN.checked_mul(n) {
+            if n > u64::from(u32::MAX) {
+                return unpadded_total;
+            }
+            let Some(overhead) = HEADER_LEN.checked_add(tag_bytes) else {
+                break;
+            };
+            let Some(padded_len) = bucket.checked_sub(overhead) else {
+                break;
+            };
+            if padded_len < unpadded_len {
+                break;
+            }
+            let needed_chunks = padded_len.div_ceil(CHUNK_SIZE);
+            if needed_chunks == n {
+                return bucket;
+            }
+            if needed_chunks < n {
+                break;
+            }
+            n += 1;
+        }
+        let Some(next_start) = bucket.checked_add(1) else {
+            break;
+        };
+        let next_bucket = next_purb_bucket(next_start);
+        if next_bucket <= bucket {
+            break;
+        }
+        bucket = next_bucket;
+    }
+    unpadded_total
+}
+
 pub fn default_tiers() -> Vec<PaymentTier> {
     const GIB: u64 = 1024 * 1024 * 1024;
     vec![
@@ -78,7 +149,7 @@ pub fn default_tiers() -> Vec<PaymentTier> {
             label: "Plus".to_string(),
             price_cents: 100,
             currency: "EUR".to_string(),
-            max_drop_bytes: 5 * GIB,
+            max_drop_bytes: exact_purb_wire_v2(5 * GIB),
             max_ttl_secs: 7 * 86_400,
             valid_days: 30,
         },
@@ -87,7 +158,7 @@ pub fn default_tiers() -> Vec<PaymentTier> {
             label: "Pro".to_string(),
             price_cents: 300,
             currency: "EUR".to_string(),
-            max_drop_bytes: 25 * GIB,
+            max_drop_bytes: exact_purb_wire_v2(25 * GIB),
             max_ttl_secs: 30 * 86_400,
             valid_days: 30,
         },
@@ -96,7 +167,7 @@ pub fn default_tiers() -> Vec<PaymentTier> {
             label: "Vault".to_string(),
             price_cents: 1000,
             currency: "EUR".to_string(),
-            max_drop_bytes: 50 * GIB,
+            max_drop_bytes: exact_purb_wire_v2(50 * GIB),
             max_ttl_secs: 90 * 86_400,
             valid_days: 30,
         },
@@ -105,7 +176,7 @@ pub fn default_tiers() -> Vec<PaymentTier> {
             label: "Enterprise".to_string(),
             price_cents: 3000,
             currency: "EUR".to_string(),
-            max_drop_bytes: 100 * GIB,
+            max_drop_bytes: exact_purb_wire_v2(100 * GIB),
             max_ttl_secs: 90 * 86_400,
             valid_days: 60,
         },
@@ -466,5 +537,35 @@ impl VendingConfig {
 
     pub fn find_tier(&self, id: &str) -> Option<&PaymentTier> {
         self.tiers.iter().find(|t| t.id == id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_tiers_include_exact_v2_purb_wire_headroom() {
+        const MIB: u64 = 1024 * 1024;
+        const GIB: u64 = 1024 * 1024 * 1024;
+
+        assert_eq!(exact_purb_wire_v2(100 * MIB), 105_381_888);
+        assert_eq!(exact_purb_wire_v2(5 * GIB), 5_402_263_552);
+        assert_eq!(exact_purb_wire_v2(25 * GIB), 26_977_763_328);
+        assert_eq!(exact_purb_wire_v2(50 * GIB), 53_955_526_656);
+        assert_eq!(exact_purb_wire_v2(100 * GIB), 107_911_053_312);
+
+        let tiers = default_tiers();
+        let expected = [
+            ("plus", 5 * GIB, 5_402_263_552u64),
+            ("pro", 25 * GIB, 26_977_763_328u64),
+            ("vault", 50 * GIB, 53_955_526_656u64),
+            ("enterprise", 100 * GIB, 107_911_053_312u64),
+        ];
+        for (id, plaintext_gib, wire_cap) in expected {
+            let tier = tiers.iter().find(|t| t.id == id).expect("tier exists");
+            assert_eq!(tier.max_drop_bytes, wire_cap);
+            assert!(tier.max_drop_bytes >= exact_purb_wire_v2(plaintext_gib));
+        }
     }
 }
