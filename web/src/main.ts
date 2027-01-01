@@ -798,50 +798,6 @@ function renderSplitUrl(
   container.appendChild(right);
 }
 
-let statusBusyCount = 0;
-let relayReachable = true;
-
-function updateRelayStatusUI(): void {
-  const pixel = document.getElementById("status-pixel");
-  const label = document.getElementById("relay-host-label");
-  const hostText =
-    typeof location !== "undefined"
-      ? location.host || location.hostname || "localhost"
-      : "localhost";
-  const isClearnet =
-    typeof location !== "undefined"
-      ? shouldShowClearnetBanner(location.hostname)
-      : false;
-
-  if (label) {
-    label.textContent = relayReachable
-      ? hostText
-      : `${hostText} (${t("header.relay.unreachable")})`;
-  }
-  if (pixel) {
-    pixel.classList.toggle("status-pixel--unreachable", !relayReachable);
-    pixel.classList.toggle(
-      "status-pixel--clearnet",
-      relayReachable && isClearnet
-    );
-    pixel.classList.toggle(
-      "status-pixel--local",
-      relayReachable && !isClearnet
-    );
-    pixel.classList.toggle("status-pixel--busy", statusBusyCount > 0);
-  }
-}
-
-function setStatusPixelBusy(busy: boolean): void {
-  statusBusyCount = Math.max(0, statusBusyCount + (busy ? 1 : -1));
-  updateRelayStatusUI();
-}
-
-function setRelayReachable(reachable: boolean): void {
-  relayReachable = reachable;
-  updateRelayStatusUI();
-}
-
 export function createThroughputTracker(
   initialDoneBytes = 0,
   nowFn: () => number = () => performance.now()
@@ -991,24 +947,17 @@ function solvePowInWorker(
       )
     );
   }
-  setStatusPixelBusy(true);
   return new Promise<number>((resolve, reject) => {
     if (signal?.aborted) {
-      setStatusPixelBusy(false);
       reject(new DOMException("Aborted", "AbortError"));
       return;
     }
     const worker = new Worker("/assets/pow-worker.js", { type: "module" });
-    let settled = false;
     let timeoutId: ReturnType<typeof setTimeout> | null = null;
     const cleanup = () => {
       if (timeoutId !== null) {
         clearTimeout(timeoutId);
         timeoutId = null;
-      }
-      if (!settled) {
-        settled = true;
-        setStatusPixelBusy(false);
       }
       signal?.removeEventListener("abort", onAbort);
       worker.terminate();
@@ -1047,20 +996,13 @@ function wrapDekInWorker(
   dek: Uint8Array,
   signal?: AbortSignal
 ): Promise<{ salt: Uint8Array; wrapped: Uint8Array }> {
-  setStatusPixelBusy(true);
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
-      setStatusPixelBusy(false);
       reject(new DOMException("Aborted", "AbortError"));
       return;
     }
     const worker = new Worker("/assets/kdf-worker.js", { type: "module" });
-    let settled = false;
     const cleanup = () => {
-      if (!settled) {
-        settled = true;
-        setStatusPixelBusy(false);
-      }
       signal?.removeEventListener("abort", onAbort);
       worker.terminate();
     };
@@ -1103,20 +1045,13 @@ function unwrapDekInWorker(
   wrapped: Uint8Array,
   signal?: AbortSignal
 ): Promise<Uint8Array> {
-  setStatusPixelBusy(true);
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
-      setStatusPixelBusy(false);
       reject(new DOMException("Aborted", "AbortError"));
       return;
     }
     const worker = new Worker("/assets/kdf-worker.js", { type: "module" });
-    let settled = false;
     const cleanup = () => {
-      if (!settled) {
-        settled = true;
-        setStatusPixelBusy(false);
-      }
       signal?.removeEventListener("abort", onAbort);
       worker.terminate();
     };
@@ -1361,7 +1296,6 @@ async function runUploadChunks(
   );
 
   let keepSealerAlive = false;
-  setStatusPixelBusy(true);
   try {
     if (state.maxBatchChunks <= 1) {
       while (state.pendingSingle || !state.sealer.isDone()) {
@@ -1578,7 +1512,6 @@ async function runUploadChunks(
       expiresAt: state.expiresAt,
     };
   } finally {
-    setStatusPixelBusy(false);
     if (!keepSealerAlive) {
       state.sealer.free();
     }
@@ -1815,7 +1748,6 @@ export async function receiveFile(
     show(progressWrap);
     setProgress(progressFill, progressLabel, 0, t("progress.claiming"));
     setEngineBadge(document.getElementById("download-engine-badge"), null);
-    setStatusPixelBusy(true);
 
     await ensureWasm();
 
@@ -2212,7 +2144,6 @@ export async function receiveFile(
       showError(ux.title, ux.detail, ux.code);
     }
   } finally {
-    setStatusPixelBusy(false);
     for (const part of plaintextParts) {
       zeroize(part);
     }
@@ -2917,7 +2848,6 @@ function initSendView(
     }
     updateTextCounter();
     renderMultifileNotice();
-    updateRelayStatusUI();
     updateUpgradeBanner();
     if (paymentModal && !paymentModal.classList.contains("hidden")) {
       renderPaymentTiers();
@@ -2940,9 +2870,7 @@ function initSendView(
     });
   }
 
-  void client.getCapabilities((reachable) => {
-    setRelayReachable(reachable);
-  }).then((caps) => {
+  void client.getCapabilities().then((caps) => {
     currentCapabilities = caps;
     const paymentActive = Boolean(caps.payment_enabled && caps.payment_url);
     const showLicense =
@@ -4897,7 +4825,6 @@ function initReceiveView(
 
   activeReceiveLangRefresh = () => {
     renderReceiveManifest();
-    updateRelayStatusUI();
     if (bundleManifestSummaryEl && decryptedBundleFiles.length > 0) {
       const totalSize = decryptedBundleFiles.reduce((acc, f) => acc + f.size, 0);
       bundleManifestSummaryEl.textContent = t("receive.bundle.summary", {
@@ -5236,7 +5163,6 @@ export function bootstrap(): void {
   if (banner) {
     banner.hidden = !shouldShowClearnetBanner(location.hostname);
   }
-  updateRelayStatusUI();
 
   if (!hasRequiredCapabilities()) {
     if (shouldStripReceiveFragment(location.pathname, location.hash)) {

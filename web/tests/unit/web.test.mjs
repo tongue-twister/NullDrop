@@ -378,7 +378,6 @@ describe("Design Contract static invariants (Paper Manifest)", () => {
       "result-hash-row",
       "tab-send",
       "tab-receive",
-      "status-pixel",
       "omit-filename-checkbox",
     ];
     for (const id of requiredIds) {
