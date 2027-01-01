@@ -501,16 +501,43 @@ pub fn save_relay_file(data_dir: &Path, cfg: &RelayFileConfig) -> Result<(), Con
 
     #[cfg(windows)]
     {
-        if final_path.exists() {
-            let _ = fs::remove_file(&final_path);
+        let mut last_err: Option<std::io::Error> = None;
+        for attempt in 1u64..=10 {
+            if final_path.exists() {
+                let _ = fs::remove_file(&final_path);
+            }
+            match fs::rename(&tmp_path, &final_path) {
+                Ok(()) => {
+                    last_err = None;
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && attempt < 10 => {
+                    last_err = Some(e);
+                    std::thread::sleep(std::time::Duration::from_millis(5 * attempt));
+                }
+                Err(e) => {
+                    last_err = Some(e);
+                    break;
+                }
+            }
+        }
+        if let Some(e) = last_err {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(ConfigError::Invalid(format!(
+                "failed to commit {}: {e}",
+                final_path.display()
+            )));
         }
     }
-    if let Err(e) = fs::rename(&tmp_path, &final_path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(ConfigError::Invalid(format!(
-            "failed to commit {}: {e}",
-            final_path.display()
-        )));
+    #[cfg(not(windows))]
+    {
+        if let Err(e) = fs::rename(&tmp_path, &final_path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(ConfigError::Invalid(format!(
+                "failed to commit {}: {e}",
+                final_path.display()
+            )));
+        }
     }
     Ok(())
 }
