@@ -310,11 +310,13 @@ enum Command {
     #[command(after_help = CANCEL_AFTER_HELP)]
     Cancel {
         /// Bare 22-character drop_id or full NullDrop share URL
+        #[arg(allow_hyphen_values = true)]
         drop_id_or_url: String,
     },
     /// Permanently burn/revoke a drop from the relay (accepts share URL or bare drop_id)
     Revoke {
         /// Full NullDrop share URL (#fragment is stripped locally) or bare 22-character drop_id
+        #[arg(allow_hyphen_values = true)]
         target: String,
         /// Skip any confirmation prompt (non-interactive)
         #[arg(long)]

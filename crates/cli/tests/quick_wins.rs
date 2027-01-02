@@ -176,6 +176,31 @@ async fn revoke_by_url_and_bare_id_deletes_drop_and_never_echoes_fragment() {
         &state_dir,
     );
     assert!(!recv2.status.success());
+
+    // 3. Leading-hyphen base64url drop_id must be accepted by clap (relay 404 DROP_NOT_FOUND -> exit 5, NOT clap exit 2)
+    let rev_hyphen = run_cli(
+        &[
+            "--host",
+            &relay.base_url(),
+            "--no-tor",
+            "revoke",
+            "-AAAAAAAAAAAAAAAAAAAAA",
+        ],
+        &state_dir,
+    );
+    let rev_hyphen_stderr = String::from_utf8_lossy(&rev_hyphen.stderr);
+    assert_eq!(
+        rev_hyphen.status.code(),
+        Some(5),
+        "leading-hyphen drop_id should reach relay (exit 5 / DROP_NOT_FOUND), got code {:?}, stderr: {}",
+        rev_hyphen.status.code(),
+        rev_hyphen_stderr
+    );
+    assert!(
+        rev_hyphen_stderr.contains("DROP_NOT_FOUND"),
+        "expected relay DROP_NOT_FOUND, got stderr: {}",
+        rev_hyphen_stderr
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
