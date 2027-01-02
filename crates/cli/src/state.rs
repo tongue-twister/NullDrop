@@ -264,40 +264,21 @@ pub fn lock_file_path(state_dir: &Path, key: &str) -> PathBuf {
     state_dir.join(format!("{key}.lock"))
 }
 
+#[cfg(unix)]
 fn is_nulldrop_owned_dir(dir: &Path) -> bool {
     if let Ok(state_dir) = resolve_state_dir() {
         if dir == state_dir {
             return true;
         }
     }
-    #[cfg(unix)]
-    {
-        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-            if !xdg.trim().is_empty() && dir == PathBuf::from(xdg).join("nulldrop") {
-                return true;
-            }
-        }
-        if let Ok(home) = std::env::var("HOME") {
-            if !home.trim().is_empty()
-                && dir == PathBuf::from(home).join(".config").join("nulldrop")
-            {
-                return true;
-            }
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        if !xdg.trim().is_empty() && dir == PathBuf::from(xdg).join("nulldrop") {
+            return true;
         }
     }
-    #[cfg(windows)]
-    {
-        if let Ok(appdata) = std::env::var("APPDATA") {
-            if !appdata.trim().is_empty() && dir == PathBuf::from(appdata).join("nulldrop") {
-                return true;
-            }
-        }
-        if let Ok(profile) = std::env::var("USERPROFILE") {
-            if !profile.trim().is_empty()
-                && dir == PathBuf::from(profile).join(".config").join("nulldrop")
-            {
-                return true;
-            }
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.trim().is_empty() && dir == PathBuf::from(home).join(".config").join("nulldrop") {
+            return true;
         }
     }
     false
