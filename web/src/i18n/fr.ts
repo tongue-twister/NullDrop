@@ -299,6 +299,27 @@ export const fr: Record<MessageKey, string> = {
     " Un observateur passif global surveillant l'expéditeur et le destinataire peut corréler la temporalité du trafic. Tor augmente le coût de cette corrélation, mais ne la résout pas.",
   "footer.font_licenses": "Licences des polices (SIL OFL 1.1)",
   "footer.docs_link": "Documentation",
+  "footer.status_transparency": "Statut et transparence",
+
+  "send.success.share_link": "Partager",
+  "send.success.revoke_btn": "Détruire / Révoquer maintenant",
+  "send.success.revoke_confirm": "Cliquez à nouveau pour supprimer définitivement",
+  "send.success.revoked_notice":
+    "Dépôt supprimé définitivement du relais. Ce lien n'est plus valide.",
+
+  "status.modal.title": "Statut du relais et transparence des époques",
+  "status.modal.subtitle":
+    "Métadonnées publiques sans PII du relais et empreintes des clés d'époque RSA-2048 mensuelles actives pour vérification indépendante anti-marquage.",
+  "status.modal.loading": "Chargement du statut du relais...",
+  "status.modal.version": "Version",
+  "status.modal.uptime": "Disponibilité",
+  "status.modal.credits": "Crédits aveugles",
+  "status.modal.credits_on": "Activés",
+  "status.modal.credits_off": "Désactivés",
+  "status.modal.no_epochs": "Aucune clé d'époque mensuelle épinglée pour le moment.",
+  "status.modal.epoch_label": "Époque",
+  "status.modal.copy_fp": "Copier SHA-256",
+  "status.modal.error": "Impossible de charger le statut du relais. Réessayez.",
 
   "admin.auth.title": "Authentification administrateur",
   "admin.auth.label": "Jeton administrateur",

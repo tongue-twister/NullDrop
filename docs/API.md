@@ -165,6 +165,7 @@ On error:
 
 | Method | Path | Rate-limit bucket | Purpose |
 |---|---|---|---|
+| `GET` | `/v1/status` | `Control` | Public zero-PII relay status (version, uptime, active monthly epoch SPKI fingerprints) |
 | `GET` | `/v1/capabilities` | None | Advertise relay license/credit support and tier limits |
 | `GET` | `/v1/credits/epochs` | None | Public list of pinned monthly RSA-2048 epoch keys (RFC 9576 §5.1) |
 | `POST` | `/v1/pow/challenge` | Challenge | Issue single-use PoW challenge |
@@ -200,6 +201,33 @@ Issues a short-lived, single-use proof-of-work challenge stored in SQLite
 - Adaptive difficulty (see `docs/ABUSE.md`): computed from the sliding 60s
   window of created drops:
   `difficulty = min(NULLDROP_POW_MAX_DIFFICULTY, NULLDROP_POW_DIFFICULTY + floor(window_count / NULLDROP_POW_ADAPTIVE_THRESHOLD))`.
+
+### 3.1.4 `GET /v1/status`
+
+Public, unauthenticated, zero-PII relay transparency endpoint (rate-limited under the `Control` bucket). Returns relay version, uptime, whether blind credits are enabled, and the list of active (unexpired) pinned monthly RSA-2048 epoch keys with their canonical 294-byte SPKI DER `SHA-256` hex fingerprints (`RFC 9576 §5.1`).
+
+Response `200 OK`:
+
+```json
+{
+  "data": {
+    "version": "2.9.0",
+    "uptime_secs": 3600,
+    "credits_enabled": true,
+    "active_epochs": [
+      {
+        "kid": "2027-01",
+        "spki_sha256": "<64 lowercase hex chars>",
+        "expires_at": "2027-04-01T00:00:00Z"
+      }
+    ]
+  },
+  "error": null,
+  "meta": {}
+}
+```
+
+Never exposes operational or private admin fields (active drop counts, total stored bytes, IPs, DB paths, or admin configuration).
 
 ### 3.1.5 `GET /v1/capabilities`
 Returns public, read-only relay capabilities and limits. No authentication and

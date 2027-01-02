@@ -304,6 +304,27 @@ export const hu: Record<MessageKey, string> = {
     " Egy globális passzív megfigyelő, aki mindkét felet látja, korrelálhatja a forgalom időzítését. A Tor növeli a korreláció költségét, de nem oldja meg.",
   "footer.font_licenses": "Betűtípus licencek (SIL OFL 1.1)",
   "footer.docs_link": "Dokumentáció",
+  "footer.status_transparency": "Állapot és átláthatóság",
+
+  "send.success.share_link": "Megosztás",
+  "send.success.revoke_btn": "Azonnali megsemmisítés / visszavonás",
+  "send.success.revoke_confirm": "Kattints újra a végleges törléshez",
+  "send.success.revoked_notice":
+    "A drop véglegesen törölve lett a relay-ről. Ez a link már érvénytelen.",
+
+  "status.modal.title": "Relay állapot és korszak-átláthatóság",
+  "status.modal.subtitle":
+    "Nyilvános, PII-mentes relay metaadatok és aktív havi RSA-2048 korszak-kulcs ujjlenyomatok a független kulcscímkézés-ellenőrzéshez.",
+  "status.modal.loading": "Relay állapot betöltése...",
+  "status.modal.version": "Verzió",
+  "status.modal.uptime": "Üzemidő",
+  "status.modal.credits": "Vak kreditek",
+  "status.modal.credits_on": "Engedélyezve",
+  "status.modal.credits_off": "Letiltva",
+  "status.modal.no_epochs": "Még nincs rögzített aktív havi korszak-kulcs.",
+  "status.modal.epoch_label": "Korszak",
+  "status.modal.copy_fp": "SHA-256 másolása",
+  "status.modal.error": "Nem sikerült betölteni a relay állapotát. Próbáld újra.",
 
   "admin.auth.title": "Admin hitelesítés",
   "admin.auth.label": "Admin token",

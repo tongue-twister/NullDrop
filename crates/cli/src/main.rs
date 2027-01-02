@@ -24,7 +24,8 @@ use std::sync::Arc;
 use clap::{Parser, Subcommand};
 
 use crate::commands::{
-    run_cancel, run_receive, run_send, CancelOptions, ReceiveOptions, SendOptions, WireFormat,
+    run_cancel, run_receive, run_revoke, run_send, CancelOptions, ReceiveOptions, RevokeOptions,
+    SendOptions, WireFormat,
 };
 use crate::credits_cmd::{
     run_credits_balance, run_credits_buy, run_credits_claim, CreditsBalanceOptions,
@@ -271,6 +272,9 @@ enum Command {
         /// Read link password as one line from stdin
         #[arg(long, conflicts_with_all = ["password", "password_file"])]
         password_stdin: bool,
+        /// Copy the resulting share URL to the OS clipboard via stdin (non-fatal warning if unavailable)
+        #[arg(long)]
+        copy: bool,
     },
     /// Claim, download, and decrypt a NullDrop share URL
     #[command(after_help = RECEIVE_AFTER_HELP)]
@@ -307,6 +311,14 @@ enum Command {
     Cancel {
         /// Bare 22-character drop_id or full NullDrop share URL
         drop_id_or_url: String,
+    },
+    /// Permanently burn/revoke a drop from the relay (accepts share URL or bare drop_id)
+    Revoke {
+        /// Full NullDrop share URL (#fragment is stripped locally) or bare 22-character drop_id
+        target: String,
+        /// Skip any confirmation prompt (non-interactive)
+        #[arg(long)]
+        yes: bool,
     },
     /// Generate, issue, and verify paid-tier license blobs offline
     #[command(after_help = LICENSE_AFTER_HELP)]
@@ -719,6 +731,7 @@ fn main() -> ExitCode {
                 password,
                 password_file,
                 password_stdin,
+                copy,
             } => run_send(
                 SendOptions {
                     files,
@@ -742,6 +755,7 @@ fn main() -> ExitCode {
                     password,
                     password_file,
                     password_stdin,
+                    copy,
                 },
                 &interrupted,
             ),
@@ -822,6 +836,16 @@ fn main() -> ExitCode {
                     host: cli.host,
                     tor_mode,
                     json: json_mode,
+                },
+                &interrupted,
+            ),
+            Command::Revoke { target, yes } => run_revoke(
+                RevokeOptions {
+                    target,
+                    host: cli.host,
+                    tor_mode,
+                    json: json_mode,
+                    yes,
                 },
                 &interrupted,
             ),

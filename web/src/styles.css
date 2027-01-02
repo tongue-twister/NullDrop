@@ -1887,6 +1887,87 @@ a:hover {
   word-break: break-word;
 }
 
+.receipt-revoked-notice {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--accent);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--accent-tint);
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.footer-link-btn {
+  appearance: none;
+  background: transparent;
+  border: none;
+  padding: 0;
+  font-family: inherit;
+  font-size: inherit;
+  color: var(--ink-muted);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.footer-link-btn:hover {
+  color: var(--ink);
+}
+
+.status-epochs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.status-epoch-row {
+  padding: 10px 12px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.status-epoch-row__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.status-epoch-row__kid {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.status-epoch-row__exp {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.status-epoch-fp {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.status-epoch-fp__hash {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink);
+  word-break: break-all;
+  flex: 1 1 180px;
+}
+
 /* Blind quota credits & .ndcredits passbook (v2.7.0, Paper Manifest) */
 .credits-section {
   display: flex;

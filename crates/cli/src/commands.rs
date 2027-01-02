@@ -177,6 +177,13 @@ struct CancelJsonOut {
     deleted: bool,
 }
 
+#[derive(Debug, Serialize)]
+struct RevokeJsonOut {
+    ok: bool,
+    drop_id: String,
+    revoked: bool,
+}
+
 pub struct SendOptions {
     pub files: Vec<PathBuf>,
     pub stdin: bool,
@@ -199,6 +206,7 @@ pub struct SendOptions {
     pub password: Option<String>,
     pub password_file: Option<PathBuf>,
     pub password_stdin: bool,
+    pub copy: bool,
 }
 
 pub struct ReceiveOptions {
@@ -221,6 +229,15 @@ pub struct CancelOptions {
     pub host: Option<String>,
     pub tor_mode: TorMode,
     pub json: bool,
+}
+
+pub struct RevokeOptions {
+    pub target: String,
+    pub host: Option<String>,
+    pub tor_mode: TorMode,
+    pub json: bool,
+    #[allow(dead_code)]
+    pub yes: bool,
 }
 
 pub fn run_send(mut opts: SendOptions, interrupted: &AtomicBool) -> Result<(), CliError> {
@@ -253,7 +270,14 @@ pub fn run_send(mut opts: SendOptions, interrupted: &AtomicBool) -> Result<(), C
         ));
     }
 
-    let is_multi = !opts.stdin && opts.files.len() > 1;
+    // Expand any directory inputs recursively (rejecting symlinks and empty dirs).
+    let expanded_inputs = if !opts.stdin {
+        expand_send_inputs(&opts.files)?
+    } else {
+        Vec::new()
+    };
+
+    let is_multi = !opts.stdin && expanded_inputs.len() > 1;
     let use_bundle = is_multi && opts.wire_format == WireFormat::V2 && !opts.separate;
     let use_separate = is_multi && !use_bundle;
     if opts.credits && opts.credits_file.is_some() {
@@ -280,7 +304,10 @@ pub fn run_send(mut opts: SendOptions, interrupted: &AtomicBool) -> Result<(), C
 
     // Validate bundle files & 4 KiB metadata limit locally BEFORE any network call.
     let validated_bundle = if use_bundle {
-        Some(validate_bundle_files(&opts.files, opts.no_name_in_url)?)
+        Some(validate_bundle_files(
+            &expanded_inputs,
+            opts.no_name_in_url,
+        )?)
     } else {
         None
     };
@@ -350,7 +377,7 @@ pub fn run_send(mut opts: SendOptions, interrupted: &AtomicBool) -> Result<(), C
         })?;
         drop(buf);
         drop(password);
-        emit_single_send_output(&out, opts.json, opts.no_qr)?;
+        emit_single_send_output(&out, opts.json, opts.no_qr, opts.copy)?;
         return Ok(());
     }
 
@@ -360,7 +387,7 @@ pub fn run_send(mut opts: SendOptions, interrupted: &AtomicBool) -> Result<(), C
         None
     };
 
-    let files = std::mem::take(&mut opts.files);
+    let files: Vec<PathBuf> = expanded_inputs.into_iter().map(|e| e.path).collect();
     if let Some(bundle) = validated_bundle {
         let out = send_bundle(&BundleSendParams {
             bundle,
@@ -377,7 +404,7 @@ pub fn run_send(mut opts: SendOptions, interrupted: &AtomicBool) -> Result<(), C
             interrupted,
         })?;
         drop(password);
-        emit_single_send_output(&out, opts.json, opts.no_qr)?;
+        emit_single_send_output(&out, opts.json, opts.no_qr, opts.copy)?;
         return Ok(());
     }
     if !is_multi {
@@ -397,7 +424,7 @@ pub fn run_send(mut opts: SendOptions, interrupted: &AtomicBool) -> Result<(), C
             interrupted,
         )?;
         drop(password);
-        emit_single_send_output(&out, opts.json, opts.no_qr)?;
+        emit_single_send_output(&out, opts.json, opts.no_qr, opts.copy)?;
         return Ok(());
     }
 
@@ -559,11 +586,84 @@ impl SendOneOutcome {
     }
 }
 
+fn copy_to_clipboard(text: &str) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+
+    let candidates: &[(&str, &[&str])] = {
+        #[cfg(windows)]
+        {
+            &[("clip.exe", &[])]
+        }
+        #[cfg(target_os = "macos")]
+        {
+            &[("pbcopy", &[])]
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            &[
+                ("wl-copy", &[]),
+                ("xclip", &["-selection", "clipboard"]),
+                ("xsel", &["--clipboard", "--input"]),
+            ]
+        }
+    };
+
+    let mut last_err = "no supported clipboard utility found".to_string();
+    for (bin, args) in candidates {
+        match Command::new(bin)
+            .args(*args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(mut child) => {
+                if let Some(mut stdin) = child.stdin.take() {
+                    if let Err(e) = stdin.write_all(text.as_bytes()) {
+                        last_err = format!("{bin}: stdin write failed: {e}");
+                        let _ = child.wait();
+                        continue;
+                    }
+                }
+                match child.wait() {
+                    Ok(status) if status.success() => return Ok(()),
+                    Ok(status) => {
+                        last_err = format!("{bin}: exited with {status}");
+                    }
+                    Err(e) => {
+                        last_err = format!("{bin}: wait failed: {e}");
+                    }
+                }
+            }
+            Err(e) => {
+                last_err = format!("{bin}: {e}");
+            }
+        }
+    }
+    Err(last_err)
+}
+
 fn emit_single_send_output(
     out: &SendOneOutcome,
     json_mode: bool,
     no_qr: bool,
+    copy_url: bool,
 ) -> Result<(), CliError> {
+    if copy_url {
+        match copy_to_clipboard(out.share_url.as_str()) {
+            Ok(()) => {
+                if !json_mode {
+                    let _ = writeln!(io::stderr(), "Copied share URL to clipboard.");
+                }
+            }
+            Err(reason) => {
+                let _ = writeln!(
+                    io::stderr(),
+                    "warning: could not copy share URL to clipboard ({reason})"
+                );
+            }
+        }
+    }
     if json_mode {
         let json_out = SendJsonOut {
             ok: true,
@@ -722,6 +822,236 @@ impl PayloadSource for ConcatReader {
     }
 }
 
+const MAX_FOLDER_DEPTH: usize = 32;
+const MAX_BUNDLE_FILES: usize = 100;
+
+struct ExpandedInputFile {
+    path: PathBuf,
+    /// Optional flattened/disambiguated display name when expanded from a directory.
+    display_name: Option<String>,
+}
+
+fn disambiguate_folder_filename(
+    raw_name: &str,
+    rel_prefix: &str,
+    seen_lower: &mut HashSet<String>,
+) -> Option<String> {
+    let base = sanitize_filename(raw_name)?;
+    if seen_lower.insert(base.to_lowercase()) {
+        return Some(base);
+    }
+    // Try flattening relative subdir prefix: "<subdir>_<base>"
+    if !rel_prefix.is_empty() {
+        let prefixed_raw = format!("{rel_prefix}_{base}");
+        if let Some(prefixed) = sanitize_filename(&prefixed_raw) {
+            if seen_lower.insert(prefixed.to_lowercase()) {
+                return Some(prefixed);
+            }
+        }
+    }
+    // Fall back to numeric suffix before extension: "<stem>-2.<ext>"
+    let (stem, ext) = match base.rfind('.') {
+        Some(pos) if pos > 0 => (&base[..pos], &base[pos..]),
+        _ => (base.as_str(), ""),
+    };
+    for n in 2u32..=9999 {
+        let cand_raw = format!("{stem}-{n}{ext}");
+        if let Some(cand) = sanitize_filename(&cand_raw) {
+            if seen_lower.insert(cand.to_lowercase()) {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+fn collect_dir_files(
+    dir: &Path,
+    rel_prefix: &str,
+    depth: usize,
+    out: &mut Vec<(PathBuf, String, String)>,
+) -> Result<(), CliError> {
+    if depth > MAX_FOLDER_DEPTH {
+        return Err(CliError::Usage(format!(
+            "directory nesting exceeds maximum depth of {MAX_FOLDER_DEPTH}: '{}'",
+            dir.display()
+        )));
+    }
+    let read_dir = fs::read_dir(dir)
+        .map_err(|e| CliError::Usage(format!("cannot read directory '{}': {e}", dir.display())))?;
+    let mut entries: Vec<PathBuf> = Vec::new();
+    for entry in read_dir {
+        let entry = entry.map_err(|e| {
+            CliError::Usage(format!(
+                "cannot read directory entry in '{}': {e}",
+                dir.display()
+            ))
+        })?;
+        entries.push(entry.path());
+    }
+    entries.sort();
+
+    for entry_path in entries {
+        let sm = fs::symlink_metadata(&entry_path)
+            .map_err(|e| CliError::Usage(format!("cannot stat '{}': {e}", entry_path.display())))?;
+        if sm.file_type().is_symlink() {
+            return Err(CliError::Usage(format!(
+                "refusing to follow symlink '{}'",
+                entry_path.display()
+            )));
+        }
+        let fname = entry_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(str::to_string)
+            .ok_or_else(|| {
+                CliError::Usage(format!("invalid UTF-8 filename '{}'", entry_path.display()))
+            })?;
+        if sm.is_dir() {
+            let next_prefix = if rel_prefix.is_empty() {
+                fname
+            } else {
+                format!("{rel_prefix}_{fname}")
+            };
+            collect_dir_files(&entry_path, &next_prefix, depth + 1, out)?;
+        } else if sm.is_file() {
+            if out.len() >= MAX_BUNDLE_FILES {
+                return Err(CliError::Usage(format!(
+                    "folder contains more than {MAX_BUNDLE_FILES} files"
+                )));
+            }
+            out.push((entry_path, fname, rel_prefix.to_string()));
+        }
+    }
+    Ok(())
+}
+
+/// Strip trailing path separators (`/` and `\`) while preserving filesystem roots
+/// (e.g. `/`, `C:\`), so `fs::symlink_metadata` inspects the symlink itself
+/// rather than following a POSIX `dir_symlink/` trailing slash.
+fn strip_trailing_separators(path: &Path) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = path.as_os_str().as_bytes();
+        let mut end = bytes.len();
+        while end > 0 && (bytes[end - 1] == b'/' || bytes[end - 1] == b'\\') {
+            end -= 1;
+        }
+        if end == 0 || end == bytes.len() {
+            path.to_path_buf()
+        } else {
+            PathBuf::from(OsStr::from_bytes(&bytes[..end]))
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if let Some(s) = path.to_str() {
+            let trimmed = s.trim_end_matches(['/', '\\']);
+            if trimmed.is_empty()
+                || (trimmed.len() == 2 && trimmed.as_bytes()[1] == b':')
+                || trimmed.len() == s.len()
+            {
+                path.to_path_buf()
+            } else {
+                PathBuf::from(trimmed)
+            }
+        } else {
+            path.to_path_buf()
+        }
+    }
+}
+
+fn expand_send_inputs(inputs: &[PathBuf]) -> Result<Vec<ExpandedInputFile>, CliError> {
+    let mut expanded: Vec<ExpandedInputFile> = Vec::new();
+    let mut folder_seen_lower: HashSet<String> = HashSet::new();
+    let mut any_dir = false;
+
+    for path in inputs {
+        if path.as_os_str() == "-" {
+            expanded.push(ExpandedInputFile {
+                path: path.clone(),
+                display_name: None,
+            });
+            continue;
+        }
+        let probe_path = strip_trailing_separators(path);
+        let sm = match fs::symlink_metadata(&probe_path) {
+            Ok(m) => m,
+            Err(_) => {
+                // Defer missing/unreadable file errors to bundle validation or per-file send
+                // so `--separate` continues uploading remaining files as before.
+                expanded.push(ExpandedInputFile {
+                    path: path.clone(),
+                    display_name: None,
+                });
+                continue;
+            }
+        };
+        if sm.file_type().is_symlink() {
+            return Err(CliError::Usage(format!(
+                "refusing to follow symlink '{}'",
+                path.display()
+            )));
+        }
+        if sm.is_dir() {
+            any_dir = true;
+            let mut dir_files: Vec<(PathBuf, String, String)> = Vec::new();
+            collect_dir_files(&probe_path, "", 0, &mut dir_files)?;
+            if dir_files.is_empty() {
+                return Err(CliError::Usage(format!(
+                    "directory '{}' contains no regular files",
+                    path.display()
+                )));
+            }
+            for (fpath, raw_name, rel_prefix) in dir_files {
+                if expanded.len() >= MAX_BUNDLE_FILES {
+                    return Err(CliError::Usage(format!(
+                        "bundle exceeds maximum of {MAX_BUNDLE_FILES} files"
+                    )));
+                }
+                let flat_name =
+                    disambiguate_folder_filename(&raw_name, &rel_prefix, &mut folder_seen_lower)
+                        .ok_or_else(|| {
+                            CliError::Usage(format!(
+                                "filename '{}' is not valid for a bundle",
+                                fpath.display()
+                            ))
+                        })?;
+                expanded.push(ExpandedInputFile {
+                    path: fpath,
+                    display_name: Some(flat_name),
+                });
+            }
+        } else {
+            if expanded.len() >= MAX_BUNDLE_FILES {
+                return Err(CliError::Usage(format!(
+                    "bundle exceeds maximum of {MAX_BUNDLE_FILES} files"
+                )));
+            }
+            if let Some(name) = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .and_then(sanitize_filename)
+            {
+                folder_seen_lower.insert(name.to_lowercase());
+            }
+            expanded.push(ExpandedInputFile {
+                path: path.clone(),
+                display_name: None,
+            });
+        }
+    }
+
+    if any_dir && expanded.is_empty() {
+        return Err(CliError::Usage(
+            "directory contains no regular files".to_string(),
+        ));
+    }
+    Ok(expanded)
+}
+
 struct ValidatedBundle {
     canonical_paths: Vec<PathBuf>,
     entries: Vec<BundleFileEntry>,
@@ -730,7 +1060,7 @@ struct ValidatedBundle {
 }
 
 fn validate_bundle_files(
-    files: &[PathBuf],
+    files: &[ExpandedInputFile],
     omit_filenames: bool,
 ) -> Result<ValidatedBundle, CliError> {
     let mut canonical_paths = Vec::with_capacity(files.len());
@@ -738,7 +1068,8 @@ fn validate_bundle_files(
     let mut seen_lower: HashSet<String> = HashSet::with_capacity(files.len());
     let mut total_size: u64 = 0;
 
-    for (idx, file_path) in files.iter().enumerate() {
+    for (idx, item) in files.iter().enumerate() {
+        let file_path = &item.path;
         if file_path.as_os_str() == "-" {
             return Err(CliError::Usage(
                 "stdin ('-') is not supported in file list; pass regular file paths".to_string(),
@@ -769,6 +1100,8 @@ fn validate_bundle_files(
 
         let name = if omit_filenames {
             format!("file-{:02}.bin", idx + 1)
+        } else if let Some(ref flat) = item.display_name {
+            flat.clone()
         } else {
             let raw_name = file_path
                 .file_name()
@@ -4619,6 +4952,50 @@ pub fn run_cancel(opts: CancelOptions, interrupted: &AtomicBool) -> Result<(), C
         println!("{line}");
     } else {
         println!("Deleted drop {drop_id}");
+    }
+
+    Ok(())
+}
+
+pub fn run_revoke(opts: RevokeOptions, interrupted: &AtomicBool) -> Result<(), CliError> {
+    let (host, drop_id) = parse_cancel_target(&opts.target, opts.host.as_deref())?;
+    let tor_resolution = resolve_tor_for_host(&opts.tor_mode, &host)?;
+    warn_if_cleartext_http(&host, opts.json);
+
+    let client = RelayHttpClient::new(host.clone(), tor_resolution)?;
+    match client.delete_drop(&drop_id, interrupted) {
+        Ok(_) => {
+            if let Ok(dir) = resolve_state_dir() {
+                remove_states_for_drop(&dir, &host, &drop_id);
+            }
+        }
+        Err(err) => {
+            if matches!(
+                err,
+                CliError::Relay {
+                    status: 404 | 410,
+                    ..
+                }
+            ) {
+                if let Ok(dir) = resolve_state_dir() {
+                    remove_states_for_drop(&dir, &host, &drop_id);
+                }
+            }
+            return Err(err);
+        }
+    }
+
+    if opts.json {
+        let out = RevokeJsonOut {
+            ok: true,
+            drop_id,
+            revoked: true,
+        };
+        let line = serde_json::to_string(&out)
+            .map_err(|e| CliError::General(format!("failed to serialize output: {e}")))?;
+        println!("{line}");
+    } else {
+        println!("Revoked drop {drop_id} (permanently deleted from relay).");
     }
 
     Ok(())

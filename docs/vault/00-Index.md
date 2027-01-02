@@ -11,7 +11,7 @@ tags:
 > **Read order for agents:** Start here (`00-Index.md`) and [[05-Now]], then pull only the 1–3 notes relevant to your task. Normative specs live in `docs/THREAT_MODEL.md`, `docs/FORMAT.md`, and `docs/API.md` (never duplicate them here).
 
 ## Current State
-- [[05-Now]] — Rolling `< 40`-line status: shipped baseline (`v2.8.1`), open tech debt, and next 3 priorities.
+- [[05-Now]] — Rolling `< 40`-line status: shipped baseline (`v2.9.0`), open tech debt, and next 3 priorities.
 
 ## 01 — Architecture
 - [[01-Architecture/System-Overview|System Overview]] — Crate DAG (`crypto`, `relay`, `cli`, `license`, `loadtest`), vanilla TS + WASM web client, blind-relay boundaries, and wire format v1/v2 summary.
@@ -30,6 +30,7 @@ tags:
 
 ## 03 — Active Specs
 - [[03-Specs/README|Specs Index & Template]] — Spec authoring rules, lifecycle statuses, and active feature specs.
+- [[03-Specs/v2-9-0-quick-wins-bundle|v2.9.0 Quick Wins Bundle Spec]] — Completed Phase 27 spec (Sender Burn/Revoke, Mobile Share, CLI folder send & `--copy`, public `/v1/status` epoch transparency).
 - [[03-Specs/v2-8-0-subgib-credits-and-send-ux|v2.8.0 256 MiB Credits & Send UX Spec]] — Completed Phase 26 spec (`256 MiB` credits, GiB display, compact Send UI, `.ndcredits` drag-and-drop, opt-in `nulldrop_passbook_v1` auto-load).
 - [[03-Specs/v2-7-0-blind-quota-credits|v2.7.0 RFC 9474 Blind Quota Credits Spec]] — Completed Phase 25 spec (Step 0 `v2.6.3` PURB hotfix + Phase 25A blind-credit protocol + Phase 25B pure-TS Web & CLI UX).
 - [[03-Specs/v2-6-0-payments-vending|v2.6.0 Payments & License Vending Spec]] — Completed Phase 24 spec (`crates/vending`, relay `/v1/capabilities` advertisement, Paper Manifest payment modal + auto-fill across 7 languages, Docker `--profile payments`).

@@ -13,6 +13,7 @@ Specs in `docs/vault/03-Specs/` are authored by the **NullDrop Advisor** (`.agen
 *(None currently active — start a new preflight with `nulldrop-advisor`.)*
 
 ## Completed Specs
+- [[03-Specs/v2-9-0-quick-wins-bundle|v2.9.0 — Quick Wins Bundle (Revoke, Mobile Share, CLI Folder/--copy, Public Status)]] (`status: done`, Phase 27)
 - [[03-Specs/v2-8-0-subgib-credits-and-send-ux|v2.8.0 — 256 MiB Quota Credits, Simplified Send UX & Opt-In Passbook Auto-Load]] (`status: done`, Phase 26)
 - [[03-Specs/v2-7-0-blind-quota-credits|v2.7.0 — RFC 9474 Blind-Signed Quota Credits (ndc1.)]] (`status: done`, Phase 25)
 - [[03-Specs/v2-6-0-payments-vending|v2.6.0 — Integrated Automated Payments & License Vending]] (`status: done`, Phase 24)

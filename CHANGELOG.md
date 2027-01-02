@@ -5,6 +5,16 @@ All notable changes to NullDrop are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.9.0] - 2027-01-02
+
+*No new dependencies; `Cargo.lock` workspace version bump only.*
+
+### Added
+- **Sender Burn / Revoke Now (Web UI & CLI):** Added a 2-step `#revoke-drop-btn` on the Web UI receipt screen (5s confirm auto-reset; calls `DELETE /v1/drops/:id`, immediately wipes link/QR DOM, and disables action buttons) and `nulldrop revoke <url-or-id> [--yes]` in the CLI (strips `#fragment` locally per Rule 8 and cleans local resume state).
+- **Mobile Native Share:** Added `#share-url-btn` on the Web UI receipt screen using `navigator.share`, displayed only on browsers that support the Web Share API.
+- **CLI Folder Send & `--copy`:** `nulldrop send ./folder` now recursively bundles directories (strictly refusing symlinks via `symlink_metadata`, enforcing max depth 32 and empty-dir checks, with deterministic sorting and collision-safe flattened filenames per ADR-005); `nulldrop send --copy` pipes the share URL via `stdin` (never `argv`) to the native OS clipboard tool (`clip.exe`, `pbcopy`, `wl-copy`/`xclip`/`xsel`) with a non-fatal warning if unavailable.
+- **Public Epoch Transparency & Live Status (`GET /v1/status`):** Added unauthenticated zero-PII `GET /v1/status` (`Control` rate limit) returning relay version, uptime, blind-credit status, and active monthly RSA-2048 epoch `spki_sha256` fingerprints, paired with a Paper Manifest `Status & Transparency` footer modal across all 7 languages.
+
 ## [2.8.1] - 2027-01-02
 
 *No new dependencies; `Cargo.lock` workspace version bump only.*

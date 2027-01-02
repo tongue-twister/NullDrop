@@ -299,6 +299,27 @@ export const de: Record<MessageKey, string> = {
     " Ein globaler passiver Beobachter, der Absender und Empfänger überwacht, kann Verkehrszeiten korrelieren. Tor erhöht die Kosten dafür, löst das Problem aber nicht.",
   "footer.font_licenses": "Schriftlizenzen (SIL OFL 1.1)",
   "footer.docs_link": "Dokumentation",
+  "footer.status_transparency": "Status & Transparenz",
+
+  "send.success.share_link": "Teilen",
+  "send.success.revoke_btn": "Jetzt vernichten / widerrufen",
+  "send.success.revoke_confirm": "Erneut klicken zum endgültigen Löschen",
+  "send.success.revoked_notice":
+    "Drop dauerhaft vom Relay gelöscht. Dieser Link ist nicht mehr gültig.",
+
+  "status.modal.title": "Relay-Status & Epochentransparenz",
+  "status.modal.subtitle":
+    "Öffentliche Zero-PII-Relay-Metadaten und aktive monatliche RSA-2048-Epochenschlüssel-Fingerabdrücke zur unabhängigen Anti-Key-Tagging-Prüfung.",
+  "status.modal.loading": "Lade Relay-Status...",
+  "status.modal.version": "Version",
+  "status.modal.uptime": "Laufzeit",
+  "status.modal.credits": "Blind-Credits",
+  "status.modal.credits_on": "Aktiviert",
+  "status.modal.credits_off": "Deaktiviert",
+  "status.modal.no_epochs": "Noch keine aktiven monatlichen Epochenschlüssel gepinnt.",
+  "status.modal.epoch_label": "Epoche",
+  "status.modal.copy_fp": "SHA-256 kopieren",
+  "status.modal.error": "Relay-Status konnte nicht geladen werden. Bitte erneut versuchen.",
 
   "admin.auth.title": "Admin-Authentifizierung",
   "admin.auth.label": "Admin-Token",

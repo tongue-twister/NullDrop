@@ -302,6 +302,27 @@ export const en = {
     " A global passive observer watching both sender and receiver can correlate traffic timing. Tor raises the cost of traffic correlation, but does not solve it.",
   "footer.font_licenses": "Font licenses (SIL OFL 1.1)",
   "footer.docs_link": "Docs",
+  "footer.status_transparency": "Status & Transparency",
+
+  "send.success.share_link": "Share",
+  "send.success.revoke_btn": "Burn / Revoke now",
+  "send.success.revoke_confirm": "Click again to permanently delete",
+  "send.success.revoked_notice":
+    "Drop permanently deleted from relay. This link is no longer valid.",
+
+  "status.modal.title": "Relay Status & Epoch Transparency",
+  "status.modal.subtitle":
+    "Public zero-PII relay metadata and active monthly RSA-2048 epoch key fingerprints for independent anti-key-tagging verification.",
+  "status.modal.loading": "Loading relay status...",
+  "status.modal.version": "Version",
+  "status.modal.uptime": "Uptime",
+  "status.modal.credits": "Blind credits",
+  "status.modal.credits_on": "Enabled",
+  "status.modal.credits_off": "Disabled",
+  "status.modal.no_epochs": "No active monthly epoch keys pinned yet.",
+  "status.modal.epoch_label": "Epoch",
+  "status.modal.copy_fp": "Copy SHA-256",
+  "status.modal.error": "Could not load relay status. Try again.",
 
   "admin.auth.title": "Admin authentication",
   "admin.auth.label": "Admin token",

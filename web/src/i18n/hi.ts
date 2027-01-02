@@ -284,6 +284,27 @@ export const hi: Record<MessageKey, string> = {
     " भेजने वाले और प्राप्त करने वाले दोनों पर नज़र रखने वाला वैश्विक निष्क्रिय पर्यवेक्षक ट्रैफ़िक समय का सहसंबंध कर सकता है। Tor इसकी लागत बढ़ाता है, लेकिन इसे पूरी तरह हल नहीं करता।",
   "footer.font_licenses": "फ़ॉन्ट लाइसेंस (SIL OFL 1.1)",
   "footer.docs_link": "दस्तावेज़",
+  "footer.status_transparency": "स्थिति और पारदर्शिता",
+
+  "send.success.share_link": "साझा करें",
+  "send.success.revoke_btn": "अभी नष्ट / रद्द करें",
+  "send.success.revoke_confirm": "स्थायी रूप से हटाने के लिए फिर क्लिक करें",
+  "send.success.revoked_notice":
+    "ड्रॉप रिले से स्थायी रूप से हटा दिया गया है। यह लिंक अब मान्य नहीं है।",
+
+  "status.modal.title": "रिले स्थिति और युग पारदर्शिता",
+  "status.modal.subtitle":
+    "स्वतंत्र एंटी-की-टैगिंग सत्यापन के लिए सार्वजनिक शून्य-PII रिले मेटाडेटा और सक्रिय मासिक RSA-2048 युग कुंजी फ़िंगरप्रिंट।",
+  "status.modal.loading": "रिले स्थिति लोड हो रही है...",
+  "status.modal.version": "संस्करण",
+  "status.modal.uptime": "अपटाइम",
+  "status.modal.credits": "ब्लाइंड क्रेडिट",
+  "status.modal.credits_on": "सक्रिय",
+  "status.modal.credits_off": "निष्क्रिय",
+  "status.modal.no_epochs": "अभी कोई सक्रिय मासिक युग कुंजी पिन नहीं है।",
+  "status.modal.epoch_label": "युग",
+  "status.modal.copy_fp": "SHA-256 कॉपी करें",
+  "status.modal.error": "रिले स्थिति लोड नहीं हो सकी। पुनः प्रयास करें।",
 
   "admin.auth.title": "एडमिन प्रमाणीकरण",
   "admin.auth.label": "एडमिन टोकन",

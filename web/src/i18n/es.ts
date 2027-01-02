@@ -299,6 +299,27 @@ export const es: Record<MessageKey, string> = {
     " Un observador pasivo global que vigile al remitente y al destinatario puede correlacionar los tiempos del tráfico. Tor eleva el coste de la correlación, pero no la elimina.",
   "footer.font_licenses": "Licencias de fuentes (SIL OFL 1.1)",
   "footer.docs_link": "Documentación",
+  "footer.status_transparency": "Estado y transparencia",
+
+  "send.success.share_link": "Compartir",
+  "send.success.revoke_btn": "Destruir / Revocar ahora",
+  "send.success.revoke_confirm": "Haz clic otra vez para eliminar permanentemente",
+  "send.success.revoked_notice":
+    "Envío eliminado permanentemente del relé. Este enlace ya no es válido.",
+
+  "status.modal.title": "Estado del relé y transparencia de épocas",
+  "status.modal.subtitle":
+    "Metadatos públicos sin PII del relé y huellas de claves RSA-2048 mensuales activas para verificación independiente contra etiquetado de claves.",
+  "status.modal.loading": "Cargando estado del relé...",
+  "status.modal.version": "Versión",
+  "status.modal.uptime": "Tiempo activo",
+  "status.modal.credits": "Créditos ciegos",
+  "status.modal.credits_on": "Habilitados",
+  "status.modal.credits_off": "Deshabilitados",
+  "status.modal.no_epochs": "Aún no hay claves de época mensuales fijadas.",
+  "status.modal.epoch_label": "Época",
+  "status.modal.copy_fp": "Copiar SHA-256",
+  "status.modal.error": "No se pudo cargar el estado del relé. Inténtalo de nuevo.",
 
   "admin.auth.title": "Autenticación de administrador",
   "admin.auth.label": "Token de administrador",

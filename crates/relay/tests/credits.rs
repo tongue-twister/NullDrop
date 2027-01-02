@@ -803,3 +803,61 @@ async fn mixed_batch_with_acked_fresh_and_spent_credits_rolls_back_atomically() 
     assert_eq!(st, StatusCode::OK);
     assert_eq!(ok_val["data"]["credits_attached"], 2);
 }
+
+#[tokio::test]
+async fn public_status_returns_version_uptime_epoch_fingerprint_and_zero_admin_fields() {
+    let h = Harness::new(exact_purb_wire_v2(20 * CREDIT_UNIT_BYTES));
+    let valid_cert = h.sign_epoch_cert(TEST_KID, &h.rsa_spki_der);
+    let c1 = h.mint_credit(TEST_KID, 77);
+
+    // Pin TEST_KID by creating a drop with c1 + valid_cert.
+    let (nonce, counter) = h.solve_pow().await;
+    let (st, _) = h
+        .send(
+            h.req(
+                Method::POST,
+                "/v1/drops",
+                Body::from(
+                    json!({
+                        "pow": { "nonce": nonce, "counter": counter },
+                        "credits": [c1],
+                        "epoch_cert": valid_cert,
+                    })
+                    .to_string(),
+                ),
+            ),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, val) = h
+        .send(h.req(Method::GET, "/v1/status", Body::empty()))
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let data = val["data"].as_object().expect("data object");
+    assert_eq!(data["version"], env!("CARGO_PKG_VERSION"));
+    assert!(data["uptime_secs"].as_u64().is_some());
+    assert_eq!(data["credits_enabled"], true);
+
+    let expected_fp = hex::encode(Sha256::digest(&h.rsa_spki_der));
+    let epochs = data["active_epochs"].as_array().expect("active_epochs");
+    assert_eq!(epochs.len(), 1);
+    assert_eq!(epochs[0]["kid"], TEST_KID);
+    assert_eq!(epochs[0]["spki_sha256"], expected_fp);
+    assert!(epochs[0]["expires_at"].as_str().unwrap().ends_with('Z'));
+
+    // Strictly zero private admin fields exposed
+    for forbidden in [
+        "active_drops",
+        "total_bytes",
+        "db_path",
+        "data_dir",
+        "admin_token",
+        "license_pubkey",
+    ] {
+        assert!(
+            !data.contains_key(forbidden),
+            "/v1/status must never expose '{forbidden}'"
+        );
+    }
+}

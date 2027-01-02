@@ -273,6 +273,27 @@ export const zh: Record<MessageKey, string> = {
     " 同时监控发送方和接收方的全局被动观察者可以关联流量时间。Tor 可提高流量关联成本，但无法彻底解决此问题。",
   "footer.font_licenses": "字体许可（SIL OFL 1.1）",
   "footer.docs_link": "文档",
+  "footer.status_transparency": "状态与透明度",
+
+  "send.success.share_link": "分享",
+  "send.success.revoke_btn": "立即销毁 / 撤销",
+  "send.success.revoke_confirm": "再次点击以永久删除",
+  "send.success.revoked_notice":
+    "已从中继永久删除。此链接已失效。",
+
+  "status.modal.title": "中继状态与纪元透明度",
+  "status.modal.subtitle":
+    "公开无个人信息的零隐私中继元数据及当前月度 RSA-2048 纪元密钥指纹，用于独立验证防密钥标记。",
+  "status.modal.loading": "正在加载中继状态...",
+  "status.modal.version": "版本",
+  "status.modal.uptime": "运行时间",
+  "status.modal.credits": "盲签名配额",
+  "status.modal.credits_on": "已启用",
+  "status.modal.credits_off": "未启用",
+  "status.modal.no_epochs": "尚未固定活跃的月度纪元密钥。",
+  "status.modal.epoch_label": "纪元",
+  "status.modal.copy_fp": "复制 SHA-256",
+  "status.modal.error": "无法加载中继状态，请重试。",
 
   "admin.auth.title": "管理员身份验证",
   "admin.auth.label": "管理员令牌",

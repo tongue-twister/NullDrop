@@ -264,6 +264,19 @@ export interface DeleteDropData {
   deleted: boolean;
 }
 
+export interface RelayStatusEpoch {
+  kid: string;
+  spki_sha256: string;
+  expires_at: string;
+}
+
+export interface RelayStatusData {
+  version: string;
+  uptime_secs: number;
+  credits_enabled: boolean;
+  active_epochs: RelayStatusEpoch[];
+}
+
 export type RetryStatusCallback = (message: string) => void;
 
 async function sleepMs(ms: number, signal?: AbortSignal): Promise<void> {
@@ -435,6 +448,24 @@ export class RelayClient {
       onReachability?.(false);
       return { ...DEFAULT_CAPABILITIES };
     }
+  }
+
+  public async getStatus(): Promise<RelayStatusData> {
+    const url = buildApiUrl(this.origin, "/v1/status");
+    const resp = await fetch(url, {
+      method: "GET",
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      cache: "no-store",
+    });
+    if (!resp.ok) {
+      throw await parseErrorResponse(resp, false);
+    }
+    const env = (await resp.json()) as ApiEnvelope<RelayStatusData>;
+    if (!env.data) {
+      throw new RelayHttpError(resp.status, "INTERNAL_ERROR", "Missing status data");
+    }
+    return env.data;
   }
 
   public async requestPowChallenge(

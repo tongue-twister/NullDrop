@@ -3235,3 +3235,96 @@ test("v2.8.0 256 MiB GiB display, .ndcredits drag-and-drop, and opt-in browser p
 
   await ctx.close();
 });
+
+test("v2.9.0 2-step Burn/Revoke wipes receipt DOM, deletes drop (404 on claim), and Status & Transparency modal renders cleanly at 320px", async ({
+  browser,
+}) => {
+  const ctx = await browser.newContext({
+    viewport: { width: 320, height: 568 },
+    locale: "en-US",
+  });
+  const page = await ctx.newPage();
+
+  await page.goto(`${baseUrl}/`);
+  const samplePath = join(workDir, "v29-revoke-me.txt");
+  writeFileSync(samplePath, "burn this drop right after upload");
+  await page.setInputFiles("#file-input", samplePath);
+  await page.click("#send-btn");
+  await expect(page.locator("#upload-result")).toBeVisible({ timeout: 30_000 });
+
+  const shareUrl = await page.locator("#share-url").inputValue();
+  const dropIdMatch = /\/d\/([A-Za-z0-9_-]{22})#/.exec(shareUrl);
+  expect(dropIdMatch).not.toBeNull();
+  const dropId = dropIdMatch![1];
+
+  // Desktop/headless Chromium has no navigator.share -> #share-url-btn stays hidden
+  await expect(page.locator("#share-url-btn")).toBeHidden();
+
+  // 1st click on #revoke-drop-btn enters confirm state without deleting
+  await expect(page.locator("#revoke-drop-btn")).toBeVisible();
+  await page.click("#revoke-drop-btn");
+  await expect(page.locator("#revoke-drop-btn")).toContainText("Click again");
+
+  // 2nd click sends DELETE /v1/drops/:id, wipes sensitive DOM, disables action buttons, shows notice
+  const deletePromise = page.waitForResponse(
+    (resp) =>
+      resp.url().endsWith(`/v1/drops/${dropId}`) &&
+      resp.request().method() === "DELETE"
+  );
+  await page.click("#revoke-drop-btn");
+  const delResp = await deletePromise;
+  expect(delResp.status()).toBe(200);
+
+  await expect(page.locator("#receipt-revoked-notice")).toBeVisible();
+  expect(await page.locator("#share-url").inputValue()).toBe("");
+  expect(await page.locator("#share-url-split").textContent()).toBe("");
+  expect(await page.locator("#qr-container").textContent()).toBe("");
+  await expect(page.locator("#copy-url-btn")).toBeDisabled();
+  await expect(page.locator("#revoke-drop-btn")).toBeDisabled();
+
+  // Subsequent claim on relay MUST return 404
+  const claimResp = await fetch(`${baseUrl}/v1/drops/${dropId}/claim`, {
+    method: "POST",
+  });
+  expect(claimResp.status).toBe(404);
+
+  // Open Status & Transparency modal (mocking active_epochs so fingerprint UI is exercised too)
+  await page.route("**/v1/status", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          version: "2.8.1",
+          uptime_secs: 3665,
+          credits_enabled: true,
+          active_epochs: [
+            {
+              kid: "2027-01",
+              spki_sha256: "a".repeat(64),
+              expires_at: "2027-04-01T00:00:00Z",
+            },
+          ],
+        },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  await page.click("#status-transparency-btn");
+  await expect(page.locator("#status-modal")).toBeVisible();
+  await expect(page.locator("#status-modal-meta")).toContainText("v2.8.1");
+  await expect(page.locator("#status-modal-epochs")).toContainText("2027-01");
+  await expect(page.locator("#status-modal-epochs")).toContainText("a".repeat(64));
+
+  const overflowStatus = await page.evaluate(
+    () => document.documentElement.scrollWidth > window.innerWidth
+  );
+  expect(overflowStatus).toBe(false);
+
+  await page.click("#status-modal-close");
+  await expect(page.locator("#status-modal")).toBeHidden();
+
+  await ctx.close();
+});

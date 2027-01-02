@@ -2718,9 +2718,16 @@ function initSendView(
   const qrWrapEl = document.getElementById("qr-wrap");
   const qrPwCaptionEl = document.getElementById("qr-pw-caption");
   const copyUrlBtn = byId<HTMLButtonElement>("copy-url-btn");
+  const shareUrlBtn = document.getElementById(
+    "share-url-btn"
+  ) as HTMLButtonElement | null;
   const copyCliBtn = document.getElementById(
     "copy-cli-btn"
   ) as HTMLButtonElement | null;
+  const revokeDropBtn = document.getElementById(
+    "revoke-drop-btn"
+  ) as HTMLButtonElement | null;
+  const receiptRevokedNotice = document.getElementById("receipt-revoked-notice");
   const copyBgCmdBtn = document.getElementById("copy-bg-cmd") as HTMLButtonElement | null;
   const copyDockerCmdBtn = document.getElementById("copy-docker-cmd") as HTMLButtonElement | null;
   const qrContainer = byId<HTMLElement>("qr-container");
@@ -4514,8 +4521,24 @@ function initSendView(
     }
   };
 
+  let revokeConfirmTimer: ReturnType<typeof setTimeout> | null = null;
+  let revokePendingConfirm = false;
+
+  const clearRevokeConfirm = () => {
+    if (revokeConfirmTimer !== null) {
+      clearTimeout(revokeConfirmTimer);
+      revokeConfirmTimer = null;
+    }
+    revokePendingConfirm = false;
+    if (revokeDropBtn) {
+      revokeDropBtn.dataset.i18n = "send.success.revoke_btn";
+      revokeDropBtn.textContent = t("send.success.revoke_btn");
+    }
+  };
+
   if (tabAdmin && adminView) {
     tabAdmin.addEventListener("click", async () => {
+      clearRevokeConfirm();
       closePaymentModal();
       leaveSpaReceiveView();
       if (receiveLinkInput) receiveLinkInput.value = "";
@@ -4705,6 +4728,7 @@ function initSendView(
   });
 
   tabReceive.addEventListener("click", () => {
+    clearRevokeConfirm();
     closePaymentModal();
     leaveSpaReceiveView();
     stopExpiryCountdown();
@@ -4787,6 +4811,7 @@ function initSendView(
       }
       // Strip fragment before transitioning to receive view; never auto-claim.
       history.replaceState(null, "", parsedUrl.pathname);
+      clearRevokeConfirm();
       stopExpiryCountdown();
       clearAdminToken();
       clearLastSentPassword();
@@ -4816,6 +4841,8 @@ function initSendView(
     );
   }
   let activeDropId: string | null = null;
+  let lastDropId: string | null = null;
+  let lastShareUrl: string | null = null;
   let lastQrSvg: string | null = null;
   let pausedUpload: PausedUploadState | null = null;
   let onlineResumeHandler: (() => void) | null = null;
@@ -5388,7 +5415,87 @@ function initSendView(
     setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
   });
 
+  if (shareUrlBtn) {
+    shareUrlBtn.addEventListener("click", async () => {
+      if (!lastShareUrl) return;
+      if (typeof navigator === "undefined" || typeof navigator.share !== "function") {
+        return;
+      }
+      try {
+        await navigator.share({ title: "NullDrop", url: lastShareUrl });
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+          return;
+        }
+      }
+    });
+  }
+
+  if (revokeDropBtn) {
+    revokeDropBtn.addEventListener("click", async () => {
+      if (!lastDropId || revokeDropBtn.disabled) return;
+      if (!revokePendingConfirm) {
+        revokePendingConfirm = true;
+        revokeDropBtn.dataset.i18n = "send.success.revoke_confirm";
+        revokeDropBtn.textContent = t("send.success.revoke_confirm");
+        if (revokeConfirmTimer !== null) clearTimeout(revokeConfirmTimer);
+        revokeConfirmTimer = setTimeout(() => {
+          clearRevokeConfirm();
+        }, 5000);
+        return;
+      }
+
+      const dropToRevoke = lastDropId;
+      clearRevokeConfirm();
+      revokeDropBtn.disabled = true;
+      try {
+        await client.deleteDrop(dropToRevoke);
+      } catch (err) {
+        if (!(err instanceof RelayHttpError && err.status === 404)) {
+          revokeDropBtn.disabled = false;
+          showSendError(
+            t("error.relay"),
+            err instanceof Error ? err.message : t("error.relay_detail")
+          );
+          return;
+        }
+      }
+
+      // Drop burned (or already gone): wipe all sensitive link/QR DOM immediately.
+      clearLastSentPassword();
+      stopExpiryCountdown();
+      lastDropId = null;
+      lastShareUrl = null;
+      shareUrlInput.value = "";
+      if (shareUrlSplit) shareUrlSplit.textContent = "";
+      qrContainer.textContent = "";
+      lastQrSvg = null;
+      if (qrWrapEl) hide(qrWrapEl);
+      copyUrlBtn.disabled = true;
+      if (copyCliBtn) copyCliBtn.disabled = true;
+      if (shareUrlBtn) shareUrlBtn.disabled = true;
+      if (toggleQrBtn) toggleQrBtn.disabled = true;
+      downloadQrBtn.disabled = true;
+      revokeDropBtn.disabled = true;
+      if (receiptRevokedNotice) show(receiptRevokedNotice);
+      hideSendWarning();
+    });
+  }
+
   const resetSendView = () => {
+    clearRevokeConfirm();
+    lastDropId = null;
+    lastShareUrl = null;
+    if (receiptRevokedNotice) hide(receiptRevokedNotice);
+    copyUrlBtn.disabled = false;
+    if (copyCliBtn) copyCliBtn.disabled = false;
+    if (shareUrlBtn) {
+      shareUrlBtn.disabled = false;
+      hide(shareUrlBtn);
+    }
+    if (toggleQrBtn) toggleQrBtn.disabled = false;
+    downloadQrBtn.disabled = false;
+    if (revokeDropBtn) revokeDropBtn.disabled = false;
     stopExpiryCountdown();
     detachOnlineListener();
     setEngineBadge(document.getElementById("upload-engine-badge"), null);
@@ -5466,6 +5573,27 @@ function initSendView(
     expiresAt: string | null,
     activePassword: string | undefined
   ) => {
+    clearRevokeConfirm();
+    lastShareUrl = shareUrl;
+    const dropPathMatch = /\/d\/([A-Za-z0-9_-]{22})(?:#|$)/.exec(shareUrl);
+    lastDropId = dropPathMatch ? dropPathMatch[1] : null;
+    if (receiptRevokedNotice) hide(receiptRevokedNotice);
+    copyUrlBtn.disabled = false;
+    if (copyCliBtn) copyCliBtn.disabled = false;
+    if (toggleQrBtn) toggleQrBtn.disabled = false;
+    downloadQrBtn.disabled = false;
+    if (revokeDropBtn) revokeDropBtn.disabled = !lastDropId;
+    if (shareUrlBtn) {
+      shareUrlBtn.disabled = false;
+      if (
+        typeof navigator !== "undefined" &&
+        typeof navigator.share === "function"
+      ) {
+        show(shareUrlBtn);
+      } else {
+        hide(shareUrlBtn);
+      }
+    }
     lastDropExpiresAt = expiresAt;
     if (files.length >= 2) {
       lastReceiptBundleCount = files.length;
@@ -6607,6 +6735,138 @@ function switchLang(lang: Lang): void {
   }
 }
 
+function initStatusModal(client: RelayClient): void {
+  const statusTransparencyBtn = document.getElementById(
+    "status-transparency-btn"
+  ) as HTMLButtonElement | null;
+  const statusModal = document.getElementById("status-modal");
+  const statusModalClose = document.getElementById(
+    "status-modal-close"
+  ) as HTMLButtonElement | null;
+  const statusModalError = document.getElementById("status-modal-error");
+  const statusModalMeta = document.getElementById("status-modal-meta");
+  const statusModalEpochs = document.getElementById("status-modal-epochs");
+
+  const closeStatusModal = () => {
+    if (statusModal) hide(statusModal);
+    if (statusTransparencyBtn) statusTransparencyBtn.focus();
+  };
+
+  const openStatusModal = async () => {
+    if (!statusModal) return;
+    if (statusModalError) {
+      statusModalError.textContent = "";
+      hide(statusModalError);
+    }
+    if (statusModalMeta) statusModalMeta.textContent = "";
+    if (statusModalEpochs) {
+      statusModalEpochs.textContent = t("status.modal.loading");
+    }
+    show(statusModal);
+    if (statusModalClose) statusModalClose.focus();
+
+    try {
+      const st = await client.getStatus();
+      if (statusModalMeta) {
+        statusModalMeta.textContent = "";
+        const addMetaRow = (label: string, value: string, mono = true) => {
+          const row = document.createElement("div");
+          row.className = "receipt-meta__row";
+          const dt = document.createElement("dt");
+          dt.className = "receipt-meta__key";
+          dt.textContent = label;
+          const dd = document.createElement("dd");
+          dd.className = mono
+            ? "receipt-meta__val receipt-meta__val--mono"
+            : "receipt-meta__val";
+          dd.textContent = value;
+          row.appendChild(dt);
+          row.appendChild(dd);
+          statusModalMeta.appendChild(row);
+        };
+        addMetaRow(t("status.modal.version"), `v${st.version}`);
+        addMetaRow(t("status.modal.uptime"), formatUptime(st.uptime_secs));
+        addMetaRow(
+          t("status.modal.credits"),
+          st.credits_enabled
+            ? t("status.modal.credits_on")
+            : t("status.modal.credits_off"),
+          false
+        );
+      }
+      if (statusModalEpochs) {
+        statusModalEpochs.textContent = "";
+        if (st.active_epochs.length === 0) {
+          const empty = document.createElement("p");
+          empty.className = "payment-modal__subtitle";
+          empty.textContent = t("status.modal.no_epochs");
+          statusModalEpochs.appendChild(empty);
+        } else {
+          for (const ep of st.active_epochs) {
+            const card = document.createElement("div");
+            card.className = "status-epoch-row";
+
+            const head = document.createElement("div");
+            head.className = "status-epoch-row__head";
+            const kidEl = document.createElement("span");
+            kidEl.className = "status-epoch-row__kid";
+            kidEl.textContent = `${t("status.modal.epoch_label")} ${ep.kid}`;
+            const expEl = document.createElement("span");
+            expEl.className = "status-epoch-row__exp";
+            expEl.textContent = ep.expires_at;
+            head.appendChild(kidEl);
+            head.appendChild(expEl);
+
+            const fpRow = document.createElement("div");
+            fpRow.className = "status-epoch-fp";
+            const hashEl = document.createElement("code");
+            hashEl.className = "status-epoch-fp__hash";
+            hashEl.textContent = ep.spki_sha256;
+            const copyFpBtn = document.createElement("button");
+            copyFpBtn.type = "button";
+            copyFpBtn.className = "btn btn--ghost btn--tiny";
+            copyFpBtn.textContent = t("status.modal.copy_fp");
+            copyFpBtn.addEventListener("click", () => {
+              void copyWithFeedback(ep.spki_sha256, copyFpBtn);
+            });
+            fpRow.appendChild(hashEl);
+            fpRow.appendChild(copyFpBtn);
+
+            card.appendChild(head);
+            card.appendChild(fpRow);
+            statusModalEpochs.appendChild(card);
+          }
+        }
+      }
+    } catch {
+      if (statusModalEpochs) statusModalEpochs.textContent = "";
+      if (statusModalError) {
+        statusModalError.textContent = t("status.modal.error");
+        show(statusModalError);
+      }
+    }
+  };
+
+  if (statusTransparencyBtn) {
+    statusTransparencyBtn.addEventListener("click", () => {
+      void openStatusModal();
+    });
+  }
+  if (statusModalClose) {
+    statusModalClose.addEventListener("click", closeStatusModal);
+  }
+  if (statusModal) {
+    statusModal.addEventListener("click", (ev: MouseEvent) => {
+      if (ev.target === statusModal) closeStatusModal();
+    });
+    window.addEventListener("keydown", (ev: KeyboardEvent) => {
+      if (ev.key === "Escape" && !statusModal.classList.contains("hidden")) {
+        closeStatusModal();
+      }
+    });
+  }
+}
+
 export function bootstrap(): void {
   const initialLang = detectLang();
   setLang(initialLang);
@@ -6650,6 +6910,7 @@ export function bootstrap(): void {
   }
 
   const client = new RelayClient(location.origin);
+  initStatusModal(client);
   if (location.pathname.startsWith("/d/")) {
     initReceiveView(client);
   } else {

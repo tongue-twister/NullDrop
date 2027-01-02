@@ -93,6 +93,10 @@ pub fn build_router_with_web(
 ) -> Router {
     let mut router = Router::new()
         .route(
+            "/v1/status",
+            get(get_status).fallback(method_not_allowed_fallback),
+        )
+        .route(
             "/v1/capabilities",
             get(get_capabilities).fallback(method_not_allowed_fallback),
         )
@@ -208,6 +212,14 @@ struct RelayEpochKeyView {
 #[derive(Debug, Serialize)]
 struct CreditEpochsResponse {
     epochs: Vec<RelayEpochKeyView>,
+}
+
+#[derive(Debug, Serialize)]
+struct PublicStatusResponse {
+    version: &'static str,
+    uptime_secs: u64,
+    credits_enabled: bool,
+    active_epochs: Vec<RelayEpochKeyView>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -377,6 +389,47 @@ async fn get_capabilities(
         credit_ttl_long_multiplier: CREDIT_TTL_LONG_MULTIPLIER,
     })
     .into_response()
+}
+
+async fn get_status(
+    State(state): State<AppState>,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let now = state.clock.now_secs();
+    let peer_ip = extract_peer_ip(&headers, connect_info, state.config.trust_proxy);
+    if let Err(err) = state.rate_limiter.check(BucketKind::Control, peer_ip, now) {
+        tracing::info!(event = "rate_limited", ts = now, status = 429u16);
+        return Err(err);
+    }
+
+    let credits_enabled = state
+        .license_config
+        .read()
+        .map(|cfg| cfg.license_pubkey.is_some())
+        .unwrap_or(false);
+    let store = Arc::clone(&state.store);
+    let rows = tokio::task::spawn_blocking(move || store.list_epoch_keys())
+        .await
+        .map_err(|_| ApiError::Internal)??;
+    let active_epochs = rows
+        .into_iter()
+        .filter(|k| k.expires_at > now)
+        .map(|k| RelayEpochKeyView {
+            kid: k.kid,
+            spki_sha256: k.spki_sha256,
+            expires_at: format_rfc3339(k.expires_at).unwrap_or_default(),
+        })
+        .collect();
+    let uptime_secs = u64::try_from((now - state.started_at).max(0)).unwrap_or(0);
+
+    Ok(Envelope::ok(PublicStatusResponse {
+        version: env!("CARGO_PKG_VERSION"),
+        uptime_secs,
+        credits_enabled,
+        active_epochs,
+    })
+    .into_response())
 }
 
 async fn get_credit_epochs(State(state): State<AppState>) -> Result<Response, ApiError> {

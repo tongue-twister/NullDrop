@@ -711,6 +711,14 @@
                 Copy link
               </button>
               <button
+                id="share-url-btn"
+                type="button"
+                class="btn btn--ghost hidden"
+                data-i18n="send.success.share_link"
+              >
+                Share
+              </button>
+              <button
                 id="copy-cli-btn"
                 type="button"
                 class="btn btn--ghost"
@@ -809,6 +817,15 @@
               </div>
             </div>
 
+            <p
+              id="receipt-revoked-notice"
+              class="receipt-revoked-notice hidden"
+              role="status"
+              data-i18n="send.success.revoked_notice"
+            >
+              Drop permanently deleted from relay. This link is no longer valid.
+            </p>
+
             <div class="upload-result__footer">
               <button
                 id="send-another-btn"
@@ -817,6 +834,14 @@
                 data-i18n="send.success.send_another"
               >
                 Send another file
+              </button>
+              <button
+                id="revoke-drop-btn"
+                type="button"
+                class="btn btn--danger btn--tiny"
+                data-i18n="send.success.revoke_btn"
+              >
+                Burn / Revoke now
               </button>
             </div>
           </div>
@@ -1531,7 +1556,7 @@
           >
         </p>
         <p class="app-footer__meta">
-          <span>NullDrop v2.8.1</span>
+          <span>NullDrop v2.9.0</span>
           <span>Apache-2.0</span>
           <a
             href="/assets/fonts/OFL-IBMPlexSans.txt"
@@ -1545,9 +1570,60 @@
             data-i18n="footer.docs_link"
             >Docs</a
           >
+          <button
+            id="status-transparency-btn"
+            type="button"
+            class="footer-link-btn"
+            data-i18n="footer.status_transparency"
+          >
+            Status &amp; Transparency
+          </button>
         </p>
       </div>
     </footer>
+
+    <div
+      id="status-modal"
+      class="payment-modal hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="status-modal-title"
+    >
+      <div class="payment-modal__dialog">
+        <div class="payment-modal__header">
+          <h2
+            id="status-modal-title"
+            class="payment-modal__title"
+            data-i18n="status.modal.title"
+          >
+            Relay Status &amp; Epoch Transparency
+          </h2>
+          <button
+            id="status-modal-close"
+            type="button"
+            class="file-chip__remove"
+            aria-label="Close"
+            data-i18n-aria-label="payment.modal.close_aria"
+          >
+            &times;
+          </button>
+        </div>
+        <p
+          class="payment-modal__subtitle"
+          data-i18n="status.modal.subtitle"
+        >
+          Public zero-PII relay metadata and active monthly RSA-2048 epoch key
+          fingerprints for independent anti-key-tagging verification.
+        </p>
+        <div
+          id="status-modal-error"
+          class="payment-modal__error hidden"
+          role="alert"
+        ></div>
+        <dl id="status-modal-meta" class="receipt-meta"></dl>
+        <div id="status-modal-epochs" class="status-epochs-list"></div>
+      </div>
+    </div>
 
     <div id="window-drop-overlay" class="drop-overlay hidden" aria-hidden="true">
       <div class="drop-overlay__frame">
