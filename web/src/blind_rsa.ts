@@ -8,10 +8,28 @@ export const RSA_2048_SPKI_DER_BYTES = 294;
 export const RSA_2048_MODULUS_BYTES = 256;
 export const RSA_EXPONENT = 65537n;
 
-export const CREDIT_UNIT_BYTES = 1_073_741_824; // 1 GiB
+export const CREDIT_UNIT_BYTES = 268_435_456; // 256 MiB (0.25 GiB)
 export const CREDIT_TTL_LONG_THRESHOLD_SECS = 30 * 86_400; // 30 days
 export const CREDIT_TTL_LONG_MULTIPLIER = 2;
-export const MAX_CREDITS_PER_REQUEST = 16;
+export const MAX_CREDITS_PER_REQUEST = 64;
+
+/**
+ * Format a credit count as human-friendly GiB (e.g. `5.0 GiB`, `4.5 GiB`, `0.25 GiB`).
+ */
+export function formatCreditsAsGib(
+  count: number,
+  unitBytes = CREDIT_UNIT_BYTES
+): string {
+  if (!Number.isFinite(count) || count <= 0) {
+    return "0 GiB";
+  }
+  const gib = (count * unitBytes) / 1_073_741_824;
+  const rounded = Math.round(gib * 100) / 100;
+  const text = Number.isInteger(rounded * 2)
+    ? rounded.toFixed(1)
+    : String(rounded);
+  return `${text} GiB`;
+}
 
 export const CREDIT_MSG_BYTES = 64; // 32B msg_randomizer || 32B secret
 export const CREDIT_SIG_BYTES = 256;
@@ -733,6 +751,9 @@ export function unitsForWireBytes(
   while (exactPurbWireV2(g * unitBytes) < wireBytes) {
     g += 1;
   }
+  while (g > 1 && exactPurbWireV2((g - 1) * unitBytes) >= wireBytes) {
+    g -= 1;
+  }
   return g;
 }
 
@@ -786,7 +807,7 @@ function tokenKid(tok: string): string {
 /**
  * Selects `count` credits from `walletCredits` grouped into request batches
  * satisfying:
- * - each batch has `<= maxPerRequest` (16) credits
+ * - each batch has `<= maxPerRequest` (64) credits
  * - each batch references at most ONE unpinned `kid` (not in `pinnedKids`)
  *
  * When `singleRequest` is true (used for initial `POST /v1/drops`), enforces

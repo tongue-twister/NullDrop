@@ -5,6 +5,17 @@ All notable changes to NullDrop are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.8.0] - 2027-01-02
+
+*No new dependencies; removed unused `tracing-subscriber` edge from `nulldrop-vending` + internal workspace version bump only.*
+
+### Changed
+- **256 MiB (`0.25 GiB`) blind quota credits:** switched `CREDIT_UNIT_BYTES` from `1 GiB` to `256 MiB` (`268_435_456` bytes) across relay, CLI, vending, and web client so sub-GiB uploads no longer waste a full `1 GiB` credit (e.g., a `500 MB` upload on a `5.0 GiB` pack uses `0.5 GiB`, leaving `4.5 GiB`). Default vending tiers now mint `20` (Plus `5 GiB`), `100` (Pro `25 GiB`), `400` (Vault `100 GiB`), and `1,200` (Enterprise `300 GiB`) blind credits, with `MAX_TIER_CREDITS = 1_600`, `MAX_MINT_BODY_BYTES = 640 KiB`, `MAX_CREDITS_PER_REQUEST = 64`, and `MAX_CREDITS_BODY_BYTES = 48 KiB`.
+- **Simplified Web Send UX:** consolidated the Send card into a single compact GiB Quota bar (`Buy quota`, `Load`, contextual `Download`/`Save`/`Clear`), removed the duplicate `#buy-license-btn`, moved paste/legacy `ndl1.` input into a collapsed `<details>` disclosure with smart `ndc1.`/`ndl1.` detection, and moved the Diceware passphrase generator button inline inside the password row across all 7 languages (`en`, `zh`, `hi`, `es`, `fr`, `de`, `hu`).
+- **`.ndcredits` drag-and-drop:** dropping a `.ndcredits` file onto the Send dropzone or window loads it directly into the passbook instead of staging it for encrypted upload.
+- **Opt-in browser passbook auto-load:** added an unchecked-by-default `"Remember quota in this browser"` checkbox storing only validated unspent `ndc1.` tokens under the single `localStorage` key `"nulldrop_passbook_v1"` (zero browser storage on default visit; deleted immediately on uncheck, Clear, or 0 balance).
+- **CLI & Vending polish:** `nulldrop credits buy` resolves relative `checkout_url` paths against `--vending-url` so printed URLs are directly clickable; `nulldrop credits balance` displays both GiB and credit counts; removed unused `tracing-subscriber` dependency from `crates/vending/Cargo.toml`.
+
 ## [2.7.0] - 2027-01-01
 
 ### Added

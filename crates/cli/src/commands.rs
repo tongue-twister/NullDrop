@@ -881,15 +881,16 @@ impl CreditsSession {
             .unwrap_or(caps.free_max_ttl_secs)
             .min(caps.licensed_max_ttl_secs);
         let ttl_multiplier = ttl_multiplier_for_secs(effective_ttl, long_mult);
-        let max_gib = caps.max_credits_per_drop / long_mult;
+        let max_units = caps.max_credits_per_drop / long_mult;
         let units_needed = units_for_wire_bytes(total_wire_bytes, unit_bytes);
-        if max_gib == 0 || units_needed > max_gib {
-            let max_bytes = exact_purb_wire_v2(u64::from(max_gib).saturating_mul(unit_bytes));
+        if max_units == 0 || units_needed > max_units {
+            let max_bytes = exact_purb_wire_v2(u64::from(max_units).saturating_mul(unit_bytes));
+            let max_gib = f64::from(max_units) * (unit_bytes as f64) / 1_073_741_824.0;
             return Err(CliError::from_relay_status(
                 413,
                 "DROP_TOO_LARGE".to_string(),
                 format!(
-                    "file too large ({total_wire_bytes} > {max_bytes} bytes); relay credit limit is {max_gib} GiB"
+                    "file too large ({total_wire_bytes} > {max_bytes} bytes); relay credit limit is {max_gib:.2} GiB"
                 ),
             ));
         }
@@ -1046,14 +1047,15 @@ impl CreditsSession {
         });
 
         let units_needed = units_for_wire_bytes(total_wire_bytes, unit_bytes);
-        let max_gib = caps.max_credits_per_drop / long_mult;
-        if max_gib == 0 || units_needed > max_gib {
-            let max_bytes = exact_purb_wire_v2(u64::from(max_gib).saturating_mul(unit_bytes));
+        let max_units = caps.max_credits_per_drop / long_mult;
+        if max_units == 0 || units_needed > max_units {
+            let max_bytes = exact_purb_wire_v2(u64::from(max_units).saturating_mul(unit_bytes));
+            let max_gib = f64::from(max_units) * (unit_bytes as f64) / 1_073_741_824.0;
             return Err(CliError::from_relay_status(
                 413,
                 "DROP_TOO_LARGE".to_string(),
                 format!(
-                    "file too large ({total_wire_bytes} > {max_bytes} bytes); relay credit limit is {max_gib} GiB"
+                    "file too large ({total_wire_bytes} > {max_bytes} bytes); relay credit limit is {max_gib:.2} GiB"
                 ),
             ));
         }

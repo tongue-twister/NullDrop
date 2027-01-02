@@ -333,11 +333,11 @@ export const en = {
   "payment.modal.error_checkout": "Could not start checkout. Try again.",
   "payment.modal.error_expired": "This payment order has expired.",
   "payment.modal.error_poll": "Could not verify payment status. Try again.",
-  "payment.buy_credits_btn": "Buy credits",
-  "payment.modal.title_credits": "Buy blind-signed quota credits",
+  "payment.buy_credits_btn": "Buy quota",
+  "payment.modal.title_credits": "Buy blind-signed quota",
   "payment.modal.subtitle_credits":
-    "No account or email required. Each credit covers 1 GiB (<= 30d retention) or 0.5 GiB (31–90d retention) and is cryptographically unlinkable.",
-  "payment.modal.tier_meta_credits": "{credits} credits · up to {size}",
+    "No account or email required. Quota is billed in 256 MiB (0.25 GiB) increments (<= 30d retention; 2× for 31–90d) and is cryptographically unlinkable.",
+  "payment.modal.tier_meta_credits": "{gib} · up to {size}",
   "payment.modal.mint_title":
     "Payment confirmed. Mint your blind-signed quota credits.",
   "payment.modal.mint_redirect_note":
@@ -352,30 +352,32 @@ export const en = {
   "payment.modal.error_epoch_mismatch":
     "Epoch key mismatch between vending and relay (possible key-tagging). Minting aborted.",
 
-  "send.credits.label": "Quota credits (.ndcredits)",
-  "send.credits.buy_btn": "Buy credits",
-  "send.credits.balance": "{count} credits ({gib} GiB available)",
-  "send.credits.balance_empty": "0 credits loaded",
-  "send.credits.load_file": "Load .ndcredits file",
-  "send.credits.open_inplace": "Link local file",
+  "send.credits.label": "Quota",
+  "send.credits.buy_btn": "Buy quota",
+  "send.credits.balance": "{gib} available",
+  "send.credits.balance_empty": "No quota loaded",
+  "send.credits.load_file": "Load",
+  "send.credits.open_inplace": "Link file",
   "send.credits.clear": "Clear",
+  "send.credits.remember": "Remember quota in this browser",
+  "send.quota.advanced_summary": "Paste code or legacy license",
   "send.credits.download_remaining":
-    "Download Remaining {gib} GiB Passbook (.ndcredits)",
+    "Download {gib} passbook (.ndcredits)",
   "send.credits.save_inplace": "Save passbook in place",
   "send.credits.saved_inplace": "Saved",
   "send.credits.paste_placeholder":
-    "Paste ndc1. credits or .ndcredits passbook...",
+    "Paste ndc1. passbook or ndl1. license...",
   "send.credits.parse_error": "Invalid credit token or passbook format.",
   "send.credits.cost_estimate":
-    "Estimated cost: {credits} credit(s) ({gib} GiB × {mult}× retention)",
+    "Estimated cost: {gib} ({mult}× retention)",
   "send.credits.cost_insufficient":
-    "Insufficient credits: need {required} ({gib} GiB × {mult}×), have {available}.",
+    "Insufficient quota: need {gib} ({mult}×), have {available}.",
   "send.credits.unpinned_conflict":
     "Cannot combine two unpinned epoch keys in initial drop creation; mint or load same-epoch credits, or pin an epoch first.",
   "send.credits.mutual_exclusion_license":
     "Credits and single-use license codes are mutually exclusive.",
   "send.credits.receipt_remaining":
-    "Remaining balance: {count} credits ({gib} GiB)",
+    "Remaining quota: {gib}",
   "send.credits.credit_used_title":
     "Upload halted: credit already spent (403 CREDIT_USED)",
   "send.credits.credit_used_body":

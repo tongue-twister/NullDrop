@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::clock::{format_rfc3339, Clock};
 use crate::config::{LicenseRuntimeConfig, RelayConfig, MAX_CHUNK_BYTES};
 use crate::credits::{
-    exact_purb_wire_v2, max_credits_for_drop_cap, max_gib_for_drop_cap, parse_credit_token,
+    exact_purb_wire_v2, max_credits_for_drop_cap, max_units_for_drop_cap, parse_credit_token,
     ttl_multiplier_for_secs, verify_credit_signature, verify_epoch_cert, ParsedCredit,
     VerifiedCredit, VerifiedEpochKey, CREDIT_TTL_LONG_MULTIPLIER, CREDIT_UNIT_BYTES,
     MAX_CREDITS_PER_REQUEST,
@@ -34,7 +34,7 @@ use crate::ids::parse_drop_id;
 use crate::ratelimit::{BucketKind, RateLimiter};
 use crate::store::{LicenseBurn, Store, SweepReport};
 
-const MAX_CREDITS_BODY_BYTES: usize = 16 * 1024;
+const MAX_CREDITS_BODY_BYTES: usize = 48 * 1024;
 const CREDITS_BODY_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const BODY_READ_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -492,7 +492,7 @@ async fn post_drop_credits(
     )
     .await
     .map_err(|_| ApiError::BadRequest("request body read timed out".to_string()))?
-    .map_err(|_| ApiError::BadRequest("request body exceeds 16 KiB limit".to_string()))?;
+    .map_err(|_| ApiError::BadRequest("request body exceeds 48 KiB limit".to_string()))?;
 
     let req: AttachCreditsRequest = serde_json::from_slice(&raw)
         .map_err(|_| ApiError::BadRequest("malformed JSON body".to_string()))?;
@@ -647,14 +647,14 @@ async fn post_drops(
 
         let credits_count =
             u32::try_from(verified_credits.len()).map_err(|_| ApiError::Internal)?;
-        let max_credits_for_ttl = max_gib_for_drop_cap(state.config.licensed_max_drop_bytes)
+        let max_credits_for_ttl = max_units_for_drop_cap(state.config.licensed_max_drop_bytes)
             .saturating_mul(ttl_multiplier);
         if credits_count > max_credits_for_ttl {
             return Err(ApiError::CreditLimitExceeded);
         }
-        let effective_gib = u64::from(credits_count / ttl_multiplier);
+        let effective_units = u64::from(credits_count / ttl_multiplier);
         let effective_max_drop_bytes = exact_purb_wire_v2(
-            effective_gib
+            effective_units
                 .checked_mul(CREDIT_UNIT_BYTES)
                 .ok_or(ApiError::CreditLimitExceeded)?,
         );

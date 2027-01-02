@@ -20,7 +20,7 @@ use time::format_description::well_known::Rfc3339;
 use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::error::CliError;
+use crate::error::{sanitize_untrusted_text, CliError};
 use crate::http::{
     normalize_vending_base_host, RelayHttpClient, VendingEpochView, VendingHttpClient,
 };
@@ -31,8 +31,8 @@ use crate::state::{
 use crate::url::{resolve_host, resolve_tor_for_host, TorMode};
 
 #[cfg(test)]
-pub const CREDIT_UNIT_BYTES: u64 = 1_073_741_824; // 1 GiB
-pub const MAX_CREDITS_PER_REQUEST: usize = 16;
+pub const CREDIT_UNIT_BYTES: u64 = 268_435_456; // 256 MiB (0.25 GiB)
+pub const MAX_CREDITS_PER_REQUEST: usize = 64;
 pub const CREDIT_TTL_LONG_THRESHOLD_SECS: u64 = 30 * 86_400; // 30 days
 pub const EPOCH_VALIDITY_SECS: i64 = 90 * 86_400; // 90 days
 pub const EPOCH_CERT_DOMAIN: &[u8] = b"nulldrop/v1/epoch-cert\0";
@@ -146,10 +146,22 @@ pub fn units_for_wire_bytes(wire_bytes: u64, unit_bytes: u64) -> u32 {
             .map(exact_purb_wire_v2)
             .unwrap_or(u64::MAX);
         if cap >= wire_bytes {
-            return u32::try_from(g).unwrap_or(u32::MAX);
+            break;
         }
         g = g.saturating_add(1);
     }
+    while g > 1 {
+        let prev_cap = (g - 1)
+            .checked_mul(unit)
+            .map(exact_purb_wire_v2)
+            .unwrap_or(u64::MAX);
+        if prev_cap >= wire_bytes {
+            g -= 1;
+        } else {
+            break;
+        }
+    }
+    u32::try_from(g).unwrap_or(u32::MAX)
 }
 
 pub fn parse_kid(kid: &str) -> Result<(i32, Month), CliError> {
@@ -1011,7 +1023,7 @@ pub fn select_initial_credits_batch(
 }
 
 /// Group `count` remaining tokens into `POST /v1/drops/:id/credits` batches,
-/// each with `<= MAX_CREDITS_PER_REQUEST` (16) tokens and `<= 1` unpinned `kid`.
+/// each with `<= MAX_CREDITS_PER_REQUEST` (64) tokens and `<= 1` unpinned `kid`.
 pub fn group_credits_for_attach(
     pb: &Passbook,
     count: usize,
@@ -1130,8 +1142,8 @@ struct BuyClaimJsonOut {
     credits_added: usize,
     wallet: String,
     total_credits: usize,
-    gib_30d: usize,
-    gib_90d: usize,
+    gib_30d: f64,
+    gib_90d: f64,
 }
 
 #[derive(Debug, Serialize)]
@@ -1149,9 +1161,96 @@ struct BalanceJsonOut {
     credits: usize,
     active_credits: usize,
     expired_credits: usize,
-    gib_30d: usize,
-    gib_90d: usize,
+    gib_30d: f64,
+    gib_90d: f64,
     epochs: Vec<BalanceEpochJson>,
+}
+
+fn resolve_checkout_url(vending_host: &str, checkout_url: &str) -> Result<String, CliError> {
+    if checkout_url.is_empty()
+        || checkout_url
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+        || checkout_url.contains('\\')
+        || checkout_url.contains("..")
+    {
+        return Err(CliError::General(
+            "vending server returned an unsafe checkout URL".to_string(),
+        ));
+    }
+    if checkout_url.starts_with('/') {
+        if checkout_url.starts_with("//") {
+            return Err(CliError::General(
+                "vending server returned a protocol-relative checkout URL".to_string(),
+            ));
+        }
+        return Ok(format!(
+            "{}{}",
+            vending_host.trim_end_matches('/'),
+            checkout_url
+        ));
+    }
+    if let Some(rest) = checkout_url.strip_prefix("https://") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if authority.is_empty() || authority.contains('@') {
+            return Err(CliError::General(
+                "vending server returned an invalid https checkout URL".to_string(),
+            ));
+        }
+        return Ok(checkout_url.to_string());
+    }
+    if let Some(rest) = checkout_url.strip_prefix("http://") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if authority.is_empty() || authority.contains('@') {
+            return Err(CliError::General(
+                "vending server returned an invalid http checkout URL".to_string(),
+            ));
+        }
+        let host = if let Some(after_open) = authority.strip_prefix('[') {
+            let Some((h, tail)) = after_open.split_once(']') else {
+                return Err(CliError::General(
+                    "vending server returned an invalid IPv6 checkout URL".to_string(),
+                ));
+            };
+            if !tail.is_empty()
+                && tail
+                    .strip_prefix(':')
+                    .and_then(|p| p.parse::<u16>().ok())
+                    .filter(|&p| p > 0)
+                    .is_none()
+            {
+                return Err(CliError::General(
+                    "vending server returned an invalid port in checkout URL".to_string(),
+                ));
+            }
+            h
+        } else if let Some((h, p)) = authority.split_once(':') {
+            if p.parse::<u16>().ok().filter(|&port| port > 0).is_none() {
+                return Err(CliError::General(
+                    "vending server returned an invalid port in checkout URL".to_string(),
+                ));
+            }
+            h
+        } else {
+            authority
+        };
+        if matches!(
+            host.to_ascii_lowercase().as_str(),
+            "127.0.0.1" | "localhost" | "::1"
+        ) {
+            return Ok(checkout_url.to_string());
+        }
+        return Err(CliError::General(
+            "vending server returned a non-loopback http:// checkout URL".to_string(),
+        ));
+    }
+    Err(CliError::General(
+        "vending server returned an unsupported checkout URL scheme".to_string(),
+    ))
+}
+
+fn credits_to_gib(credits: usize) -> f64 {
+    credits as f64 * 0.25
 }
 
 fn resolve_wallet_path(explicit: Option<&Path>) -> Result<PathBuf, CliError> {
@@ -1525,13 +1624,16 @@ pub fn run_credits_buy(opts: CreditsBuyOptions, interrupted: &AtomicBool) -> Res
     let _lock = StateLock::acquire(&state_dir, &state_key)?;
     write_state_atomic(&state_dir, &state_key, &pending)?;
 
-    // Print invoice_id and checkout_url to stderr and flush BEFORE polling; NEVER print claim_secret.
-    let _ = writeln!(io::stderr(), "invoice_id: {}", checkout.invoice_id);
-    let _ = writeln!(io::stderr(), "checkout_url: {}", checkout.checkout_url);
+    // Print sanitized invoice_id and validated absolute checkout_url to stderr BEFORE polling; NEVER print claim_secret.
+    let display_checkout_url = resolve_checkout_url(&vending_host, &checkout.checkout_url)?;
+    let safe_invoice_id = sanitize_untrusted_text(&checkout.invoice_id);
+    let _ = writeln!(io::stderr(), "invoice_id: {safe_invoice_id}");
+    let _ = writeln!(io::stderr(), "checkout_url: {display_checkout_url}");
     let _ = writeln!(
         io::stderr(),
-        "Waiting for payment settlement (tier: {}, credits: {})...",
+        "Waiting for payment settlement (tier: {}, quota: {:.2} GiB / {} credits)...",
         tier.id,
+        credits_to_gib(tier.credits as usize),
         tier.credits
     );
     let _ = io::stderr().flush();
@@ -1726,8 +1828,8 @@ fn emit_buy_claim_output(
         .iter()
         .filter(|c| epoch_expires_at_unix(&c.kid).unwrap_or(0) > now_secs)
         .count();
-    let gib_30d = active;
-    let gib_90d = active / 2;
+    let gib_30d = credits_to_gib(active);
+    let gib_90d = credits_to_gib(active / 2);
 
     if json_mode {
         let out = BuyClaimJsonOut {
@@ -1746,12 +1848,12 @@ fn emit_buy_claim_output(
         println!("{line}");
     } else {
         println!(
-            "Minted {credits_added} credit(s) (epoch {kid}) into {}",
+            "Minted {:.2} GiB ({credits_added} credits, epoch {kid}) into {}",
+            credits_to_gib(credits_added),
             wallet_path.display()
         );
         println!(
-            "Wallet balance: {} active credit(s) ({gib_30d} GiB <=30d / {gib_90d} GiB 31-90d)",
-            active
+            "Wallet balance: {gib_30d:.2} GiB ({active} credits, <=30d) / {gib_90d:.2} GiB (31-90d)"
         );
     }
     Ok(())
@@ -1776,8 +1878,8 @@ pub fn run_credits_balance(opts: CreditsBalanceOptions) -> Result<(), CliError> 
         }
     }
 
-    let gib_30d = active_credits;
-    let gib_90d = active_credits / 2;
+    let gib_30d = credits_to_gib(active_credits);
+    let gib_90d = credits_to_gib(active_credits / 2);
 
     let mut epochs_json = Vec::with_capacity(per_epoch.len());
     for (kid, count) in &per_epoch {
@@ -1811,12 +1913,14 @@ pub fn run_credits_balance(opts: CreditsBalanceOptions) -> Result<(), CliError> 
     } else {
         println!("Wallet: {}", wallet_path.display());
         println!(
-            "Credits: {} active ({} expired, {} total)",
-            active_credits,
-            expired_credits,
-            pb.credits.len()
+            "Balance: {gib_30d:.2} GiB ({active_credits} credits) <=30d / {gib_90d:.2} GiB (31-90d)"
         );
-        println!("Capacity: {gib_30d} GiB (<=30d) / {gib_90d} GiB (31-90d)");
+        if expired_credits > 0 {
+            println!(
+                "Credits: {active_credits} active ({expired_credits} expired, {} total)",
+                pb.credits.len()
+            );
+        }
         for ep in &epochs_json {
             let status = if ep.expired { "EXPIRED" } else { "active" };
             println!(
@@ -1975,16 +2079,60 @@ mod tests {
 
     #[test]
     fn credit_math_matches_relay_purb_values() {
+        const GIB: u64 = 1024 * 1024 * 1024;
         assert_eq!(exact_purb_wire_v2(100 * 1024 * 1024), 105_381_888);
-        assert_eq!(exact_purb_wire_v2(CREDIT_UNIT_BYTES), 1_082_130_432);
-        assert_eq!(exact_purb_wire_v2(5 * CREDIT_UNIT_BYTES), 5_402_263_552);
-        assert_eq!(exact_purb_wire_v2(25 * CREDIT_UNIT_BYTES), 26_977_763_328);
-        assert_eq!(exact_purb_wire_v2(100 * CREDIT_UNIT_BYTES), 107_911_053_312);
+        assert_eq!(exact_purb_wire_v2(GIB), 1_082_130_432);
+        assert_eq!(exact_purb_wire_v2(5 * GIB), 5_402_263_552);
+        assert_eq!(exact_purb_wire_v2(25 * GIB), 26_977_763_328);
+        assert_eq!(exact_purb_wire_v2(100 * GIB), 107_911_053_312);
+        assert_eq!(exact_purb_wire_v2(20 * CREDIT_UNIT_BYTES), 5_402_263_552);
         assert_eq!(units_for_wire_bytes(1024, CREDIT_UNIT_BYTES), 1);
-        assert_eq!(units_for_wire_bytes(1_082_130_432, CREDIT_UNIT_BYTES), 1);
-        assert_eq!(units_for_wire_bytes(1_082_130_433, CREDIT_UNIT_BYTES), 2);
+        assert_eq!(
+            units_for_wire_bytes(exact_purb_wire_v2(CREDIT_UNIT_BYTES), CREDIT_UNIT_BYTES),
+            1
+        );
+        assert_eq!(
+            units_for_wire_bytes(exact_purb_wire_v2(CREDIT_UNIT_BYTES) + 1, CREDIT_UNIT_BYTES),
+            2
+        );
+        // 500 MB upload uses 2 credits (512 MiB), leaving 18 credits (4.5 GiB) on a 5 GiB pack
+        assert_eq!(
+            units_for_wire_bytes(exact_purb_wire_v2(500_000_000), CREDIT_UNIT_BYTES),
+            2
+        );
+        // Exact 50 GiB and 100 GiB PURB wire sizes MUST NOT overshoot 200 / 400 units
+        assert_eq!(
+            units_for_wire_bytes(exact_purb_wire_v2(50 * GIB), CREDIT_UNIT_BYTES),
+            200
+        );
+        assert_eq!(
+            units_for_wire_bytes(exact_purb_wire_v2(100 * GIB), CREDIT_UNIT_BYTES),
+            400
+        );
         assert_eq!(ttl_multiplier_for_secs(2_592_000, 2), 1);
         assert_eq!(ttl_multiplier_for_secs(2_592_001, 2), 2);
+        assert_eq!(
+            resolve_checkout_url("http://127.0.0.1:8090", "/buy/demo-checkout/demo_123").unwrap(),
+            "http://127.0.0.1:8090/buy/demo-checkout/demo_123"
+        );
+        assert_eq!(
+            resolve_checkout_url("https://pay.nulldrop.com/", "https://btcpay.example/i/abc")
+                .unwrap(),
+            "https://btcpay.example/i/abc"
+        );
+        assert_eq!(
+            resolve_checkout_url("http://127.0.0.1:8090", "http://[::1]:8090/buy/x").unwrap(),
+            "http://[::1]:8090/buy/x"
+        );
+        assert!(resolve_checkout_url("https://pay.nulldrop.com", "//evil.com/phish").is_err());
+        assert!(resolve_checkout_url("https://pay.nulldrop.com", "javascript:alert(1)").is_err());
+        assert!(resolve_checkout_url("https://pay.nulldrop.com", "http://evil.com/x").is_err());
+        assert!(
+            resolve_checkout_url("https://pay.nulldrop.com", "https://user@evil.com/x").is_err()
+        );
+        assert!(resolve_checkout_url("https://pay.nulldrop.com", "/buy/../admin").is_err());
+        assert!(resolve_checkout_url("https://pay.nulldrop.com", "/buy/ok\x1b[31mred").is_err());
+        assert!(resolve_checkout_url("https://pay.nulldrop.com", "/buy/ok\ninjected").is_err());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 // NullDrop web client entrypoint (vanilla TS + WebCrypto + WASM).
-// Zero browser storage, zero console logging of secrets/fragments/plaintext,
-// zero analytics/CDN, fragment stripped immediately on load before any request.
+// Zero browser storage by default (narrow opt-in passbook exception under
+// "nulldrop_passbook_v1" for unspent ndc1. tokens only), zero console logging
+// of secrets/fragments/plaintext, zero analytics/CDN, fragment stripped on load.
 
 import initWasm, {
   generateFileKey,
@@ -31,6 +32,7 @@ import {
   creditsRequired,
   crossCheckEpochKeys,
   exactPurbWireV2,
+  formatCreditsAsGib,
   formatCreditToken,
   formatPassbook,
   maxGibForDrop,
@@ -65,6 +67,69 @@ import {
 } from "./url";
 
 export { buildApiUrl, EFF_LARGE_WORDLIST, sanitizeFilename };
+
+const PASSBOOK_STORAGE_KEY = "nulldrop_passbook_v1";
+
+/**
+ * Narrow Rule 7 opt-in persistence helper: ONLY touches literal key
+ * `"nulldrop_passbook_v1"` and ONLY stores validated `ndc1.` passbook tokens
+ * (+ matching `# epoch_cert:` headers). Never stores keys, fragments, drop IDs,
+ * filenames, passwords, or `ndl1.` licenses.
+ */
+function loadRememberedCredits(): ReturnType<typeof parsePassbook> | null {
+  let raw: string | null = null;
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return null;
+    raw = window.localStorage.getItem(PASSBOOK_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+  if (!raw || !raw.trim()) return null;
+  try {
+    const parsed = parsePassbook(raw);
+    if (parsed.credits.length === 0) {
+      clearRememberedCredits();
+      return null;
+    }
+    return parsed;
+  } catch {
+    clearRememberedCredits();
+    return null;
+  }
+}
+
+function saveRememberedCredits(
+  credits: readonly string[],
+  epochCerts: Readonly<Record<string, string>>
+): void {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return;
+    if (credits.length === 0) {
+      window.localStorage.removeItem(PASSBOOK_STORAGE_KEY);
+      return;
+    }
+    const validated = parsePassbook(formatPassbook(credits, epochCerts));
+    if (validated.credits.length === 0) {
+      window.localStorage.removeItem(PASSBOOK_STORAGE_KEY);
+      return;
+    }
+    window.localStorage.setItem(
+      PASSBOOK_STORAGE_KEY,
+      formatPassbook(validated.credits, validated.epochCerts)
+    );
+  } catch {
+    // Storage unavailable (private mode / quota) — stay purely in memory.
+  }
+}
+
+function clearRememberedCredits(): void {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return;
+    window.localStorage.removeItem(PASSBOOK_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors.
+  }
+}
 
 const HEADER_LEN = 40;
 const THROUGHPUT_INTERVAL_MS = 500;
@@ -2693,6 +2758,12 @@ function initSendView(
   const creditsClearBtn = document.getElementById(
     "credits-clear-btn"
   ) as HTMLButtonElement | null;
+  const creditsRememberCheckbox = document.getElementById(
+    "credits-remember-checkbox"
+  ) as HTMLInputElement | null;
+  const quotaAdvancedDetails = document.getElementById(
+    "quota-advanced-details"
+  ) as HTMLDetailsElement | null;
   const creditsPasteInput = document.getElementById(
     "credits-paste-input"
   ) as HTMLTextAreaElement | null;
@@ -2718,9 +2789,6 @@ function initSendView(
 
   const headerUpgradeBtn = document.getElementById(
     "header-upgrade-btn"
-  ) as HTMLButtonElement | null;
-  const buyLicenseBtn = document.getElementById(
-    "buy-license-btn"
   ) as HTMLButtonElement | null;
   const sendUpgradeBanner = document.getElementById("send-upgrade-banner");
   const sendUpgradeBannerText = document.getElementById("send-upgrade-banner-text");
@@ -2927,7 +2995,10 @@ function initSendView(
       const metaEl = document.createElement("span");
       metaEl.className = "payment-tier-card__meta";
       if (creditsModeModal && typeof tier.credits === "number") {
+        const unitBytes =
+          currentCapabilities.credit_unit_bytes ?? CREDIT_UNIT_BYTES;
         metaEl.textContent = t("payment.modal.tier_meta_credits", {
+          gib: formatCreditsAsGib(tier.credits, unitBytes),
           credits: tier.credits,
           size: formatBytes(tier.max_drop_bytes),
         });
@@ -3178,11 +3249,6 @@ function initSendView(
       void openPaymentModal(headerUpgradeBtn);
     });
   }
-  if (buyLicenseBtn) {
-    buyLicenseBtn.addEventListener("click", () => {
-      void openPaymentModal(buyLicenseBtn);
-    });
-  }
   if (buyCreditsBtn) {
     buyCreditsBtn.addEventListener("click", () => {
       void openPaymentModal(buyCreditsBtn);
@@ -3334,14 +3400,25 @@ function initSendView(
 
   const refreshCreditsUi = () => {
     const caps = currentCapabilities;
+    const unitBytes = caps.credit_unit_bytes ?? CREDIT_UNIT_BYTES;
     const hasCredits = walletCredits.length > 0;
     const hasLicense = Boolean(
       licenseInput && licenseInput.value.trim().length > 0
     );
     const showCreditsSection = Boolean(caps.credits_enabled) || hasCredits;
+    const showLicenseSection =
+      caps.require_license ||
+      caps.licensed_max_ttl_secs > caps.free_max_ttl_secs ||
+      Boolean(caps.payment_enabled && caps.payment_url);
 
     if (creditsSection) {
       creditsSection.hidden = !showCreditsSection;
+    }
+    if (quotaAdvancedDetails) {
+      quotaAdvancedDetails.hidden = !(showCreditsSection || showLicenseSection);
+      if (caps.require_license) {
+        quotaAdvancedDetails.open = true;
+      }
     }
     if (buyCreditsBtn) {
       if (caps.credits_enabled && caps.payment_enabled && caps.payment_url) {
@@ -3350,11 +3427,12 @@ function initSendView(
         hide(buyCreditsBtn);
       }
     }
+    const balanceGib = formatCreditsAsGib(walletCredits.length, unitBytes);
     if (creditsBalanceBadge) {
       creditsBalanceBadge.textContent = hasCredits
         ? t("send.credits.balance", {
             count: walletCredits.length,
-            gib: walletCredits.length,
+            gib: balanceGib,
           })
         : t("send.credits.balance_empty");
       creditsBalanceBadge.classList.toggle(
@@ -3366,7 +3444,7 @@ function initSendView(
       if (hasCredits) {
         downloadRemainingCreditsBtn.textContent = t(
           "send.credits.download_remaining",
-          { gib: walletCredits.length }
+          { gib: balanceGib }
         );
         show(downloadRemainingCreditsBtn);
       } else {
@@ -3405,6 +3483,9 @@ function initSendView(
     if (creditsOpenInplaceBtn) {
       creditsOpenInplaceBtn.disabled = isFormLocked || hasLicense;
     }
+    if (creditsRememberCheckbox) {
+      creditsRememberCheckbox.disabled = isFormLocked || hasLicense;
+    }
 
     if (ttlSection && ttlSelector) {
       const ttlEnabled =
@@ -3432,18 +3513,17 @@ function initSendView(
 
       if (hasCredits && !hasLicense && hasStaged) {
         const estWire = estimateV2WireBytes(stagedBytes);
-        const unitBytes = caps.credit_unit_bytes ?? CREDIT_UNIT_BYTES;
         const longMult =
           caps.credit_ttl_long_multiplier ?? CREDIT_TTL_LONG_MULTIPLIER;
         const activeTtl =
           ttlSection && !ttlSection.hidden ? currentTtlSecs : undefined;
         const mult = ttlMultiplierForSecs(activeTtl, longMult);
-        const gib = unitsForWireBytes(estWire, unitBytes);
         const req = creditsRequired(estWire, activeTtl, unitBytes, longMult);
+        const costGib = formatCreditsAsGib(req, unitBytes);
         if (walletCredits.length >= req) {
           creditsCostEstimateEl.textContent = t("send.credits.cost_estimate", {
             credits: req,
-            gib,
+            gib: costGib,
             mult,
           });
           creditsCostEstimateEl.classList.remove(
@@ -3454,9 +3534,9 @@ function initSendView(
             "send.credits.cost_insufficient",
             {
               required: req,
-              gib,
+              gib: costGib,
               mult,
-              available: walletCredits.length,
+              available: balanceGib,
             }
           );
           creditsCostEstimateEl.classList.add(
@@ -3486,7 +3566,10 @@ function initSendView(
     for (const [k, v] of Object.entries(newEpochCerts)) {
       walletEpochCerts[k] = v;
     }
-    if (markUnsaved && walletCredits.length > 0) {
+    if (creditsRememberCheckbox?.checked) {
+      saveRememberedCredits(walletCredits, walletEpochCerts);
+      hasUnsavedCredits = false;
+    } else if (markUnsaved && walletCredits.length > 0) {
       hasUnsavedCredits = true;
     }
     if (creditsParseErrorEl) {
@@ -3500,13 +3583,31 @@ function initSendView(
   const removeCreditsFromWallet = (usedTokens: readonly string[]) => {
     const usedSet = new Set(usedTokens);
     walletCredits = walletCredits.filter((tok) => !usedSet.has(tok));
-    hasUnsavedCredits = walletCredits.length > 0;
+    if (creditsRememberCheckbox?.checked) {
+      saveRememberedCredits(walletCredits, walletEpochCerts);
+      hasUnsavedCredits = false;
+    } else {
+      hasUnsavedCredits = walletCredits.length > 0;
+    }
     if (creditsPasteInput && creditsPasteInput.value.trim().length > 0) {
       creditsPasteInput.value = "";
     }
     refreshCreditsUi();
     updateUpgradeBanner();
   };
+
+  if (creditsRememberCheckbox) {
+    creditsRememberCheckbox.addEventListener("change", () => {
+      if (creditsRememberCheckbox.checked) {
+        saveRememberedCredits(walletCredits, walletEpochCerts);
+        if (walletCredits.length > 0) {
+          hasUnsavedCredits = false;
+        }
+      } else {
+        clearRememberedCredits();
+      }
+    });
+  }
 
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
     window.addEventListener("beforeunload", (ev: BeforeUnloadEvent) => {
@@ -3713,6 +3814,34 @@ function initSendView(
         refreshCreditsUi();
         return;
       }
+      // Smart paste: ndl1. routes to legacy single-use license input only when
+      // no credits are loaded and the license section is active.
+      if (raw.startsWith("ndl1.")) {
+        if (
+          walletCredits.length === 0 &&
+          licenseInput &&
+          licenseSection &&
+          !licenseSection.hidden
+        ) {
+          licenseInput.value = raw;
+          creditsPasteInput.value = "";
+          if (creditsParseErrorEl) {
+            creditsParseErrorEl.textContent = "";
+            hide(creditsParseErrorEl);
+          }
+          refreshCreditsUi();
+          updateUpgradeBanner();
+        } else {
+          creditsPasteInput.value = "";
+          if (creditsParseErrorEl) {
+            creditsParseErrorEl.textContent = t(
+              "send.credits.mutual_exclusion_license"
+            );
+            show(creditsParseErrorEl);
+          }
+        }
+        return;
+      }
       try {
         const parsed = parsePassbook(raw);
         if (parsed.credits.length === 0) {
@@ -3765,6 +3894,8 @@ function initSendView(
       hasUnsavedCredits = false;
       creditsFileHandle = null;
       creditUsedTokensPendingRemoval = [];
+      clearRememberedCredits();
+      if (creditsRememberCheckbox) creditsRememberCheckbox.checked = false;
       if (creditsPasteInput) creditsPasteInput.value = "";
       if (creditsParseErrorEl) {
         creditsParseErrorEl.textContent = "";
@@ -4003,10 +4134,6 @@ function initSendView(
     if (headerUpgradeBtn) {
       if (paymentActive) show(headerUpgradeBtn);
       else hide(headerUpgradeBtn);
-    }
-    if (buyLicenseBtn) {
-      if (paymentActive) show(buyLicenseBtn);
-      else hide(buyLicenseBtn);
     }
     refreshLicensePlaceholders();
     refreshCreditsUi();
@@ -4594,6 +4721,19 @@ function initSendView(
 
   let selectedFiles: File[] = [];
   let abortController: AbortController | null = null;
+
+  // Opt-in passbook auto-load: only reads "nulldrop_passbook_v1" if previously opted in.
+  const initialRemembered = loadRememberedCredits();
+  if (initialRemembered) {
+    if (creditsRememberCheckbox) {
+      creditsRememberCheckbox.checked = true;
+    }
+    mergeIntoWallet(
+      initialRemembered.credits,
+      initialRemembered.epochCerts,
+      false
+    );
+  }
   let activeDropId: string | null = null;
   let lastQrSvg: string | null = null;
   let pausedUpload: PausedUploadState | null = null;
@@ -4933,6 +5073,57 @@ function initSendView(
   const hasFileDragTypes = (ev: DragEvent): boolean =>
     Boolean(ev.dataTransfer && Array.from(ev.dataTransfer.types).includes("Files"));
 
+  const handleIncomingFiles = (incoming: File[], append = false) => {
+    const passbookFiles: File[] = [];
+    const payloadFiles: File[] = [];
+    for (const f of incoming) {
+      if (f.name.toLowerCase().endsWith(".ndcredits")) {
+        passbookFiles.push(f);
+      } else {
+        payloadFiles.push(f);
+      }
+    }
+    if (passbookFiles.length > 0) {
+      if (licenseInput && licenseInput.value.trim().length > 0) {
+        if (creditsParseErrorEl) {
+          creditsParseErrorEl.textContent = t(
+            "send.credits.mutual_exclusion_license"
+          );
+          show(creditsParseErrorEl);
+        }
+      } else {
+        void (async () => {
+          let loadedAny = false;
+          for (const pf of passbookFiles) {
+            try {
+              const text = await pf.text();
+              const parsed = parsePassbook(text);
+              if (parsed.credits.length > 0) {
+                creditsFileHandle = null;
+                mergeIntoWallet(parsed.credits, parsed.epochCerts, false);
+                loadedAny = true;
+              }
+            } catch {
+              // Handled below if nothing loaded
+            }
+          }
+          if (!loadedAny && creditsParseErrorEl) {
+            creditsParseErrorEl.textContent = t("send.credits.parse_error");
+            show(creditsParseErrorEl);
+          }
+        })();
+      }
+    }
+    if (payloadFiles.length > 0) {
+      if (sendMode !== "file") {
+        setSendMode("file");
+      }
+      setSelectedFiles(append ? [...selectedFiles, ...payloadFiles] : payloadFiles);
+    } else if (!append && passbookFiles.length === 0) {
+      setSelectedFiles([]);
+    }
+  };
+
   if (typeof window.addEventListener === "function") {
     window.addEventListener("dragenter", (ev: DragEvent) => {
       if (!canAcceptFileDrop() || !hasFileDragTypes(ev)) return;
@@ -4964,10 +5155,7 @@ function initSendView(
       ev.preventDefault();
       const dropped = ev.dataTransfer?.files ? Array.from(ev.dataTransfer.files) : [];
       if (dropped.length > 0) {
-        if (sendMode !== "file") {
-          setSendMode("file");
-        }
-        setSelectedFiles(dropped);
+        handleIncomingFiles(dropped, false);
       }
     });
   }
@@ -5009,10 +5197,7 @@ function initSendView(
           type: f.type,
         });
       });
-      if (sendMode !== "file") {
-        setSendMode("file");
-      }
-      setSelectedFiles(normalized);
+      handleIncomingFiles(normalized, false);
     });
   }
 
@@ -5036,7 +5221,7 @@ function initSendView(
     if (fileInput.disabled) return;
     const dropped = ev.dataTransfer?.files ? Array.from(ev.dataTransfer.files) : [];
     if (dropped.length > 0) {
-      setSelectedFiles(dropped);
+      handleIncomingFiles(dropped, false);
     }
   });
 
@@ -5044,11 +5229,7 @@ function initSendView(
     const picked = fileInput.files ? Array.from(fileInput.files) : [];
     const shouldAppend = appendOnNextFilePick;
     appendOnNextFilePick = false;
-    if (shouldAppend && picked.length > 0) {
-      setSelectedFiles([...selectedFiles, ...picked]);
-    } else if (picked.length > 0 || !shouldAppend) {
-      setSelectedFiles(picked);
-    }
+    handleIncomingFiles(picked, shouldAppend);
   });
 
   fileRemoveBtn.addEventListener("click", () => {
@@ -5270,17 +5451,21 @@ function initSendView(
 
     if (receiptCreditsBanner) {
       if (lastUploadUsedCredits) {
+        const receiptGib = formatCreditsAsGib(
+          walletCredits.length,
+          currentCapabilities.credit_unit_bytes ?? CREDIT_UNIT_BYTES
+        );
         if (receiptCreditsRemaining) {
           receiptCreditsRemaining.textContent = t(
             "send.credits.receipt_remaining",
-            { count: walletCredits.length, gib: walletCredits.length }
+            { count: walletCredits.length, gib: receiptGib }
           );
         }
         if (receiptDownloadCreditsBtn) {
           if (walletCredits.length > 0) {
             receiptDownloadCreditsBtn.textContent = t(
               "send.credits.download_remaining",
-              { gib: walletCredits.length }
+              { gib: receiptGib }
             );
             show(receiptDownloadCreditsBtn);
           } else {

@@ -304,10 +304,10 @@ export const zh: Record<MessageKey, string> = {
   "payment.modal.error_expired": "此支付订单已过期。",
   "payment.modal.error_poll": "无法查询支付状态，请重试。",
   "payment.buy_credits_btn": "购买配额",
-  "payment.modal.title_credits": "购买盲签名配额凭证",
+  "payment.modal.title_credits": "购买盲签名配额",
   "payment.modal.subtitle_credits":
-    "无需账户或邮箱。每份凭证覆盖 1 GiB（<= 30 天保留）或 0.5 GiB（31–90 天保留），密码学上不可关联。",
-  "payment.modal.tier_meta_credits": "{credits} 份凭证 · 最大 {size}",
+    "无需账户或邮箱。配额按 256 MiB（0.25 GiB）计费（<= 30 天保留；31–90 天为 2×），密码学上不可关联。",
+  "payment.modal.tier_meta_credits": "{gib} · 最大 {size}",
   "payment.modal.mint_title": "支付已确认。请铸造您的盲签名配额凭证。",
   "payment.modal.mint_redirect_note":
     "已从支付页面返回。您可以返回原标签页，或直接在此处铸造凭证。",
@@ -321,27 +321,29 @@ export const zh: Record<MessageKey, string> = {
   "payment.modal.error_epoch_mismatch":
     "发币方与中继的纪元密钥不匹配（可能存在密钥标记）。已中止铸造。",
 
-  "send.credits.label": "配额凭证（.ndcredits）",
+  "send.credits.label": "配额",
   "send.credits.buy_btn": "购买配额",
-  "send.credits.balance": "{count} 份凭证（可用 {gib} GiB）",
-  "send.credits.balance_empty": "已加载 0 份凭证",
-  "send.credits.load_file": "加载 .ndcredits 文件",
-  "send.credits.open_inplace": "关联本地文件",
+  "send.credits.balance": "可用 {gib}",
+  "send.credits.balance_empty": "未加载配额",
+  "send.credits.load_file": "加载",
+  "send.credits.open_inplace": "关联文件",
   "send.credits.clear": "清除",
-  "send.credits.download_remaining": "下载剩余 {gib} GiB 存折 (.ndcredits)",
+  "send.credits.remember": "在此浏览器中记住配额",
+  "send.quota.advanced_summary": "粘贴代码或旧版许可证",
+  "send.credits.download_remaining": "下载 {gib} 存折 (.ndcredits)",
   "send.credits.save_inplace": "原地保存存折",
   "send.credits.saved_inplace": "已保存",
-  "send.credits.paste_placeholder": "粘贴 ndc1. 凭证或 .ndcredits 存折...",
+  "send.credits.paste_placeholder": "粘贴 ndc1. 存折或 ndl1. 许可证...",
   "send.credits.parse_error": "凭证令牌或存折格式无效。",
   "send.credits.cost_estimate":
-    "预计消耗：{credits} 份凭证（{gib} GiB × {mult}× 保留倍率）",
+    "预计消耗：{gib}（{mult}× 保留倍率）",
   "send.credits.cost_insufficient":
-    "凭证不足：需要 {required} 份（{gib} GiB × {mult}×），当前仅 {available} 份。",
+    "配额不足：需要 {gib}（{mult}×），当前仅 {available}。",
   "send.credits.unpinned_conflict":
     "初始创建传输时不能混用两个未固定的纪元密钥；请铸造或加载同一纪元凭证，或先固定一个纪元。",
   "send.credits.mutual_exclusion_license":
     "配额凭证与单次许可证代码互斥。",
-  "send.credits.receipt_remaining": "剩余余额：{count} 份凭证（{gib} GiB）",
+  "send.credits.receipt_remaining": "剩余配额：{gib}",
   "send.credits.credit_used_title": "上传已中止：凭证已被消耗（403 CREDIT_USED）",
   "send.credits.credit_used_body":
     "已立即停止而未尝试其他凭证。自动跳过可能将本次传输与之前的传输在中继端关联。请先更换新的 Tor 电路再重试，或在下方显式移除已用凭证。",

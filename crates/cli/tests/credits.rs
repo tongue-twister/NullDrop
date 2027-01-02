@@ -230,12 +230,15 @@ async fn credits_buy_claim_balance_send_receive_and_credit_used_halt() {
     let stderr_pipe = buy_child.stderr.take().expect("stderr pipe");
     let mut stderr_reader = BufReader::new(stderr_pipe);
     let mut invoice_id = String::new();
+    let mut checkout_url = String::new();
     let mut stderr_lines = Vec::new();
     let mut line = String::new();
     while stderr_reader.read_line(&mut line).expect("read stderr") > 0 {
         let trimmed = line.trim().to_string();
         if let Some(id) = trimmed.strip_prefix("invoice_id: ") {
             invoice_id = id.trim().to_string();
+        } else if let Some(url) = trimmed.strip_prefix("checkout_url: ") {
+            checkout_url = url.trim().to_string();
             stderr_lines.push(trimmed);
             break;
         }
@@ -245,6 +248,11 @@ async fn credits_buy_claim_balance_send_receive_and_credit_used_halt() {
     assert!(
         invoice_id.starts_with("demo_"),
         "expected invoice_id on stderr before polling, got lines: {stderr_lines:?}"
+    );
+    assert!(
+        checkout_url.starts_with(&vending.base_url()),
+        "expected absolute clickable checkout_url starting with {}, got: {checkout_url}",
+        vending.base_url()
     );
 
     let (settle_status, _) = http_post(
@@ -271,10 +279,10 @@ async fn credits_buy_claim_balance_send_receive_and_credit_used_halt() {
     let buy_json: Value = serde_json::from_slice(&buy_out.stdout).expect("parse buy json");
     assert_eq!(buy_json["ok"], true);
     assert_eq!(buy_json["tier"], "plus");
-    assert_eq!(buy_json["credits_added"], 5);
-    assert_eq!(buy_json["total_credits"], 5);
-    assert_eq!(buy_json["gib_30d"], 5);
-    assert_eq!(buy_json["gib_90d"], 2);
+    assert_eq!(buy_json["credits_added"], 20);
+    assert_eq!(buy_json["total_credits"], 20);
+    assert_eq!(buy_json["gib_30d"], 5.0);
+    assert_eq!(buy_json["gib_90d"], 2.5);
 
     // Verify 0600 wallet permissions on Unix
     #[cfg(unix)]
@@ -297,9 +305,9 @@ async fn credits_buy_claim_balance_send_receive_and_credit_used_halt() {
     );
     assert!(bal_out.status.success());
     let bal_json: Value = serde_json::from_slice(&bal_out.stdout).expect("parse balance json");
-    assert_eq!(bal_json["active_credits"], 5);
-    assert_eq!(bal_json["gib_30d"], 5);
-    assert_eq!(bal_json["gib_90d"], 2);
+    assert_eq!(bal_json["active_credits"], 20);
+    assert_eq!(bal_json["gib_30d"], 5.0);
+    assert_eq!(bal_json["gib_90d"], 2.5);
 
     // 3. `nulldrop credits claim --secret-stdin` on a separately created & settled order
     let (co_status, co_body) = http_post(vending.addr, "/buy/checkout", Some(r#"{"tier":"plus"}"#));
@@ -349,7 +357,7 @@ async fn credits_buy_claim_balance_send_receive_and_credit_used_halt() {
         String::from_utf8_lossy(&claim_out.stderr)
     );
     let claim_json: Value = serde_json::from_slice(&claim_out.stdout).unwrap();
-    assert_eq!(claim_json["credits_added"], 5);
+    assert_eq!(claim_json["credits_added"], 20);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -393,7 +401,7 @@ async fn credits_buy_claim_balance_send_receive_and_credit_used_halt() {
     assert_eq!(send1_json["tier"], "credits");
     let url1 = send1_json["url"].as_str().unwrap().to_string();
 
-    // Verify remaining balance is 4
+    // Verify remaining balance is 19
     let bal1_out = run_cli(
         &[
             "--json",
@@ -406,7 +414,7 @@ async fn credits_buy_claim_balance_send_receive_and_credit_used_halt() {
     );
     assert!(bal1_out.status.success());
     let bal1_json: Value = serde_json::from_slice(&bal1_out.stdout).unwrap();
-    assert_eq!(bal1_json["active_credits"], 4);
+    assert_eq!(bal1_json["active_credits"], 19);
 
     // 5. `send --credits-file` Drop 2
     let file2 = tmp.path().join("drop2.bin");
@@ -435,7 +443,7 @@ async fn credits_buy_claim_balance_send_receive_and_credit_used_halt() {
     let send2_json: Value = serde_json::from_slice(&send2_out.stdout).unwrap();
     let url2 = send2_json["url"].as_str().unwrap().to_string();
 
-    // Verify remaining balance is 3
+    // Verify remaining balance is 18
     let bal2_out = run_cli(
         &[
             "--json",
@@ -447,7 +455,7 @@ async fn credits_buy_claim_balance_send_receive_and_credit_used_halt() {
         &state_dir,
     );
     let bal2_json: Value = serde_json::from_slice(&bal2_out.stdout).unwrap();
-    assert_eq!(bal2_json["active_credits"], 3);
+    assert_eq!(bal2_json["active_credits"], 18);
 
     // 6. Receive both drops and verify byte-for-byte match
     let out1 = tmp.path().join("recv1.bin");
@@ -518,14 +526,14 @@ async fn credits_buy_claim_balance_send_receive_and_credit_used_halt() {
         "expected privacy warning in stderr, got: {replay_stderr}"
     );
 
-    // Confirm stale_wallet_copy still holds all 5 lines (not mutated) and unspent token #3
+    // Confirm stale_wallet_copy still holds all 20 lines (not mutated) and unspent token #3
     // (index 2, since #0 and #1 were spent by Drop 1 and Drop 2) is STILL unspent on relay!
     let stale_contents = fs::read_to_string(&stale_wallet_copy).unwrap();
     let stale_tokens: Vec<&str> = stale_contents
         .lines()
         .filter(|l| l.starts_with("ndc1."))
         .collect();
-    assert_eq!(stale_tokens.len(), 5);
+    assert_eq!(stale_tokens.len(), 20);
     let cert_line = stale_contents
         .lines()
         .find(|l| l.starts_with("# epoch_cert:"))
@@ -604,7 +612,7 @@ async fn credits_long_ttl_uses_2x_multiplier_and_rejects_insufficient_balance() 
         String::from_utf8_lossy(&claim_out.stderr)
     );
 
-    // 1. Send with --ttl 90d consumes 2 credits (5 -> 3)
+    // 1. Send with --ttl 90d consumes 2 credits (20 -> 18)
     let file = tmp.path().join("long_ttl.bin");
     fs::write(&file, b"90d credit drop").unwrap();
     let send_90d = run_cli(
@@ -640,7 +648,7 @@ async fn credits_long_ttl_uses_2x_multiplier_and_rejects_insufficient_balance() 
         &state_dir,
     );
     let bal_json: Value = serde_json::from_slice(&bal_out.stdout).unwrap();
-    assert_eq!(bal_json["active_credits"], 3);
+    assert_eq!(bal_json["active_credits"], 18);
 
     // 2. Wallet with only 1 credit attempting --ttl 90d fails upfront before PoW/drop creation
     let one_credit_wallet = tmp.path().join("one.ndcredits");

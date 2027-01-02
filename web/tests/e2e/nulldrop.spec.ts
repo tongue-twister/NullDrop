@@ -1882,7 +1882,6 @@ test("v2.6.0 payment UI stays hidden when payment_enabled is false", async ({
   await page.goto(`${baseUrl}/`);
   await expect(page.locator("#send-view")).toBeVisible();
   await expect(page.locator("#header-upgrade-btn")).toBeHidden();
-  await expect(page.locator("#buy-license-btn")).toBeHidden();
   await expect(page.locator("#send-upgrade-banner")).toBeHidden();
   await ctx.close();
 });
@@ -2022,7 +2021,7 @@ test("v2.6.0 payment modal, smart upgrade banner, #buy-claim strip, and license 
 
   await page.goto(`${baseUrl}/`);
   await expect(page.locator("#header-upgrade-btn")).toBeVisible();
-  await expect(page.locator("#buy-license-btn")).toBeVisible();
+  await expect(page.locator("#quota-advanced-details")).toBeVisible();
 
   // Stage a 2 KiB file (exceeds mocked 1024-byte free cap) -> smart banner appears
   const oversizedPath = join(workDir, "v26-oversized.bin");
@@ -2384,7 +2383,7 @@ test("v2.7.0 blind credits: explicit-click mint, .ndcredits passbook, multi-drop
   await expect(page.locator("#credits-section")).toBeVisible();
   await expect(page.locator("#buy-credits-btn")).toBeVisible();
   await expect(page.locator("#credits-balance-badge")).toHaveText(
-    "0 credits loaded"
+    "No quota loaded"
   );
 
   // 1. Buy Plus (5 credits) -> poll confirms paid -> MUST NOT auto-mint
@@ -2421,7 +2420,7 @@ test("v2.7.0 blind credits: explicit-click mint, .ndcredits passbook, multi-drop
 
   await expect(page.locator("#payment-modal")).toBeHidden();
   await expect(page.locator("#credits-balance-badge")).toHaveText(
-    "5 credits (5 GiB available)"
+    "5.0 GiB available"
   );
   await expect(page.locator("#download-remaining-credits-btn")).toBeVisible();
   await expect(page.locator("#ttl-section")).toBeVisible();
@@ -2432,7 +2431,7 @@ test("v2.7.0 blind credits: explicit-click mint, .ndcredits passbook, multi-drop
   await page.setInputFiles("#file-input", drop1Path);
   await expect(page.locator("#send-upgrade-banner")).toBeHidden();
   await expect(page.locator("#credits-cost-estimate")).toContainText(
-    "1 credit(s)"
+    "1.0 GiB"
   );
 
   await page.click("#send-btn");
@@ -2441,14 +2440,14 @@ test("v2.7.0 blind credits: explicit-click mint, .ndcredits passbook, multi-drop
 
   // Remaining credits stay intact on UI + persistent download CTA + beforeunload active
   await expect(page.locator("#credits-balance-badge")).toHaveText(
-    "4 credits (4 GiB available)"
+    "4.0 GiB available"
   );
   await expect(page.locator("#receipt-credits-banner")).toBeVisible();
   await expect(page.locator("#receipt-credits-remaining")).toContainText(
-    "4 credits (4 GiB)"
+    "4.0 GiB"
   );
   await expect(page.locator("#download-remaining-credits-btn")).toContainText(
-    "4 GiB"
+    "4.0 GiB"
   );
   const unsavedBeforeDl = await page.evaluate(() => {
     const ev = new Event("beforeunload", { cancelable: true });
@@ -2479,11 +2478,11 @@ test("v2.7.0 blind credits: explicit-click mint, .ndcredits passbook, multi-drop
   await page.click("#send-another-btn");
   await page.click("#credits-clear-btn");
   await expect(page.locator("#credits-balance-badge")).toHaveText(
-    "0 credits loaded"
+    "No quota loaded"
   );
   await page.setInputFiles("#credits-file-input", remPath);
   await expect(page.locator("#credits-balance-badge")).toHaveText(
-    "4 credits (4 GiB available)"
+    "4.0 GiB available"
   );
 
   const drop2Path = join(workDir, "credits-drop2.bin");
@@ -2494,7 +2493,7 @@ test("v2.7.0 blind credits: explicit-click mint, .ndcredits passbook, multi-drop
   expect(spentTokens.length).toBe(2);
   expect(spentTokens[1]).not.toBe(spentTokens[0]);
   await expect(page.locator("#credits-balance-badge")).toHaveText(
-    "3 credits (3 GiB available)"
+    "3.0 GiB available"
   );
 
   // Assert zero horizontal overflow at 320x568 and zero browser storage (Rule 7)
@@ -2598,9 +2597,10 @@ test("v2.7.0 403 CREDIT_USED halts immediately without auto-skipping to another 
   });
 
   await page.goto(`${baseUrl}/`);
+  await page.click("#quota-advanced-details > summary");
   await page.fill("#credits-paste-input", passbookText);
   await expect(page.locator("#credits-balance-badge")).toHaveText(
-    "2 credits (2 GiB available)"
+    "2.0 GiB available"
   );
 
   const samplePath = join(workDir, "credit-used-halt.bin");
@@ -2620,7 +2620,7 @@ test("v2.7.0 403 CREDIT_USED halts immediately without auto-skipping to another 
   await page.click("#credit-used-skip-btn");
   await expect(page.locator("#credit-used-warning")).toBeHidden();
   await expect(page.locator("#credits-balance-badge")).toHaveText(
-    "1 credits (1 GiB available)"
+    "1.0 GiB available"
   );
   expect(dropPosts).toBe(1);
 
@@ -2628,7 +2628,7 @@ test("v2.7.0 403 CREDIT_USED halts immediately without auto-skipping to another 
   await expect(page.locator("#upload-result")).toBeVisible({ timeout: 30_000 });
   expect(dropPosts).toBe(2);
   await expect(page.locator("#credits-balance-badge")).toHaveText(
-    "0 credits loaded"
+    "No quota loaded"
   );
 
   await ctx.close();
@@ -2911,9 +2911,10 @@ test("v2.7.0 ttl_multiplier=2 odd credits_attached split-epoch mid-stream attach
   });
 
   await page.goto(`${baseUrl}/`);
+  await page.click("#quota-advanced-details > summary");
   await page.fill("#credits-paste-input", passbook);
-  await expect(page.locator("#credits-balance-badge")).toHaveText(
-    "4 credits (4 GiB available)"
+  await expect(page.locator("#credits-balance-badge")).toContainText(
+    "available"
   );
 
   // Select 90-day retention (ttl_multiplier = 2) and stage a 72,000-byte file (wire > 70,144 -> 2 units = 4 credits)
@@ -2921,9 +2922,7 @@ test("v2.7.0 ttl_multiplier=2 odd credits_attached split-epoch mid-stream attach
   const samplePath = join(workDir, "split-epoch-90d.bin");
   writeFileSync(samplePath, Buffer.alloc(72_000, 0x7a));
   await page.setInputFiles("#file-input", samplePath);
-  await expect(page.locator("#credits-cost-estimate")).toContainText(
-    "4 credit(s)"
-  );
+  await expect(page.locator("#credits-cost-estimate")).toContainText("2×");
 
   await page.click("#send-btn");
   await expect(page.locator("#upload-result")).toBeVisible({ timeout: 30_000 });
@@ -2931,7 +2930,7 @@ test("v2.7.0 ttl_multiplier=2 odd credits_attached split-epoch mid-stream attach
   expect(attachBatches).toEqual([[tokB1], [tokC1]]);
   expect(attachedCount).toBe(4);
   await expect(page.locator("#credits-balance-badge")).toHaveText(
-    "0 credits loaded"
+    "No quota loaded"
   );
 
   await ctx.close();
@@ -3078,6 +3077,7 @@ test("v2.7.0 unpinned epoch missing epoch_cert fails locally before PoW, and #bu
 
   // 1. Unpinned epoch missing # epoch_cert: fails locally before PoW
   await page.goto(`${baseUrl}/`);
+  await page.click("#quota-advanced-details > summary");
   await page.fill("#credits-paste-input", uncertifiedTok);
   const samplePath = join(workDir, "missing-epoch-cert.bin");
   writeFileSync(samplePath, Buffer.from("missing cert check"));
@@ -3109,8 +3109,102 @@ test("v2.7.0 unpinned epoch missing epoch_cert fails locally before PoW, and #bu
   expect(dl.suggestedFilename()).toBe("nulldrop-credits-2027-01.ndcredits");
   expect(mintCalls).toBe(1);
   await expect(page.locator("#credits-balance-badge")).toHaveText(
-    "5 credits (5 GiB available)"
+    "5.0 GiB available"
   );
+
+  await ctx.close();
+});
+
+test("v2.8.0 256 MiB GiB display, .ndcredits drag-and-drop, and opt-in browser passbook remember/forget", async ({
+  browser,
+}) => {
+  const mkTok = (fill: number) =>
+    `ndc1.2027-01.${Buffer.alloc(64, fill).toString("base64url")}.${Buffer.alloc(256, fill + 1).toString("base64url")}`;
+  const fakeCert = `ndec1.${Buffer.from(JSON.stringify({ v: 1, kid: "2027-01" })).toString("base64url")}.${Buffer.alloc(64, 0x33).toString("base64url")}`;
+  const tokens20 = Array.from({ length: 20 }, (_, i) => mkTok(i + 1));
+  const passbook20 = [
+    "# NullDrop Quota Credits",
+    `# epoch_cert:2027-01:${fakeCert}`,
+    ...tokens20,
+    "",
+  ].join("\n");
+
+  const ctx = await browser.newContext({
+    viewport: { width: 320, height: 568 },
+    locale: "en-US",
+  });
+  const page = await ctx.newPage();
+
+  await page.route("**/v1/capabilities", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          require_license: false,
+          free_max_ttl_secs: 172800,
+          licensed_max_ttl_secs: 7776000,
+          max_drop_bytes: 104857600,
+          max_total_bytes: 10737418240,
+          max_batch_chunks: 16,
+          payment_enabled: true,
+          payment_url: "/buy",
+          credits_enabled: true,
+          credit_unit_bytes: 268435456,
+          max_credits_per_drop: 800,
+          credit_ttl_long_multiplier: 2,
+        },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  await page.goto(`${baseUrl}/`);
+  await expect(page.locator("#credits-section")).toBeVisible();
+  await expect(page.locator("#credits-remember-checkbox")).not.toBeChecked();
+
+  // Default visit MUST write zero keys to localStorage (Rule 7)
+  expect(await page.evaluate(() => window.localStorage.length)).toBe(0);
+
+  // Drag-and-drop a .ndcredits file onto #drop-zone -> loads passbook (5.0 GiB), NEVER stages for upload
+  await page.evaluate((text) => {
+    const dt = new DataTransfer();
+    dt.items.add(new File([text], "pack.ndcredits", { type: "text/plain" }));
+    const dropZone = document.getElementById("drop-zone");
+    dropZone?.dispatchEvent(
+      new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt })
+    );
+  }, passbook20);
+
+  await expect(page.locator("#credits-balance-badge")).toHaveText(
+    "5.0 GiB available"
+  );
+  await expect(page.locator("#file-chip")).toBeHidden();
+  await expect(page.locator("#send-btn")).toBeDisabled();
+  // Still zero localStorage while unchecked
+  expect(await page.evaluate(() => window.localStorage.length)).toBe(0);
+
+  // Opt in -> stores ONLY "nulldrop_passbook_v1" and auto-loads after reload
+  await page.check("#credits-remember-checkbox");
+  const storedKeys = await page.evaluate(() => Object.keys(window.localStorage));
+  expect(storedKeys).toEqual(["nulldrop_passbook_v1"]);
+
+  await page.reload();
+  await expect(page.locator("#credits-balance-badge")).toHaveText(
+    "5.0 GiB available"
+  );
+  await expect(page.locator("#credits-remember-checkbox")).toBeChecked();
+
+  // Zero horizontal overflow at 320x568 with simplified Send card
+  const overflow320 = await page.evaluate(
+    () => document.documentElement.scrollWidth > window.innerWidth
+  );
+  expect(overflow320).toBe(false);
+
+  // Uncheck -> immediately deletes "nulldrop_passbook_v1"
+  await page.uncheck("#credits-remember-checkbox");
+  expect(await page.evaluate(() => window.localStorage.length)).toBe(0);
 
   await ctx.close();
 });

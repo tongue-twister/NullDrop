@@ -55,11 +55,18 @@ A file is claimed once, with a short grace period, then deleted.
 5. Padding: round ciphertext up to the next PURB length bucket.
 6. No analytics, no telemetry, no third-party SDK in any client.
 7. The web client MUST parse and strip the URL fragment immediately on
-   load and MUST never send it. Zero browser storage (localStorage,
-   sessionStorage, IndexedDB, cookies). No service worker. No console
-   logging of keys, fragments, or plaintext. No analytics, telemetry,
-   or CDN. POST /v1/drops/:id/claim happens only on an explicit user
-   click.
+   load and MUST never send it. Zero browser storage (`sessionStorage`,
+   `IndexedDB`, cookies) and no service worker. Narrow opt-in exception
+   (v2.8.0+): unspent blind-signed `ndc1.` passbook tokens ONLY may be
+   stored under the single literal `localStorage` key
+   `"nulldrop_passbook_v1"` when the user explicitly checks
+   `#credits-remember-checkbox` (default OFF, zero keys on default visit;
+   removed immediately on uncheck, Clear, or 0 balance). Decryption keys,
+   URL fragments, drop IDs, filenames, passwords, and `ndl1.` single-use
+   licenses remain strictly forbidden from all browser storage. No
+   console logging of keys, fragments, or plaintext. No analytics,
+   telemetry, or CDN. POST /v1/drops/:id/claim happens only on an
+   explicit user click.
 8. The CLI MUST strictly parse the fragment as either:
    a) unpadded base64url decoding to exactly 32 bytes (unprotected), or
    b) the `#p1.<b64url(salt)>.<b64url(wrapped_dek)>[&n=<filename>]` form

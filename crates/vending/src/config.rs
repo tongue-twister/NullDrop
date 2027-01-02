@@ -63,9 +63,9 @@ fn default_tier_credits() -> u32 {
     1
 }
 
-/// Upper bound on credits per tier so a `/mint` JSON request (345 B per 256-byte
-/// base64url blinded message) always fits comfortably inside `MAX_MINT_BODY_BYTES` (256 KiB).
-pub const MAX_TIER_CREDITS: u32 = 700;
+/// Upper bound on credits per tier so a `/mint` JSON request (~345 B per 256-byte
+/// base64url blinded message) always fits comfortably inside `MAX_MINT_BODY_BYTES` (640 KiB).
+pub const MAX_TIER_CREDITS: u32 = 1_600;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaymentTier {
@@ -153,13 +153,14 @@ pub fn exact_purb_wire_v2(plaintext_bytes: u64) -> u64 {
 
 pub fn default_tiers() -> Vec<PaymentTier> {
     const GIB: u64 = 1024 * 1024 * 1024;
+    // Each blind credit = 256 MiB (0.25 GiB): 4 credits = 1 GiB.
     vec![
         PaymentTier {
             id: "plus".to_string(),
             label: "Plus".to_string(),
             price_cents: 100,
             currency: "EUR".to_string(),
-            credits: 5,
+            credits: 20, // 5 GiB
             max_drop_bytes: exact_purb_wire_v2(5 * GIB),
             max_ttl_secs: 7 * 86_400,
             valid_days: 30,
@@ -169,7 +170,7 @@ pub fn default_tiers() -> Vec<PaymentTier> {
             label: "Pro".to_string(),
             price_cents: 300,
             currency: "EUR".to_string(),
-            credits: 25,
+            credits: 100, // 25 GiB
             max_drop_bytes: exact_purb_wire_v2(25 * GIB),
             max_ttl_secs: 30 * 86_400,
             valid_days: 30,
@@ -179,7 +180,7 @@ pub fn default_tiers() -> Vec<PaymentTier> {
             label: "Vault".to_string(),
             price_cents: 1000,
             currency: "EUR".to_string(),
-            credits: 100,
+            credits: 400, // 100 GiB
             max_drop_bytes: exact_purb_wire_v2(50 * GIB),
             max_ttl_secs: 90 * 86_400,
             valid_days: 30,
@@ -189,7 +190,7 @@ pub fn default_tiers() -> Vec<PaymentTier> {
             label: "Enterprise".to_string(),
             price_cents: 3000,
             currency: "EUR".to_string(),
-            credits: 300,
+            credits: 1_200, // 300 GiB
             max_drop_bytes: exact_purb_wire_v2(100 * GIB),
             max_ttl_secs: 90 * 86_400,
             valid_days: 60,

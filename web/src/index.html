@@ -306,54 +306,55 @@
             <div class="options-block">
               <div class="credits-section" id="credits-section" hidden>
                 <div class="credits-section__header">
-                  <label
-                    class="form-row__label"
-                    for="credits-paste-input"
-                    data-i18n="send.credits.label"
-                  >
-                    Quota credits (.ndcredits)
-                  </label>
-                  <div class="credits-section__header-right">
+                  <div class="credits-section__header-left">
+                    <span
+                      class="form-row__label"
+                      data-i18n="send.credits.label"
+                    >
+                      Quota
+                    </span>
                     <span
                       id="credits-balance-badge"
                       class="credits-balance-badge"
                       data-i18n="send.credits.balance_empty"
                     >
-                      0 credits loaded
+                      No quota loaded
                     </span>
+                  </div>
+                  <div class="credits-section__header-right">
                     <button
                       id="buy-credits-btn"
                       type="button"
                       class="btn btn--ghost btn--tiny hidden"
                       data-i18n="payment.buy_credits_btn"
                     >
-                      Buy credits
+                      Buy quota
+                    </button>
+                    <input
+                      id="credits-file-input"
+                      class="sr-only"
+                      type="file"
+                      accept=".ndcredits,.txt,text/plain"
+                      tabindex="-1"
+                    />
+                    <button
+                      id="credits-load-file-btn"
+                      type="button"
+                      class="btn btn--ghost btn--tiny"
+                      data-i18n="send.credits.load_file"
+                    >
+                      Load
                     </button>
                   </div>
                 </div>
                 <div class="credits-controls">
-                  <input
-                    id="credits-file-input"
-                    class="sr-only"
-                    type="file"
-                    accept=".ndcredits,.txt,text/plain"
-                    tabindex="-1"
-                  />
-                  <button
-                    id="credits-load-file-btn"
-                    type="button"
-                    class="btn btn--ghost btn--tiny"
-                    data-i18n="send.credits.load_file"
-                  >
-                    Load .ndcredits file
-                  </button>
                   <button
                     id="credits-open-inplace-btn"
                     type="button"
                     class="btn btn--ghost btn--tiny hidden"
                     data-i18n="send.credits.open_inplace"
                   >
-                    Link local file
+                    Link file
                   </button>
                   <button
                     id="download-remaining-credits-btn"
@@ -379,14 +380,15 @@
                     Clear
                   </button>
                 </div>
-                <textarea
-                  id="credits-paste-input"
-                  class="input input--mono credits-paste-input"
-                  rows="2"
-                  spellcheck="false"
-                  placeholder="Paste ndc1. credits or .ndcredits passbook..."
-                  data-i18n-placeholder="send.credits.paste_placeholder"
-                ></textarea>
+                <label
+                  class="checkbox-row credits-remember-row"
+                  for="credits-remember-checkbox"
+                >
+                  <input id="credits-remember-checkbox" type="checkbox" />
+                  <span data-i18n="send.credits.remember"
+                    >Remember quota in this browser</span
+                  >
+                </label>
                 <p
                   id="credits-parse-error"
                   class="credits-parse-error hidden"
@@ -399,33 +401,43 @@
                 ></p>
               </div>
 
-              <div class="license-section" id="license-section" hidden>
-                <div class="license-section__header">
-                  <label
-                    class="form-row__label"
-                    for="license-input"
-                    data-i18n="send.license.label"
-                  >
-                    License code
-                  </label>
-                  <button
-                    id="buy-license-btn"
-                    type="button"
-                    class="btn btn--ghost btn--tiny hidden"
-                    data-i18n="payment.buy_license_btn"
-                  >
-                    Buy a license
-                  </button>
+              <details id="quota-advanced-details" class="quota-advanced" hidden>
+                <summary
+                  class="quota-advanced__summary"
+                  data-i18n="send.quota.advanced_summary"
+                >
+                  Paste code or legacy license
+                </summary>
+                <div class="quota-advanced__body">
+                  <textarea
+                    id="credits-paste-input"
+                    class="input input--mono credits-paste-input"
+                    rows="2"
+                    spellcheck="false"
+                    placeholder="Paste ndc1. passbook or ndl1. license..."
+                    data-i18n-placeholder="send.credits.paste_placeholder"
+                  ></textarea>
+                  <div class="license-section" id="license-section" hidden>
+                    <div class="license-section__header">
+                      <label
+                        class="form-row__label"
+                        for="license-input"
+                        data-i18n="send.license.label"
+                      >
+                        Legacy single-use license
+                      </label>
+                    </div>
+                    <input
+                      class="input input--mono"
+                      id="license-input"
+                      type="text"
+                      autocomplete="off"
+                      spellcheck="false"
+                      placeholder="ndl1.&lt;payload&gt;.&lt;sig&gt;"
+                    />
+                  </div>
                 </div>
-                <input
-                  class="input input--mono"
-                  id="license-input"
-                  type="text"
-                  autocomplete="off"
-                  spellcheck="false"
-                  placeholder="ndl1.&lt;payload&gt;.&lt;sig&gt;"
-                />
-              </div>
+              </details>
 
               <div class="license-section__ttl" id="ttl-section" hidden>
                 <label
@@ -470,15 +482,13 @@
                   >
                     Show
                   </button>
-                </div>
-                <div class="diceware-controls">
                   <button
                     id="diceware-generate-btn"
                     class="btn btn--ghost btn--tiny"
                     type="button"
                     data-i18n="send.diceware.button"
                   >
-                    Generate strong passphrase
+                    Generate
                   </button>
                 </div>
                 <div id="diceware-output" class="diceware-output hidden">
@@ -1521,7 +1531,7 @@
           >
         </p>
         <p class="app-footer__meta">
-          <span>NullDrop v2.7.0</span>
+          <span>NullDrop v2.8.0</span>
           <span>Apache-2.0</span>
           <a
             href="/assets/fonts/OFL-IBMPlexSans.txt"

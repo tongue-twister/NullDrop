@@ -89,7 +89,7 @@ export const DEFAULT_CAPABILITIES: Capabilities = {
   admin_auth_required: false,
   payment_enabled: false,
   credits_enabled: false,
-  credit_unit_bytes: 1_073_741_824,
+  credit_unit_bytes: 268_435_456,
   max_credits_per_drop: 0,
   credit_ttl_long_multiplier: 2,
 };

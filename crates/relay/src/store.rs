@@ -14,7 +14,7 @@ use serde::Serialize;
 
 use crate::config::{RelayConfig, MAX_GRACE_SECS};
 use crate::credits::{
-    exact_purb_wire_v2, max_gib_for_drop_cap, VerifiedCredit, VerifiedEpochKey, CREDIT_UNIT_BYTES,
+    exact_purb_wire_v2, max_units_for_drop_cap, VerifiedCredit, VerifiedEpochKey, CREDIT_UNIT_BYTES,
 };
 use crate::error::ApiError;
 use crate::ids::{ct_eq_db_key, generate_drop_id, DropKey};
@@ -741,13 +741,13 @@ impl Store {
             .ok_or(ApiError::CreditLimitExceeded)?;
         let ttl_mult = row.ttl_multiplier.max(1);
         let max_credits_for_ttl =
-            max_gib_for_drop_cap(self.config.licensed_max_drop_bytes).saturating_mul(ttl_mult);
+            max_units_for_drop_cap(self.config.licensed_max_drop_bytes).saturating_mul(ttl_mult);
         if new_credits_attached > max_credits_for_ttl {
             return Err(ApiError::CreditLimitExceeded);
         }
-        let effective_gib = u64::from(new_credits_attached / ttl_mult);
+        let effective_units = u64::from(new_credits_attached / ttl_mult);
         let new_max_drop_bytes = exact_purb_wire_v2(
-            effective_gib
+            effective_units
                 .checked_mul(CREDIT_UNIT_BYTES)
                 .ok_or(ApiError::CreditLimitExceeded)?,
         );

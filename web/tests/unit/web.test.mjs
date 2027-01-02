@@ -2271,28 +2271,51 @@ describe("Phase 25B RFC 9474 Blind-RSA, .ndcredits passbook, and quota math (v2.
     );
   });
 
-  it("creditsRequired (1x <= 30d vs 2x 31-90d), exactPurbWireV2, checkSufficientBalance, and selectCreditBatches", () => {
+  it("creditsRequired (256 MiB unit, 1x <= 30d vs 2x 31-90d), formatCreditsAsGib, exactPurbWireV2, checkSufficientBalance, and selectCreditBatches", () => {
     const GIB = 1_073_741_824;
+    const UNIT = 268_435_456; // 256 MiB
+    assert.equal(blindRsaMod.CREDIT_UNIT_BYTES, UNIT);
+    assert.equal(blindRsaMod.MAX_CREDITS_PER_REQUEST, 64);
+
+    const wire1Unit = blindRsaMod.exactPurbWireV2(UNIT);
     const wire1GiB = blindRsaMod.exactPurbWireV2(GIB);
     assert.equal(wire1GiB, 1_082_130_432);
     assert.equal(blindRsaMod.exactPurbWireV2(5 * GIB), 5_402_263_552);
 
-    assert.equal(blindRsaMod.creditsRequired(wire1GiB, undefined), 1);
-    assert.equal(blindRsaMod.creditsRequired(wire1GiB, 30 * 86_400), 1);
-    assert.equal(blindRsaMod.creditsRequired(wire1GiB, 30 * 86_400 + 1), 2);
-    assert.equal(blindRsaMod.creditsRequired(wire1GiB, 90 * 86_400), 2);
+    assert.equal(blindRsaMod.creditsRequired(wire1Unit, undefined), 1);
+    assert.equal(blindRsaMod.creditsRequired(wire1Unit, 30 * 86_400), 1);
+    assert.equal(blindRsaMod.creditsRequired(wire1Unit, 30 * 86_400 + 1), 2);
+    assert.equal(blindRsaMod.creditsRequired(wire1Unit, 90 * 86_400), 2);
 
-    // 1 byte past 1 GiB PURB capacity requires 2 units
-    assert.equal(blindRsaMod.creditsRequired(wire1GiB + 1, 7 * 86_400), 2);
-    assert.equal(blindRsaMod.creditsRequired(wire1GiB + 1, 90 * 86_400), 4);
+    // 1 byte past 256 MiB PURB capacity requires 2 units (512 MiB)
+    assert.equal(blindRsaMod.creditsRequired(wire1Unit + 1, 7 * 86_400), 2);
+    assert.equal(blindRsaMod.creditsRequired(wire1Unit + 1, 90 * 86_400), 4);
 
-    assert.equal(blindRsaMod.maxGibForDrop(200, 2), 100);
+    // 500 MB upload uses 2 credits (0.5 GiB), leaving 18 credits (4.5 GiB) on a 5 GiB (20-credit) pack
+    const wire500MB = blindRsaMod.exactPurbWireV2(500_000_000);
+    const used500MB = blindRsaMod.creditsRequired(wire500MB, 7 * 86_400);
+    assert.equal(used500MB, 2);
+    // Exact 50 GiB and 100 GiB PURB wire sizes MUST NOT overshoot 200 / 400 units
+    assert.equal(
+      blindRsaMod.unitsForWireBytes(blindRsaMod.exactPurbWireV2(50 * GIB), UNIT),
+      200
+    );
+    assert.equal(
+      blindRsaMod.unitsForWireBytes(blindRsaMod.exactPurbWireV2(100 * GIB), UNIT),
+      400
+    );
+    assert.equal(blindRsaMod.formatCreditsAsGib(20), "5.0 GiB");
+    assert.equal(blindRsaMod.formatCreditsAsGib(20 - used500MB), "4.5 GiB");
+    assert.equal(blindRsaMod.formatCreditsAsGib(1), "0.25 GiB");
+    assert.equal(blindRsaMod.formatCreditsAsGib(0), "0 GiB");
+
+    assert.equal(blindRsaMod.maxGibForDrop(800, 2), 400);
     assert.deepEqual(
-      blindRsaMod.checkSufficientBalance(3, wire1GiB + 1, 90 * 86_400),
+      blindRsaMod.checkSufficientBalance(3, wire1Unit + 1, 90 * 86_400),
       { ok: false, required: 4, available: 3 }
     );
     assert.deepEqual(
-      blindRsaMod.checkSufficientBalance(4, wire1GiB + 1, 90 * 86_400),
+      blindRsaMod.checkSufficientBalance(4, wire1Unit + 1, 90 * 86_400),
       { ok: true, required: 4, available: 4 }
     );
 
@@ -2306,7 +2329,7 @@ describe("Phase 25B RFC 9474 Blind-RSA, .ndcredits passbook, and quota math (v2.
       "2027-01": `ndec1.${urlMod.base64UrlEncode(new Uint8Array(10).fill(1))}.${urlMod.base64UrlEncode(new Uint8Array(64).fill(2))}`,
       "2027-02": `ndec1.${urlMod.base64UrlEncode(new Uint8Array(10).fill(3))}.${urlMod.base64UrlEncode(new Uint8Array(64).fill(4))}`,
     };
-    const tokensEpochA = Array.from({ length: 18 }, (_, i) =>
+    const tokensEpochA = Array.from({ length: 66 }, (_, i) =>
       mkTok("2027-01", i + 1)
     );
     const tokensEpochB = [mkTok("2027-02", 99)];
@@ -2324,15 +2347,15 @@ describe("Phase 25B RFC 9474 Blind-RSA, .ndcredits passbook, and quota math (v2.
       /Cannot combine two unpinned epoch keys/
     );
 
-    // Multi-batch splits > 16 per request and separates unpinned kids
+    // Multi-batch splits > 64 per request and separates unpinned kids
     const batches = blindRsaMod.selectCreditBatches(
       [...tokensEpochA, ...tokensEpochB],
       certs,
       new Set(),
-      19
+      67
     );
     assert.equal(batches.length, 3);
-    assert.equal(batches[0].credits.length, 16);
+    assert.equal(batches[0].credits.length, 64);
     assert.equal(batches[1].credits.length, 2);
     assert.equal(batches[2].credits.length, 1);
     assert.equal(batches[0].unpinnedKid, "2027-01");

@@ -179,15 +179,71 @@ impl Harness {
 
 #[tokio::test]
 async fn capabilities_advertises_blind_credits_fields() {
-    let h = Harness::new(exact_purb_wire_v2(100 * CREDIT_UNIT_BYTES));
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let cap = exact_purb_wire_v2(100 * GIB);
+    let h = Harness::new(cap);
     let (st, val) = h
         .send(h.req(Method::GET, "/v1/capabilities", Body::empty()))
         .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(val["data"]["credits_enabled"], true);
-    assert_eq!(val["data"]["credit_unit_bytes"], CREDIT_UNIT_BYTES);
-    assert_eq!(val["data"]["max_credits_per_drop"], 200);
+    assert_eq!(val["data"]["credit_unit_bytes"], 268_435_456);
+    assert_eq!(
+        val["data"]["max_credits_per_drop"],
+        nulldrop_relay::credits::max_credits_for_drop_cap(cap)
+    );
+    assert!(val["data"]["max_credits_per_drop"].as_u64().unwrap() >= 800);
     assert_eq!(val["data"]["credit_ttl_long_multiplier"], 2);
+}
+
+#[tokio::test]
+async fn sub_gib_500mb_upload_uses_only_two_256mib_credits() {
+    // 5 GiB pack = 20 credits @ 256 MiB each.
+    // A 500 MB (500_000_000 B) upload requires 2 credits (512 MiB), leaving 18 credits (4.5 GiB).
+    let h = Harness::new(exact_purb_wire_v2(20 * CREDIT_UNIT_BYTES));
+    let valid_cert = h.sign_epoch_cert(TEST_KID, &h.rsa_spki_der);
+    let c1 = h.mint_credit(TEST_KID, 90);
+    let c2 = h.mint_credit(TEST_KID, 91);
+
+    let (nonce, counter) = h.solve_pow().await;
+    let (st, val) = h
+        .send(
+            h.req(
+                Method::POST,
+                "/v1/drops",
+                Body::from(
+                    json!({
+                        "pow": { "nonce": nonce, "counter": counter },
+                        "credits": [c1, c2],
+                        "epoch_cert": valid_cert,
+                    })
+                    .to_string(),
+                ),
+            ),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(val["data"]["licensed"], true);
+    let drop_id = val["data"]["drop_id"].as_str().unwrap();
+
+    // 2 credits = 512 MiB plaintext -> exact_purb_wire_v2(512 MiB) > exact_purb_wire_v2(500 MB)
+    assert!(exact_purb_wire_v2(2 * CREDIT_UNIT_BYTES) >= exact_purb_wire_v2(500_000_000));
+    assert!(exact_purb_wire_v2(CREDIT_UNIT_BYTES) < exact_purb_wire_v2(500_000_000));
+
+    // Confirm a 1-credit drop would be too small for 500 MB while 2-credit drop covers it.
+    let (st, attach_val) = h
+        .send(h.req(
+            Method::POST,
+            &format!("/v1/drops/{drop_id}/credits"),
+            Body::from(json!({ "credits": [c1] }).to_string()),
+        ))
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(attach_val["data"]["credits_attached"], 2);
+    assert_eq!(
+        attach_val["data"]["max_drop_bytes"],
+        exact_purb_wire_v2(2 * CREDIT_UNIT_BYTES)
+    );
 }
 
 #[tokio::test]

@@ -32,7 +32,7 @@ use crate::store::{
 };
 
 const MAX_BODY_BYTES: usize = 64 * 1024; // 64 KiB
-const MAX_MINT_BODY_BYTES: usize = 256 * 1024; // 256 KiB
+const MAX_MINT_BODY_BYTES: usize = 640 * 1024; // 640 KiB (up to 1,600 blinded messages)
 const MAX_FORM_BODY_BYTES: usize = 4 * 1024; // 4 KiB
 const BODY_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const CLAIM_SECRET_BYTES: usize = 32;
@@ -544,12 +544,24 @@ fn render_manifest_page(title: &str, back_url: &str, body_html: &str) -> Respons
     (StatusCode::OK, Html(html)).into_response()
 }
 
+fn format_credits_gib_display(credits: u32) -> String {
+    // 1 credit = 256 MiB = 0.25 GiB
+    let whole = credits / 4;
+    match credits % 4 {
+        0 => format!("{whole} GiB"),
+        2 => format!("{whole}.5 GiB"),
+        1 => format!("{whole}.25 GiB"),
+        _ => format!("{whole}.75 GiB"),
+    }
+}
+
 async fn get_buy_landing(State(state): State<VendingState>) -> Response {
     let mut items = String::new();
     for tier in &state.config.tiers {
         let id = html_escape(&tier.id);
         let label = html_escape(&tier.label);
         let price = html_escape(&format_price_display(tier.price_cents, &tier.currency));
+        let quota_gib = format_credits_gib_display(tier.credits);
         let size = format_size_display(tier.max_drop_bytes);
         let days = (tier.max_ttl_secs / 86_400).max(1);
         let valid_days = tier.valid_days;
@@ -560,7 +572,7 @@ async fn get_buy_landing(State(state): State<VendingState>) -> Response {
              <h2 class=\"tier-card__name\">{label}</h2>\
              <span class=\"tier-card__price\">{price}</span>\
              </div>\
-             <p class=\"tier-card__specs\">Up to {size}<br>{days}d drop retention<br>Single-use · valid {valid_days}d</p>\
+             <p class=\"tier-card__specs\">{quota_gib} quota · up to {size}<br>{days}d drop retention<br>Single-use · valid {valid_days}d</p>\
              </div>\
              <form method=\"POST\" action=\"/buy/checkout-form\">\
              <input type=\"hidden\" name=\"tier\" value=\"{id}\">\
@@ -1067,7 +1079,7 @@ async fn post_mint_order(
         }
     };
 
-    // Authenticate invoice_id + claim_secret BEFORE buffering the 256 KiB body or running RSA validation.
+    // Authenticate invoice_id + claim_secret BEFORE buffering the 640 KiB body or running RSA validation.
     match state
         .store
         .verify_claim_auth(&invoice_id, &secret_bytes, now)
@@ -1096,7 +1108,7 @@ async fn post_mint_order(
             return err_json(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "PAYLOAD_TOO_LARGE",
-                "mint request body exceeds 256 KiB limit",
+                "mint request body exceeds 640 KiB limit",
             );
         }
         Err(_) => {

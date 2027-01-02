@@ -58,7 +58,7 @@ pub struct CapabilitiesResponse {
 }
 
 fn default_credit_unit_bytes() -> u64 {
-    1_073_741_824
+    268_435_456
 }
 
 fn default_credit_ttl_long_multiplier() -> u32 {

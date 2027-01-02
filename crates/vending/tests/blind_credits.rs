@@ -99,10 +99,10 @@ async fn create_and_settle_demo_order(app: &axum::Router, tier: &str) -> (String
 fn default_tiers_are_monotonic_volume_priced_credit_packs() {
     let tiers = default_tiers();
     let expected = [
-        ("plus", 5u32, 100u64),
-        ("pro", 25u32, 300u64),
-        ("vault", 100u32, 1000u64),
-        ("enterprise", 300u32, 3000u64),
+        ("plus", 20u32, 100u64),
+        ("pro", 100u32, 300u64),
+        ("vault", 400u32, 1000u64),
+        ("enterprise", 1_200u32, 3000u64),
     ];
     let mut prev_cents_per_credit = f64::INFINITY;
     for (id, credits, cents) in expected {
@@ -168,14 +168,14 @@ async fn e2e_vending_blind_sign_unblind_and_ring_verify_kat() {
 
     let rsa_pk = PublicKey::<Sha384, PSS, Randomized>::from_der(&spki_der).expect("parse SPKI");
 
-    // 2. Buy & settle a Plus pack (5 credits)
+    // 2. Buy & settle a Plus pack (20 credits = 5 GiB @ 256 MiB/credit)
     let (inv_id, secret) = create_and_settle_demo_order(&app, "plus").await;
 
-    // 3. Blind 5 random 32-byte messages
+    // 3. Blind 20 random 32-byte messages
     let mut raw_msgs = Vec::new();
     let mut blinding_results = Vec::new();
     let mut blinded_b64 = Vec::new();
-    for i in 0u8..5 {
+    for i in 0u8..20 {
         let mut msg = [0u8; 32];
         msg[0] = i + 1;
         msg[31] = 0xA5 ^ i;
@@ -207,11 +207,11 @@ async fn e2e_vending_blind_sign_unblind_and_ring_verify_kat() {
     assert_eq!(mint_resp.status(), StatusCode::OK);
     let mint_json = body_json(mint_resp).await;
     let blind_sigs = mint_json["data"]["blind_signatures"].as_array().unwrap();
-    assert_eq!(blind_sigs.len(), 5);
+    assert_eq!(blind_sigs.len(), 20);
 
     // 5. Unblind each signature and verify with ring 0.17 RSA_PSS_2048_8192_SHA384!
     let ring_pk = UnparsedPublicKey::new(&RSA_PSS_2048_8192_SHA384, pkcs1_der);
-    for i in 0..5 {
+    for i in 0..20 {
         let bsig_bytes = URL_SAFE_NO_PAD
             .decode(blind_sigs[i].as_str().unwrap())
             .unwrap();
@@ -281,7 +281,7 @@ async fn mint_rejects_zero_one_ge_n_and_duplicates() {
 
     let (inv_id, secret) = create_and_settle_demo_order(&app, "plus").await;
 
-    let mut valid_4: Vec<String> = (0u8..4)
+    let mut valid_19: Vec<String> = (0u8..19)
         .map(|i| {
             let br = rsa_pk.blind(&mut DefaultRng, [i + 10; 32]).unwrap();
             URL_SAFE_NO_PAD.encode(&br.blind_message.0)
@@ -289,7 +289,7 @@ async fn mint_rejects_zero_one_ge_n_and_duplicates() {
         .collect();
 
     // Case 1: all-zero
-    let mut with_zero = valid_4.clone();
+    let mut with_zero = valid_19.clone();
     with_zero.push(URL_SAFE_NO_PAD.encode([0u8; 256]));
     let resp = app
         .clone()
@@ -311,7 +311,7 @@ async fn mint_rejects_zero_one_ge_n_and_duplicates() {
     // Case 2: value 1
     let mut one = [0u8; 256];
     one[255] = 1;
-    let mut with_one = valid_4.clone();
+    let mut with_one = valid_19.clone();
     with_one.push(URL_SAFE_NO_PAD.encode(one));
     let resp = app
         .clone()
@@ -331,7 +331,7 @@ async fn mint_rejects_zero_one_ge_n_and_duplicates() {
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 
     // Case 3: >= n
-    let mut with_ge_n = valid_4.clone();
+    let mut with_ge_n = valid_19.clone();
     with_ge_n.push(URL_SAFE_NO_PAD.encode(&n_bytes));
     let resp = app
         .clone()
@@ -351,8 +351,8 @@ async fn mint_rejects_zero_one_ge_n_and_duplicates() {
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 
     // Case 4: duplicate in batch
-    let dup = valid_4[0].clone();
-    valid_4.push(dup);
+    let dup = valid_19[0].clone();
+    valid_19.push(dup);
     let resp = app
         .clone()
         .oneshot(
@@ -362,7 +362,7 @@ async fn mint_rejects_zero_one_ge_n_and_duplicates() {
                 .header(header::AUTHORIZATION, format!("Bearer {secret}"))
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
-                    json!({ "kid": kid, "blinded_messages": valid_4 }).to_string(),
+                    json!({ "kid": kid, "blinded_messages": valid_19 }).to_string(),
                 ))
                 .unwrap(),
         )
@@ -416,7 +416,7 @@ async fn dual_client_mint_race_returns_200_and_409_already_minted() {
     let (inv_id, secret) = create_and_settle_demo_order(&app, "plus").await;
 
     let make_batch = |seed: u8| -> String {
-        let msgs: Vec<String> = (0u8..5)
+        let msgs: Vec<String> = (0u8..20)
             .map(|i| {
                 let br = rsa_pk
                     .blind(&mut DefaultRng, [seed.wrapping_add(i); 32])
@@ -576,7 +576,7 @@ async fn fulfillment_mode_enforces_mutual_exclusion_between_credits_and_license(
         .unwrap();
     let pk = PublicKey::<Sha384, PSS, Randomized>::from_der(&spki_der).unwrap();
     let mut blinded = Vec::new();
-    for i in 0..5u8 {
+    for i in 0..20u8 {
         let mut msg = [0u8; 32];
         msg[0] = i;
         let br = pk.blind(&mut DefaultRng, msg).unwrap();
@@ -726,4 +726,62 @@ async fn fulfillment_mode_enforces_mutual_exclusion_between_credits_and_license(
         .await
         .unwrap();
     assert_eq!(mint_lic.status(), StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn pro_tier_mints_100_blind_credits_in_single_request() {
+    let (_dir, app, _ed_pubkey) = setup_demo_vending();
+    let epochs_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/buy/epochs")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let epochs_json = body_json(epochs_resp).await;
+    let epoch = &epochs_json["data"]["epochs"][0];
+    let kid = epoch["kid"].as_str().unwrap().to_string();
+    let spki_der = URL_SAFE_NO_PAD
+        .decode(epoch["rsa_spki_b64"].as_str().unwrap())
+        .unwrap();
+    let rsa_pk = PublicKey::<Sha384, PSS, Randomized>::from_der(&spki_der).unwrap();
+
+    let (inv_id, secret) = create_and_settle_demo_order(&app, "pro").await;
+
+    let blinded: Vec<String> = (0u8..100)
+        .map(|i| {
+            let mut msg = [0u8; 32];
+            msg[0] = i;
+            msg[1] = 0x55;
+            let br = rsa_pk.blind(&mut DefaultRng, msg).unwrap();
+            URL_SAFE_NO_PAD.encode(&br.blind_message.0)
+        })
+        .collect();
+
+    let mint_resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/buy/orders/{inv_id}/mint"))
+                .header(header::AUTHORIZATION, format!("Bearer {secret}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "kid": kid, "blinded_messages": blinded }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mint_resp.status(), StatusCode::OK);
+    let mint_json = body_json(mint_resp).await;
+    assert_eq!(
+        mint_json["data"]["blind_signatures"]
+            .as_array()
+            .unwrap()
+            .len(),
+        100
+    );
 }

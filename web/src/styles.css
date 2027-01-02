@@ -636,10 +636,12 @@ a:hover {
   display: flex;
   gap: 8px;
   align-items: stretch;
+  flex-wrap: wrap;
 }
 
 .password-input-row .input {
-  flex: 1 1 auto;
+  flex: 1 1 160px;
+  min-width: 0;
 }
 
 .checkbox-row {
@@ -1875,11 +1877,40 @@ a:hover {
   flex-wrap: wrap;
 }
 
+.credits-section__header-left,
 .credits-section__header-right {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.credits-remember-row {
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+.quota-advanced {
+  border-top: 1px solid var(--rule);
+  padding-top: 8px;
+}
+
+.quota-advanced__summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--ink-muted);
+  user-select: none;
+}
+
+.quota-advanced__summary:hover {
+  color: var(--ink);
+}
+
+.quota-advanced__body {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .credits-balance-badge {

@@ -11,8 +11,8 @@ use time::{Date, Month, PrimitiveDateTime, Time};
 
 use crate::error::ApiError;
 
-pub const CREDIT_UNIT_BYTES: u64 = 1_073_741_824; // 1 GiB
-pub const MAX_CREDITS_PER_REQUEST: usize = 16;
+pub const CREDIT_UNIT_BYTES: u64 = 268_435_456; // 256 MiB (0.25 GiB)
+pub const MAX_CREDITS_PER_REQUEST: usize = 64;
 pub const CREDIT_TTL_LONG_THRESHOLD_SECS: u64 = 30 * 86_400; // 30 days
 pub const CREDIT_TTL_LONG_MULTIPLIER: u32 = 2;
 pub const EPOCH_VALIDITY_SECS: i64 = 90 * 86_400; // 90 days
@@ -426,26 +426,26 @@ pub fn ttl_multiplier_for_secs(ttl_secs: u64) -> u32 {
     }
 }
 
-/// Compute the exact maximum whole GiB whose v2 PURB wire size fits within
-/// `licensed_max_drop_bytes`.
-pub fn max_gib_for_drop_cap(licensed_max_drop_bytes: u64) -> u32 {
-    let mut g = licensed_max_drop_bytes / CREDIT_UNIT_BYTES;
-    while g > 0 {
-        let Some(plaintext_bytes) = g.checked_mul(CREDIT_UNIT_BYTES) else {
-            g -= 1;
+/// Compute the exact maximum whole credit units (`256 MiB` each) whose v2 PURB
+/// wire size fits within `licensed_max_drop_bytes`.
+pub fn max_units_for_drop_cap(licensed_max_drop_bytes: u64) -> u32 {
+    let mut u = licensed_max_drop_bytes / CREDIT_UNIT_BYTES;
+    while u > 0 {
+        let Some(plaintext_bytes) = u.checked_mul(CREDIT_UNIT_BYTES) else {
+            u -= 1;
             continue;
         };
         if exact_purb_wire_v2(plaintext_bytes) <= licensed_max_drop_bytes {
             break;
         }
-        g -= 1;
+        u -= 1;
     }
-    u32::try_from(g).unwrap_or(u32::MAX / CREDIT_TTL_LONG_MULTIPLIER)
+    u32::try_from(u).unwrap_or(u32::MAX / CREDIT_TTL_LONG_MULTIPLIER)
 }
 
 /// Compute `max_credits_per_drop` advertised in `GET /v1/capabilities`.
 pub fn max_credits_for_drop_cap(licensed_max_drop_bytes: u64) -> u32 {
-    max_gib_for_drop_cap(licensed_max_drop_bytes).saturating_mul(CREDIT_TTL_LONG_MULTIPLIER)
+    max_units_for_drop_cap(licensed_max_drop_bytes).saturating_mul(CREDIT_TTL_LONG_MULTIPLIER)
 }
 
 #[cfg(test)]
@@ -454,10 +454,12 @@ mod tests {
 
     #[test]
     fn purb_wire_matches_known_values() {
+        const GIB: u64 = 1024 * 1024 * 1024;
         assert_eq!(exact_purb_wire_v2(100 * 1024 * 1024), 105_381_888);
-        assert_eq!(exact_purb_wire_v2(5 * CREDIT_UNIT_BYTES), 5_402_263_552);
-        assert_eq!(exact_purb_wire_v2(25 * CREDIT_UNIT_BYTES), 26_977_763_328);
-        assert_eq!(exact_purb_wire_v2(100 * CREDIT_UNIT_BYTES), 107_911_053_312);
+        assert_eq!(exact_purb_wire_v2(5 * GIB), 5_402_263_552);
+        assert_eq!(exact_purb_wire_v2(25 * GIB), 26_977_763_328);
+        assert_eq!(exact_purb_wire_v2(100 * GIB), 107_911_053_312);
+        assert_eq!(exact_purb_wire_v2(20 * CREDIT_UNIT_BYTES), 5_402_263_552);
     }
 
     #[test]
@@ -499,17 +501,18 @@ mod tests {
 
     #[test]
     fn max_credits_for_drop_cap_accounts_for_purb_overhead() {
-        assert_eq!(
-            max_credits_for_drop_cap(exact_purb_wire_v2(100 * CREDIT_UNIT_BYTES)),
-            200
-        );
-        assert_eq!(
-            max_credits_for_drop_cap(exact_purb_wire_v2(128 * CREDIT_UNIT_BYTES)),
-            256
-        );
-        assert_eq!(
-            max_credits_for_drop_cap(exact_purb_wire_v2(200 * CREDIT_UNIT_BYTES)),
-            400
-        );
+        const GIB: u64 = 1024 * 1024 * 1024;
+        for gib in [100u64, 128, 200] {
+            let cap = exact_purb_wire_v2(gib * GIB);
+            let max_u = max_units_for_drop_cap(cap);
+            assert!(
+                u64::from(max_u) >= gib * 4,
+                "cap for {gib} GiB must allow at least {} units, got {max_u}",
+                gib * 4
+            );
+            assert!(exact_purb_wire_v2(u64::from(max_u) * CREDIT_UNIT_BYTES) <= cap);
+            assert!(exact_purb_wire_v2(u64::from(max_u + 1) * CREDIT_UNIT_BYTES) > cap);
+            assert_eq!(max_credits_for_drop_cap(cap), max_u * 2);
+        }
     }
 }

@@ -219,8 +219,8 @@ no rate limiting.
       "admin_auth_required": false,
       "payment_enabled": false,
       "credits_enabled": false,
-      "credit_unit_bytes": 1073741824,
-      "max_credits_per_drop": 200,
+      "credit_unit_bytes": 268435456,
+      "max_credits_per_drop": 800,
       "credit_ttl_long_multiplier": 2
     },
     "error": null,
@@ -235,8 +235,11 @@ no rate limiting.
   `NULLDROP_PAYMENT_URL` are configured; when `true`, `payment_url` is also
   included (omitted when `payment_enabled` is `false`).
   `credits_enabled` is `true` when `NULLDROP_LICENSE_PUBKEY` is configured.
-  `credit_unit_bytes` is `1073741824` (1 GiB). `credit_ttl_long_multiplier` is
-  `2` (`<= 30d` retention costs 1 credit/GiB; `31–90d` costs 2 credits/GiB).
+  `credit_unit_bytes` is `268435456` (256 MiB = 0.25 GiB).
+  `credit_ttl_long_multiplier` is `2` (`<= 30d` retention costs 1 credit / 256 MiB;
+  `31–90d` costs 2 credits / 256 MiB). Default vending packs: Plus (`20` credits,
+  5 GiB, €1), Pro (`100` credits, 25 GiB, €3), Vault (`400` credits, 100 GiB, €10),
+  Enterprise (`1200` credits, 300 GiB, €30).
 
 ### 3.2 `POST /v1/drops`
 Creates a new drop in state `uploading`.
@@ -257,7 +260,7 @@ Creates a new drop in state `uploading`.
   `ttl_secs`, `license`, `credits`, and `epoch_cert` are optional.
   `license` and `credits` are mutually exclusive; supplying both returns
   `400 BAD_REQUEST`.
-  - When `credits` is present (`1..=16` tokens):
+  - When `credits` is present (`1..=64` tokens):
     - `ttl_multiplier = 2` if effective `ttl_secs > 2592000` (30 days), else `1`.
     - Requires `credits.len() >= ttl_multiplier` (else `400 BAD_REQUEST`).
     - All `EpochKeyCert` Ed25519 signatures and `ndc1.` RSA-PSS-SHA384
@@ -266,7 +269,7 @@ Creates a new drop in state `uploading`.
       records ephemeral `drop_credit_acks(db_key, nullifier)`, and sets
       `auth_mode = 'credits'`, `credits_attached = credits.len()`,
       `ttl_multiplier`, and
-      `max_drop_bytes = exact_purb_wire_v2((credits_attached / ttl_multiplier) * 1 GiB, 4096)`.
+      `max_drop_bytes = exact_purb_wire_v2((credits_attached / ttl_multiplier) * 256 MiB, 4096)`.
   - When `license` is present, the relay verifies the Ed25519 signature before
     base64url-decoding or parsing the payload JSON (see §7). Effective per-drop
     `max_drop_bytes = payload.max_drop_bytes`, and effective
@@ -823,7 +826,7 @@ The relay NEVER silently overwrites a pinned epoch key.
 - **`GET /v1/credits/epochs`**: Returns pinned epoch keys for public key-tagging
   auditability (`epochs: [{ kid, spki_sha256, expires_at }]`).
 - **`POST /v1/drops/:id/credits`**: Dedicated rate-limit bucket `Credits`
-  (120/min, 600/h), 16 KiB body cap, 10s read timeout.
+  (120/min, 600/h), 48 KiB body cap, 10s read timeout (`1..=64` tokens).
   Request: `{ "credits": ["ndc1...."], "epoch_cert": "ndec1...." }`.
   Verifies all RSA-PSS signatures before any DB write; requires
   `state == 'uploading'` and `auth_mode == 'credits'`.
@@ -841,7 +844,8 @@ The relay NEVER silently overwrites a pinned epoch key.
   (`Cache-Control: no-store`):
   `{ "epochs": [{ "kid", "expires_at", "rsa_spki_b64", "spki_sha256", "cert" }] }`.
 - **`POST /buy/orders/:invoice_id/mint`**:
-  Requires `Authorization: Bearer <claim_secret>`, 256 KiB body cap, 10s read
+  Requires `Authorization: Bearer <claim_secret>` (verified before body read),
+  640 KiB body cap (up to `1,600` blinded messages), 10s read
   timeout, rate-limited.
   Request: `{ "kid": "YYYY-MM", "blinded_messages": ["<b64url 256B>", ...] }`.
   Requires `status == 'paid'` and `blinded_messages.len() == order.units`.
