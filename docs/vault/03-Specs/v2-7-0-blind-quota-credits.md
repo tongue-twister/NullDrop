@@ -1,6 +1,6 @@
 ---
 title: Phase 25 (v2.7.0) — RFC 9474 Blind-Signed Quota Credits & v2.6.3 PURB Hotfix
-status: active
+status: done
 baseline: b31a57d (v2.6.2+)
 target: v2.6.3 (Step 0) + v2.7.0 (Phase 25A & 25B)
 approved: 2027-01-01

@@ -304,6 +304,101 @@
             </div>
 
             <div class="options-block">
+              <div class="credits-section" id="credits-section" hidden>
+                <div class="credits-section__header">
+                  <label
+                    class="form-row__label"
+                    for="credits-paste-input"
+                    data-i18n="send.credits.label"
+                  >
+                    Quota credits (.ndcredits)
+                  </label>
+                  <div class="credits-section__header-right">
+                    <span
+                      id="credits-balance-badge"
+                      class="credits-balance-badge"
+                      data-i18n="send.credits.balance_empty"
+                    >
+                      0 credits loaded
+                    </span>
+                    <button
+                      id="buy-credits-btn"
+                      type="button"
+                      class="btn btn--ghost btn--tiny hidden"
+                      data-i18n="payment.buy_credits_btn"
+                    >
+                      Buy credits
+                    </button>
+                  </div>
+                </div>
+                <div class="credits-controls">
+                  <input
+                    id="credits-file-input"
+                    class="sr-only"
+                    type="file"
+                    accept=".ndcredits,.txt,text/plain"
+                    tabindex="-1"
+                  />
+                  <button
+                    id="credits-load-file-btn"
+                    type="button"
+                    class="btn btn--ghost btn--tiny"
+                    data-i18n="send.credits.load_file"
+                  >
+                    Load .ndcredits file
+                  </button>
+                  <button
+                    id="credits-open-inplace-btn"
+                    type="button"
+                    class="btn btn--ghost btn--tiny hidden"
+                    data-i18n="send.credits.open_inplace"
+                  >
+                    Link local file
+                  </button>
+                  <button
+                    id="download-remaining-credits-btn"
+                    type="button"
+                    class="btn btn--ghost btn--tiny hidden"
+                  >
+                    Download passbook (.ndcredits)
+                  </button>
+                  <button
+                    id="save-credits-inplace-btn"
+                    type="button"
+                    class="btn btn--ghost btn--tiny hidden"
+                    data-i18n="send.credits.save_inplace"
+                  >
+                    Save passbook in place
+                  </button>
+                  <button
+                    id="credits-clear-btn"
+                    type="button"
+                    class="btn btn--ghost btn--tiny hidden"
+                    data-i18n="send.credits.clear"
+                  >
+                    Clear
+                  </button>
+                </div>
+                <textarea
+                  id="credits-paste-input"
+                  class="input input--mono credits-paste-input"
+                  rows="2"
+                  spellcheck="false"
+                  placeholder="Paste ndc1. credits or .ndcredits passbook..."
+                  data-i18n-placeholder="send.credits.paste_placeholder"
+                ></textarea>
+                <p
+                  id="credits-parse-error"
+                  class="credits-parse-error hidden"
+                  role="alert"
+                ></p>
+                <p
+                  id="credits-cost-estimate"
+                  class="credits-cost-estimate hidden"
+                  role="status"
+                ></p>
+              </div>
+
               <div class="license-section" id="license-section" hidden>
                 <div class="license-section__header">
                   <label
@@ -330,20 +425,21 @@
                   spellcheck="false"
                   placeholder="ndl1.&lt;payload&gt;.&lt;sig&gt;"
                 />
-                <div class="license-section__ttl" id="ttl-section" hidden>
-                  <label
-                    class="form-row__label"
-                    for="ttl-selector"
-                    data-i18n="send.ttl.label"
-                  >
-                    Drop retention
-                  </label>
-                  <select id="ttl-selector" class="input">
-                    <option value="" data-i18n="send.ttl.default">
-                      Default (free tier)
-                    </option>
-                  </select>
-                </div>
+              </div>
+
+              <div class="license-section__ttl" id="ttl-section" hidden>
+                <label
+                  class="form-row__label"
+                  for="ttl-selector"
+                  data-i18n="send.ttl.label"
+                >
+                  Drop retention
+                </label>
+                <select id="ttl-selector" class="input">
+                  <option value="" data-i18n="send.ttl.default">
+                    Default (free tier)
+                  </option>
+                </select>
               </div>
 
               <div class="form-row">
@@ -511,6 +607,46 @@
             <p id="send-error-detail" class="result-error__detail"></p>
           </div>
 
+          <div
+            id="credit-used-warning"
+            class="credit-used-warning hidden"
+            role="alert"
+          >
+            <p
+              class="credit-used-warning__title"
+              data-i18n="send.credits.credit_used_title"
+            >
+              Upload halted: credit already spent (403 CREDIT_USED)
+            </p>
+            <p
+              class="credit-used-warning__body"
+              data-i18n="send.credits.credit_used_body"
+            >
+              Stopped immediately without trying another credit. Auto-skipping
+              could link this drop to a previous drop on the relay. Open a fresh
+              Tor circuit before retrying, or explicitly remove the spent credit
+              below.
+            </p>
+            <div class="credit-used-warning__actions">
+              <button
+                id="credit-used-skip-btn"
+                type="button"
+                class="btn btn--danger btn--tiny"
+                data-i18n="send.credits.credit_used_skip_btn"
+              >
+                Remove spent credit &amp; continue
+              </button>
+              <button
+                id="credit-used-cancel-btn"
+                type="button"
+                class="btn btn--ghost btn--tiny"
+                data-i18n="send.pause.cancel"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+
           <div id="upload-result" class="upload-result hidden">
             <h2 class="upload-result__title" data-i18n="send.success.title">
               Receipt
@@ -632,6 +768,34 @@
                 >
                   Password not included in QR
                 </p>
+              </div>
+            </div>
+
+            <div
+              id="receipt-credits-banner"
+              class="receipt-credits-banner hidden"
+              role="status"
+            >
+              <p
+                id="receipt-credits-remaining"
+                class="receipt-credits-banner__text"
+              ></p>
+              <div class="receipt-credits-banner__actions">
+                <button
+                  id="receipt-download-credits-btn"
+                  type="button"
+                  class="btn btn--primary"
+                >
+                  Download Remaining Passbook (.ndcredits)
+                </button>
+                <button
+                  id="receipt-save-credits-inplace-btn"
+                  type="button"
+                  class="btn btn--ghost hidden"
+                  data-i18n="send.credits.save_inplace"
+                >
+                  Save passbook in place
+                </button>
               </div>
             </div>
 
@@ -1357,7 +1521,7 @@
           >
         </p>
         <p class="app-footer__meta">
-          <span>NullDrop v2.6.3</span>
+          <span>NullDrop v2.7.0</span>
           <span>Apache-2.0</span>
           <a
             href="/assets/fonts/OFL-IBMPlexSans.txt"
@@ -1463,6 +1627,47 @@
             </a>
             <button
               id="payment-cancel-btn"
+              type="button"
+              class="btn btn--ghost"
+              data-i18n="payment.modal.cancel"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+
+        <div id="payment-step-mint" class="payment-step hidden">
+          <p
+            id="payment-mint-title"
+            class="payment-modal__ready-msg"
+            data-i18n="payment.modal.mint_title"
+          >
+            Payment confirmed. Mint your blind-signed quota credits.
+          </p>
+          <p
+            id="payment-mint-redirect-note"
+            class="payment-modal__subtitle hidden"
+            data-i18n="payment.modal.mint_redirect_note"
+          >
+            Returned from checkout. You can return to your original tab or mint
+            your credits directly here.
+          </p>
+          <p
+            id="payment-mint-status"
+            class="payment-modal__status hidden"
+            role="status"
+          ></p>
+          <div class="payment-modal__actions">
+            <button
+              id="payment-mint-btn"
+              type="button"
+              class="btn btn--primary"
+              data-i18n="payment.modal.mint_btn"
+            >
+              Payment Confirmed — Mint &amp; Download Passbook
+            </button>
+            <button
+              id="payment-mint-cancel-btn"
               type="button"
               class="btn btn--ghost"
               data-i18n="payment.modal.cancel"

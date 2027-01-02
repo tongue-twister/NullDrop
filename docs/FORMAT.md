@@ -382,9 +382,25 @@ depend on:
     zeroize    (workspace)
     thiserror  (workspace)
 
-Any addition to §9.1, §9.2, §9.3, §9.4, §9.5, or §9.6 requires a human-approved
-change to this section, a `Cargo.lock` or `web/package-lock.json` diff
-review, and a `cargo audit --deny warnings` pass (for Rust changes).
+### 9.7 Vending crate (`crates/vending`, v2.6.0 / v2.7.0)
+
+The isolated payment and blind-credit vending daemon (`crates/vending`) may
+depend on:
+
+    blind-rsa-signatures = { version = "0.19", default-features = false }
+
+in addition to workspace-pinned `axum`, `tokio`, `rusqlite`, `ring`, `ureq`,
+`serde`, `serde_json`, `sha2`, `hex`, `base64`, `zeroize`, `subtle`, `time`,
+`thiserror`, `tracing`, `tracing-subscriber`, and path dependency
+`nulldrop-license`.
+
+`blind-rsa-signatures 0.19` is approved ONLY for `crates/vending` (NEVER for
+`crates/relay` or `crates/crypto`); workspace MSRV is `1.88`.
+
+Any addition to §9.1, §9.2, §9.3, §9.4, §9.5, §9.6, or §9.7 requires a
+human-approved change to this section, a `Cargo.lock` or
+`web/package-lock.json` diff review, and a `cargo audit --deny warnings` pass
+(for Rust changes).
 
 ## 10. Wire format v2 (v2.0.0+)
 

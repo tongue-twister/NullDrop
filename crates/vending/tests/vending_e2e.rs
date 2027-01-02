@@ -121,11 +121,19 @@ async fn btcpay_webhook_hmac_idempotent_settlement_and_constant_time_claim() {
     cfg.validate().expect("valid config");
 
     let store = VendingStore::open(dir.path()).expect("open store");
+    let priv_arc = Arc::new(priv_der);
+    let epochs = nulldrop_vending::epochs::EpochManager::open(
+        dir.path(),
+        Arc::clone(&priv_arc),
+        OffsetDateTime::now_utc().unix_timestamp(),
+    )
+    .expect("open epochs");
     let state = VendingState {
         config: Arc::new(cfg),
         store: store.clone(),
         provider: Arc::new(FakeBtcPayProvider::new(webhook_secret, "inv_btcpay_001")),
-        privkey_der: Arc::new(priv_der),
+        privkey_der: priv_arc,
+        epochs,
         rate_limiter: VendingRateLimiter::new(),
     };
     let app = build_router(state);
@@ -167,7 +175,7 @@ async fn btcpay_webhook_hmac_idempotent_settlement_and_constant_time_claim() {
                 .method("POST")
                 .uri("/buy/checkout")
                 .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(r#"{"tier":"pro"}"#))
+                .body(Body::from(r#"{"tier":"pro","mode":"license"}"#))
                 .unwrap(),
         )
         .await
@@ -373,7 +381,7 @@ async fn demo_provider_checkout_settle_and_claim_roundtrip() {
                 .method("POST")
                 .uri("/buy/checkout")
                 .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(r#"{"tier":"plus"}"#))
+                .body(Body::from(r#"{"tier":"plus","mode":"license"}"#))
                 .unwrap(),
         )
         .await
@@ -495,6 +503,8 @@ fn store_enforces_active_order_cap_and_sweeps_expired_before_rejecting() {
     let mk = |id: &str, created_at: i64, expires_at: i64| NewOrder {
         invoice_id: id.to_string(),
         tier: "plus".to_string(),
+        units: 5,
+        fulfillment_mode: "credits".to_string(),
         max_drop_bytes: 1024,
         max_ttl_secs: 3600,
         valid_days: 30,

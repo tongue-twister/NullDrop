@@ -22,6 +22,25 @@ import {
   RelayHttpError,
 } from "./api";
 import {
+  type BlindedMessageState,
+  blindMessage,
+  checkSufficientBalance,
+  choosePreferredEpoch,
+  CREDIT_TTL_LONG_MULTIPLIER,
+  CREDIT_UNIT_BYTES,
+  creditsRequired,
+  crossCheckEpochKeys,
+  exactPurbWireV2,
+  formatCreditToken,
+  formatPassbook,
+  maxGibForDrop,
+  parsePassbook,
+  selectCreditBatches,
+  ttlMultiplierForSecs,
+  unblindAndVerify,
+  unitsForWireBytes,
+} from "./blind_rsa";
+import {
   detectLang,
   getLang,
   hydrate,
@@ -31,6 +50,7 @@ import {
   t,
 } from "./i18n";
 import {
+  base64UrlDecode,
   buildApiUrl,
   buildProtectedShareUrl,
   buildShareUrl,
@@ -640,10 +660,22 @@ interface FsaFileHandle {
   createWritable(): Promise<FsaWritableStream>;
 }
 
+interface FsaOpenFileHandle {
+  getFile(): Promise<File>;
+  createWritable(): Promise<FsaWritableStream>;
+}
+
 interface WindowWithFsa extends Window {
   showSaveFilePicker?: (options?: {
     suggestedName?: string;
   }) => Promise<FsaFileHandle>;
+  showOpenFilePicker?: (options?: {
+    multiple?: boolean;
+    types?: Array<{
+      description?: string;
+      accept: Record<string, string[]>;
+    }>;
+  }) => Promise<FsaOpenFileHandle[]>;
 }
 
 let wasmReadyPromise: Promise<void> | null = null;
@@ -1198,7 +1230,13 @@ async function createDropWithPow(
   totalWireBytes: number,
   onStatus: (msg: string) => void,
   signal: AbortSignal,
-  opts?: { ttlSecs?: number; license?: string; licenseMaxDropBytes?: number }
+  opts?: {
+    ttlSecs?: number;
+    license?: string;
+    licenseMaxDropBytes?: number;
+    credits?: string[];
+    epochCert?: string;
+  }
 ): Promise<{ dropId: string; maxBatchChunks: number; expiresAt: string | null }> {
   for (let powAttempt = 0; powAttempt < 2; powAttempt++) {
     onStatus(t("progress.pow_request"));
@@ -1215,6 +1253,8 @@ async function createDropWithPow(
           `File too large (${totalWireBytes} > ${opts.licenseMaxDropBytes} bytes). Your license limit is ${opts.licenseMaxDropBytes} bytes.`
         );
       }
+    } else if (opts?.credits && opts.credits.length > 0) {
+      // Free cap bypassed in credits mode (already validated against maxGibForDrop).
     } else if (
       typeof challenge.max_drop_bytes === "number" &&
       challenge.max_drop_bytes > 0 &&
@@ -1240,7 +1280,12 @@ async function createDropWithPow(
         onStatus,
         signal,
         opts
-          ? { ttlSecs: opts.ttlSecs, license: opts.license }
+          ? {
+              ttlSecs: opts.ttlSecs,
+              license: opts.license,
+              credits: opts.credits,
+              epochCert: opts.epochCert,
+            }
           : undefined
       );
       if (!DROP_ID_RE.test(created.drop_id)) {
@@ -1298,6 +1343,14 @@ function setActiveTab(mode: "send" | "receive" | "admin"): void {
   }
 }
 
+export interface CreditUploadSession {
+  getTokens: () => string[];
+  getEpochCerts: () => Record<string, string>;
+  pinnedKids: Set<string>;
+  onCreditsSpent: (used: string[]) => void;
+  onCreditUsedError: (used: string[]) => void;
+}
+
 export interface PausedUploadState {
   files: File[];
   totalPlaintextBytes: number;
@@ -1312,6 +1365,15 @@ export interface PausedUploadState {
   totalWireBytes: number;
   expiresAt: string | null;
   activePassword: string | undefined;
+  creditsMode?: boolean;
+  creditUnitBytes?: number;
+  ttlMultiplier?: number;
+  creditsAttached?: number;
+  currentMaxDropBytes?: number;
+  inFlightCredits?: string[];
+  inFlightEpochCert?: string;
+  inFlightUnpinnedKid?: string;
+  creditSession?: CreditUploadSession;
   pendingSingle?: {
     index: number;
     wireChunk: Uint8Array;
@@ -1336,7 +1398,130 @@ export type SendFileOutcome =
   | {
       kind: "paused";
       state: PausedUploadState;
+    }
+  | {
+      kind: "credit_used";
+      state: PausedUploadState;
+      failedCredits: string[];
     };
+
+async function ensureCreditCapacityForChunk(
+  client: RelayClient,
+  state: PausedUploadState,
+  projectedWireBytes: number,
+  progressLabel: HTMLElement,
+  signal: AbortSignal,
+  allowPause: boolean
+): Promise<
+  | { ok: true }
+  | { ok: false; outcome: SendFileOutcome }
+> {
+  if (!state.creditsMode || !state.creditSession) {
+    return { ok: true };
+  }
+  const session = state.creditSession;
+  const unitBytes = state.creditUnitBytes ?? CREDIT_UNIT_BYTES;
+  const ttlMult = state.ttlMultiplier ?? 1;
+
+  if (state.inFlightCredits && state.inFlightCredits.length > 0) {
+    const replayCredits = state.inFlightCredits;
+    const replayCert = state.inFlightEpochCert;
+    const replayKid = state.inFlightUnpinnedKid;
+    try {
+      const res = await client.attachDropCredits(
+        state.dropId,
+        replayCredits,
+        replayCert,
+        (msg) => {
+          progressLabel.textContent = msg;
+        },
+        signal
+      );
+      session.onCreditsSpent(replayCredits);
+      state.creditsAttached = res.credits_attached;
+      state.currentMaxDropBytes = res.max_drop_bytes;
+      if (replayKid) {
+        session.pinnedKids.add(replayKid);
+      }
+      state.inFlightCredits = undefined;
+      state.inFlightEpochCert = undefined;
+      state.inFlightUnpinnedKid = undefined;
+    } catch (err) {
+      if (allowPause && isPausableUploadError(err)) {
+        return { ok: false, outcome: { kind: "paused", state } };
+      }
+      state.inFlightCredits = undefined;
+      state.inFlightEpochCert = undefined;
+      state.inFlightUnpinnedKid = undefined;
+      if (err instanceof RelayHttpError && err.code === "CREDIT_USED") {
+        session.onCreditUsedError(replayCredits);
+        return {
+          ok: false,
+          outcome: { kind: "credit_used", state, failedCredits: replayCredits },
+        };
+      }
+      throw err;
+    }
+  }
+
+  while (projectedWireBytes > (state.currentMaxDropBytes ?? 0)) {
+    const coveredUnits =
+      (state.currentMaxDropBytes ?? 0) > 0
+        ? unitsForWireBytes(state.currentMaxDropBytes ?? 0, unitBytes)
+        : 0;
+    const neededUnits = unitsForWireBytes(projectedWireBytes, unitBytes);
+    const currentCredits = state.creditsAttached ?? coveredUnits * ttlMult;
+    const creditsNeeded = Math.max(1, neededUnits * ttlMult - currentCredits);
+    const batches = selectCreditBatches(
+      session.getTokens(),
+      session.getEpochCerts(),
+      session.pinnedKids,
+      creditsNeeded
+    );
+    const batch = batches[0];
+    state.inFlightCredits = batch.credits;
+    state.inFlightEpochCert = batch.epochCert;
+    state.inFlightUnpinnedKid = batch.unpinnedKid;
+
+    try {
+      const res = await client.attachDropCredits(
+        state.dropId,
+        batch.credits,
+        batch.epochCert,
+        (msg) => {
+          progressLabel.textContent = msg;
+        },
+        signal
+      );
+      session.onCreditsSpent(batch.credits);
+      state.creditsAttached = res.credits_attached;
+      state.currentMaxDropBytes = res.max_drop_bytes;
+      if (batch.unpinnedKid) {
+        session.pinnedKids.add(batch.unpinnedKid);
+      }
+      state.inFlightCredits = undefined;
+      state.inFlightEpochCert = undefined;
+      state.inFlightUnpinnedKid = undefined;
+    } catch (err) {
+      if (allowPause && isPausableUploadError(err)) {
+        return { ok: false, outcome: { kind: "paused", state } };
+      }
+      state.inFlightCredits = undefined;
+      state.inFlightEpochCert = undefined;
+      state.inFlightUnpinnedKid = undefined;
+      if (err instanceof RelayHttpError && err.code === "CREDIT_USED") {
+        session.onCreditUsedError(batch.credits);
+        return {
+          ok: false,
+          outcome: { kind: "credit_used", state, failedCredits: batch.credits },
+        };
+      }
+      throw err;
+    }
+  }
+
+  return { ok: true };
+}
 
 async function runUploadChunks(
   client: RelayClient,
@@ -1366,7 +1551,6 @@ async function runUploadChunks(
           index = state.pendingSingle.index;
           wireChunk = state.pendingSingle.wireChunk;
           isFinal = state.pendingSingle.isFinal;
-          state.pendingSingle = undefined;
           retriedFromPause = isResuming;
         } else {
           index = state.chunkIndex;
@@ -1388,6 +1572,20 @@ async function runUploadChunks(
           } finally {
             zeroize(sliceBytes);
           }
+          state.pendingSingle = { index, wireChunk, isFinal };
+        }
+
+        const capCheck = await ensureCreditCapacityForChunk(
+          client,
+          state,
+          state.ackedWireBytes + wireChunk.length,
+          progressLabel,
+          signal,
+          allowPause
+        );
+        if (!capCheck.ok) {
+          keepSealerAlive = true;
+          return capCheck.outcome;
         }
 
         try {
@@ -1421,7 +1619,6 @@ async function runUploadChunks(
             state.expiresAt = err.expiresAt;
           } else if (!isLostAckNonFinal && !isLostAckFinal) {
             if (allowPause && isPausableUploadError(err)) {
-              state.pendingSingle = { index, wireChunk, isFinal };
               keepSealerAlive = true;
               return { kind: "paused", state };
             }
@@ -1429,6 +1626,7 @@ async function runUploadChunks(
           }
         }
 
+        state.pendingSingle = undefined;
         state.ackedWireBytes += wireChunk.length;
         const pct =
           state.totalWireBytes > 0
@@ -1461,7 +1659,6 @@ async function runUploadChunks(
           batchBody = state.pendingBatch.batchBody;
           batchWireBytes = state.pendingBatch.batchWireBytes;
           isFinal = state.pendingBatch.isFinal;
-          state.pendingBatch = undefined;
           retriedFromPause = isResuming;
         } else {
           startIdx = state.chunkIndex;
@@ -1494,6 +1691,26 @@ async function runUploadChunks(
             batchBody.set(chunk, offset);
             offset += chunk.length;
           }
+          state.pendingBatch = {
+            start: startIdx,
+            count,
+            batchBody,
+            batchWireBytes,
+            isFinal,
+          };
+        }
+
+        const capCheck = await ensureCreditCapacityForChunk(
+          client,
+          state,
+          state.ackedWireBytes + batchWireBytes,
+          progressLabel,
+          signal,
+          allowPause
+        );
+        if (!capCheck.ok) {
+          keepSealerAlive = true;
+          return capCheck.outcome;
         }
 
         try {
@@ -1528,13 +1745,6 @@ async function runUploadChunks(
             state.expiresAt = err.expiresAt;
           } else if (!isLostAckNonFinal && !isLostAckFinal) {
             if (allowPause && isPausableUploadError(err)) {
-              state.pendingBatch = {
-                start: startIdx,
-                count,
-                batchBody,
-                batchWireBytes,
-                isFinal,
-              };
               keepSealerAlive = true;
               return { kind: "paused", state };
             }
@@ -1542,6 +1752,7 @@ async function runUploadChunks(
           }
         }
 
+        state.pendingBatch = undefined;
         state.ackedWireBytes += batchWireBytes;
         const pct =
           state.totalWireBytes > 0
@@ -1584,6 +1795,7 @@ export async function sendFiles(
   opts?: {
     ttlSecs?: number;
     license?: string;
+    credits?: CreditUploadSession;
     capabilities?: Capabilities;
     password?: string;
     allowPause?: boolean;
@@ -1630,7 +1842,18 @@ export async function sendFiles(
     const totalWireBytes = sealer.totalWireBytes();
 
     const trimmedLicense = opts?.license?.trim() || undefined;
+    const creditSession = !trimmedLicense ? opts?.credits : undefined;
     let licenseMaxDropBytes: number | undefined;
+    let creditUnitBytes =
+      opts?.capabilities?.credit_unit_bytes ?? CREDIT_UNIT_BYTES;
+    let creditLongMult =
+      opts?.capabilities?.credit_ttl_long_multiplier ??
+      CREDIT_TTL_LONG_MULTIPLIER;
+    let ttlMultiplier = 1;
+    let initialMaxDropBytes: number | undefined;
+    let initialCredits: string[] | undefined;
+    let initialEpochCert: string | undefined;
+
     if (trimmedLicense) {
       const parsedLic = parseLicensePayloadUnverified(trimmedLicense);
       if (!parsedLic) {
@@ -1641,6 +1864,75 @@ export async function sendFiles(
         );
       }
       licenseMaxDropBytes = parsedLic.max_drop_bytes;
+    } else if (creditSession) {
+      const maxCredits = opts?.capabilities?.max_credits_per_drop ?? 0;
+      if (maxCredits > 0) {
+        const maxGib = maxGibForDrop(maxCredits, creditLongMult);
+        if (unitsForWireBytes(totalWireBytes, creditUnitBytes) > maxGib) {
+          throw new RelayHttpError(
+            413,
+            "CREDIT_LIMIT_EXCEEDED",
+            "Drop exceeds the relay's maximum credit size limit."
+          );
+        }
+      }
+      const tokens = creditSession.getTokens();
+      const bal = checkSufficientBalance(
+        tokens.length,
+        totalWireBytes,
+        opts?.ttlSecs,
+        creditUnitBytes,
+        creditLongMult
+      );
+      if (!bal.ok) {
+        throw new RelayHttpError(
+          402,
+          "INSUFFICIENT_CREDITS",
+          `Need ${bal.required} credit(s) for this drop, but only ${bal.available} loaded.`
+        );
+      }
+
+      const relayEpochs = await client.getRelayCreditEpochs();
+      for (const ep of relayEpochs.epochs) {
+        creditSession.pinnedKids.add(ep.kid);
+      }
+
+      const epochCerts = creditSession.getEpochCerts();
+      const usableCount = tokens.filter((tok) => {
+        const kid = tok.split(".")[1] ?? "";
+        return creditSession.pinnedKids.has(kid) || Boolean(epochCerts[kid]);
+      }).length;
+      if (usableCount < bal.required) {
+        throw new RelayHttpError(
+          400,
+          "EPOCH_UNKNOWN",
+          t("error.epoch_unknown_detail")
+        );
+      }
+
+      ttlMultiplier = ttlMultiplierForSecs(opts?.ttlSecs, creditLongMult);
+      let initialBatch;
+      try {
+        initialBatch = selectCreditBatches(
+          tokens,
+          epochCerts,
+          creditSession.pinnedKids,
+          ttlMultiplier,
+          { singleRequest: true }
+        )[0];
+      } catch (err) {
+        throw new RelayHttpError(
+          400,
+          "BAD_REQUEST",
+          err instanceof Error ? err.message : t("send.credits.unpinned_conflict")
+        );
+      }
+      initialCredits = initialBatch.credits;
+      initialEpochCert = initialBatch.epochCert;
+      if (initialBatch.unpinnedKid) {
+        creditSession.pinnedKids.add(initialBatch.unpinnedKid);
+      }
+      initialMaxDropBytes = exactPurbWireV2(creditUnitBytes);
     } else if (
       opts?.capabilities &&
       opts.capabilities.max_drop_bytes > 0 &&
@@ -1653,19 +1945,38 @@ export async function sendFiles(
       );
     }
 
-    const { dropId, maxBatchChunks, expiresAt } = await createDropWithPow(
-      client,
-      totalWireBytes,
-      (msg) => {
-        progressLabel.textContent = msg;
-      },
-      signal,
-      {
-        ttlSecs: opts?.ttlSecs,
-        license: trimmedLicense,
-        licenseMaxDropBytes,
+    let createdDrop: { dropId: string; maxBatchChunks: number; expiresAt: string | null };
+    try {
+      createdDrop = await createDropWithPow(
+        client,
+        totalWireBytes,
+        (msg) => {
+          progressLabel.textContent = msg;
+        },
+        signal,
+        {
+          ttlSecs: opts?.ttlSecs,
+          license: trimmedLicense,
+          licenseMaxDropBytes,
+          credits: initialCredits,
+          epochCert: initialEpochCert,
+        }
+      );
+    } catch (err) {
+      if (
+        creditSession &&
+        initialCredits &&
+        err instanceof RelayHttpError &&
+        err.code === "CREDIT_USED"
+      ) {
+        creditSession.onCreditUsedError(initialCredits);
       }
-    );
+      throw err;
+    }
+    if (creditSession && initialCredits) {
+      creditSession.onCreditsSpent(initialCredits);
+    }
+    const { dropId, maxBatchChunks, expiresAt } = createdDrop;
     onActiveDropId(dropId);
 
     // v2 senders NEVER emit &n= in the URL fragment; filename lives inside AEAD metadata.
@@ -1707,6 +2018,12 @@ export async function sendFiles(
       totalWireBytes,
       expiresAt,
       activePassword: opts?.password,
+      creditsMode: Boolean(creditSession),
+      creditUnitBytes,
+      ttlMultiplier,
+      creditsAttached: initialCredits?.length ?? 0,
+      currentMaxDropBytes: initialMaxDropBytes,
+      creditSession,
     };
     handedOffToRunner = true;
 
@@ -1739,6 +2056,7 @@ export async function sendFile(
   opts?: {
     ttlSecs?: number;
     license?: string;
+    credits?: CreditUploadSession;
     capabilities?: Capabilities;
     password?: string;
     allowPause?: boolean;
@@ -2352,6 +2670,52 @@ function initSendView(
   const ttlSection = document.getElementById("ttl-section");
   const ttlSelector = document.getElementById("ttl-selector") as HTMLSelectElement | null;
 
+  const creditsSection = document.getElementById("credits-section");
+  const creditsBalanceBadge = document.getElementById("credits-balance-badge");
+  const buyCreditsBtn = document.getElementById(
+    "buy-credits-btn"
+  ) as HTMLButtonElement | null;
+  const creditsFileInput = document.getElementById(
+    "credits-file-input"
+  ) as HTMLInputElement | null;
+  const creditsLoadFileBtn = document.getElementById(
+    "credits-load-file-btn"
+  ) as HTMLButtonElement | null;
+  const creditsOpenInplaceBtn = document.getElementById(
+    "credits-open-inplace-btn"
+  ) as HTMLButtonElement | null;
+  const downloadRemainingCreditsBtn = document.getElementById(
+    "download-remaining-credits-btn"
+  ) as HTMLButtonElement | null;
+  const saveCreditsInplaceBtn = document.getElementById(
+    "save-credits-inplace-btn"
+  ) as HTMLButtonElement | null;
+  const creditsClearBtn = document.getElementById(
+    "credits-clear-btn"
+  ) as HTMLButtonElement | null;
+  const creditsPasteInput = document.getElementById(
+    "credits-paste-input"
+  ) as HTMLTextAreaElement | null;
+  const creditsParseErrorEl = document.getElementById("credits-parse-error");
+  const creditsCostEstimateEl = document.getElementById("credits-cost-estimate");
+  const creditUsedWarning = document.getElementById("credit-used-warning");
+  const creditUsedSkipBtn = document.getElementById(
+    "credit-used-skip-btn"
+  ) as HTMLButtonElement | null;
+  const creditUsedCancelBtn = document.getElementById(
+    "credit-used-cancel-btn"
+  ) as HTMLButtonElement | null;
+  const receiptCreditsBanner = document.getElementById("receipt-credits-banner");
+  const receiptCreditsRemaining = document.getElementById(
+    "receipt-credits-remaining"
+  );
+  const receiptDownloadCreditsBtn = document.getElementById(
+    "receipt-download-credits-btn"
+  ) as HTMLButtonElement | null;
+  const receiptSaveCreditsInplaceBtn = document.getElementById(
+    "receipt-save-credits-inplace-btn"
+  ) as HTMLButtonElement | null;
+
   const headerUpgradeBtn = document.getElementById(
     "header-upgrade-btn"
   ) as HTMLButtonElement | null;
@@ -2364,6 +2728,8 @@ function initSendView(
     "send-upgrade-btn"
   ) as HTMLButtonElement | null;
   const paymentModal = document.getElementById("payment-modal");
+  const paymentModalTitle = document.getElementById("payment-modal-title");
+  const paymentModalSubtitle = document.getElementById("payment-modal-subtitle");
   const paymentModalClose = document.getElementById(
     "payment-modal-close"
   ) as HTMLButtonElement | null;
@@ -2380,6 +2746,17 @@ function initSendView(
   const paymentCancelBtn = document.getElementById(
     "payment-cancel-btn"
   ) as HTMLButtonElement | null;
+  const paymentStepMint = document.getElementById("payment-step-mint");
+  const paymentMintRedirectNote = document.getElementById(
+    "payment-mint-redirect-note"
+  );
+  const paymentMintStatus = document.getElementById("payment-mint-status");
+  const paymentMintBtn = document.getElementById(
+    "payment-mint-btn"
+  ) as HTMLButtonElement | null;
+  const paymentMintCancelBtn = document.getElementById(
+    "payment-mint-cancel-btn"
+  ) as HTMLButtonElement | null;
   const paymentStepReady = document.getElementById("payment-step-ready");
   const paymentLicenseOutput = document.getElementById(
     "payment-license-output"
@@ -2394,9 +2771,46 @@ function initSendView(
   let paymentTiers: PaymentTier[] = [];
   let selectedTierId: string | null = null;
   let activePaymentOrder: { invoiceId: string; claimSecret: string } | null = null;
+  let paidMintOrder: {
+    invoiceId: string;
+    claimSecret: string;
+    units: number;
+  } | null = null;
+  let pendingMintBatch: {
+    invoiceId: string;
+    kid: string;
+    cert: string;
+    spkiDer: Uint8Array;
+    blindedStates: BlindedMessageState[];
+    blindedMessages: string[];
+  } | null = null;
+  let activePaymentFromRedirect = false;
   let paymentPollTimer: ReturnType<typeof setTimeout> | null = null;
   let paymentModalOpener: HTMLElement | null = null;
   let pendingBuyClaim: BuyClaimFragment | null = initialBuyClaim;
+
+  // In-memory .ndcredits passbook (ZERO browser storage; Rule 7).
+  let walletCredits: string[] = [];
+  let walletEpochCerts: Record<string, string> = {};
+  let hasUnsavedCredits = false;
+  let creditsFileHandle: FsaOpenFileHandle | null = null;
+  let creditUsedTokensPendingRemoval: string[] = [];
+  let creditUsedResumeState: PausedUploadState | null = null;
+  let lastUploadUsedCredits = false;
+  let isFormLocked = false;
+
+  const zeroizePendingMintBatch = () => {
+    if (!pendingMintBatch) return;
+    for (const st of pendingMintBatch.blindedStates) {
+      zeroize(st.randomizer);
+      zeroize(st.secret);
+      zeroize(st.preparedMsg);
+      zeroize(st.rInv);
+      zeroize(st.blindedMsg);
+    }
+    zeroize(pendingMintBatch.spkiDer);
+    pendingMintBatch = null;
+  };
 
   const stopPaymentPolling = () => {
     if (paymentPollTimer !== null) {
@@ -2417,7 +2831,7 @@ function initSendView(
     hide(paymentModalError);
   };
 
-  const setPaymentStep = (step: "tiers" | "pending" | "ready") => {
+  const setPaymentStep = (step: "tiers" | "pending" | "mint" | "ready") => {
     if (paymentStepTiers) {
       if (step === "tiers") show(paymentStepTiers);
       else hide(paymentStepTiers);
@@ -2425,6 +2839,10 @@ function initSendView(
     if (paymentStepPending) {
       if (step === "pending") show(paymentStepPending);
       else hide(paymentStepPending);
+    }
+    if (paymentStepMint) {
+      if (step === "mint") show(paymentStepMint);
+      else hide(paymentStepMint);
     }
     if (paymentStepReady) {
       if (step === "ready") show(paymentStepReady);
@@ -2435,7 +2853,20 @@ function initSendView(
   const closePaymentModal = () => {
     stopPaymentPolling();
     activePaymentOrder = null;
+    paidMintOrder = null;
+    activePaymentFromRedirect = false;
     pendingBuyClaim = null;
+    zeroizePendingMintBatch();
+    if (paymentMintStatus) {
+      paymentMintStatus.textContent = "";
+      hide(paymentMintStatus);
+    }
+    if (paymentMintRedirectNote) {
+      hide(paymentMintRedirectNote);
+    }
+    if (paymentMintBtn) {
+      paymentMintBtn.disabled = false;
+    }
     if (paymentLicenseOutput) {
       paymentLicenseOutput.value = "";
     }
@@ -2455,6 +2886,19 @@ function initSendView(
 
   const renderPaymentTiers = () => {
     if (!paymentTiersGrid) return;
+    const creditsModeModal = currentCapabilities.credits_enabled === true;
+    if (paymentModalTitle) {
+      paymentModalTitle.textContent = t(
+        creditsModeModal ? "payment.modal.title_credits" : "payment.modal.title"
+      );
+    }
+    if (paymentModalSubtitle) {
+      paymentModalSubtitle.textContent = t(
+        creditsModeModal
+          ? "payment.modal.subtitle_credits"
+          : "payment.modal.subtitle"
+      );
+    }
     paymentTiersGrid.textContent = "";
     for (const tier of paymentTiers) {
       const card = document.createElement("button");
@@ -2482,11 +2926,18 @@ function initSendView(
 
       const metaEl = document.createElement("span");
       metaEl.className = "payment-tier-card__meta";
-      const days = Math.max(1, Math.round(tier.max_ttl_secs / 86_400));
-      metaEl.textContent = t("payment.modal.tier_meta", {
-        size: formatBytes(tier.max_drop_bytes),
-        days,
-      });
+      if (creditsModeModal && typeof tier.credits === "number") {
+        metaEl.textContent = t("payment.modal.tier_meta_credits", {
+          credits: tier.credits,
+          size: formatBytes(tier.max_drop_bytes),
+        });
+      } else {
+        const days = Math.max(1, Math.round(tier.max_ttl_secs / 86_400));
+        metaEl.textContent = t("payment.modal.tier_meta", {
+          size: formatBytes(tier.max_drop_bytes),
+          days,
+        });
+      }
 
       card.appendChild(top);
       card.appendChild(metaEl);
@@ -2517,15 +2968,47 @@ function initSendView(
         ) {
           return;
         }
-        if (res.status === "paid" && res.license_blob) {
-          stopPaymentPolling();
-          activePaymentOrder = null;
-          hidePaymentError();
-          if (paymentLicenseOutput) {
-            paymentLicenseOutput.value = res.license_blob;
+        if (res.status === "paid") {
+          if (
+            currentCapabilities.credits_enabled === true &&
+            (res.units === undefined || res.units >= 1)
+          ) {
+            stopPaymentPolling();
+            paidMintOrder = {
+              invoiceId: order.invoiceId,
+              claimSecret: order.claimSecret,
+              units: res.units ?? 1,
+            };
+            activePaymentOrder = null;
+            hidePaymentError();
+            if (paymentMintBtn) {
+              paymentMintBtn.disabled = false;
+              paymentMintBtn.textContent = t(
+                activePaymentFromRedirect
+                  ? "payment.modal.mint_btn_redirect"
+                  : "payment.modal.mint_btn"
+              );
+            }
+            if (paymentMintRedirectNote) {
+              if (activePaymentFromRedirect) {
+                show(paymentMintRedirectNote);
+              } else {
+                hide(paymentMintRedirectNote);
+              }
+            }
+            setPaymentStep("mint");
+            return;
           }
-          setPaymentStep("ready");
-          return;
+          if (res.license_blob) {
+            stopPaymentPolling();
+            activePaymentOrder = null;
+            hidePaymentError();
+            if (paymentLicenseOutput) {
+              paymentLicenseOutput.value = res.license_blob;
+            }
+            setPaymentStep("ready");
+            return;
+          }
         }
         if (res.status === "expired") {
           stopPaymentPolling();
@@ -2571,6 +3054,9 @@ function initSendView(
     }
 
     paymentModalOpener = opener;
+    activePaymentFromRedirect = false;
+    paidMintOrder = null;
+    zeroizePendingMintBatch();
     hidePaymentError();
     stopPaymentPolling();
     activePaymentOrder = null;
@@ -2606,6 +3092,9 @@ function initSendView(
 
   const openPaymentClaimFlow = (claim: BuyClaimFragment, paymentPath: string) => {
     hidePaymentError();
+    activePaymentFromRedirect = true;
+    paidMintOrder = null;
+    zeroizePendingMintBatch();
     activePaymentOrder = {
       invoiceId: claim.invoiceId,
       claimSecret: claim.claimSecret,
@@ -2642,6 +3131,25 @@ function initSendView(
       hide(sendUpgradeBanner);
       return;
     }
+    if (caps.credits_enabled && walletCredits.length > 0) {
+      const unitBytes = caps.credit_unit_bytes ?? CREDIT_UNIT_BYTES;
+      const longMult =
+        caps.credit_ttl_long_multiplier ?? CREDIT_TTL_LONG_MULTIPLIER;
+      const activeTtl =
+        ttlSection && !ttlSection.hidden ? currentTtlSecs : undefined;
+      if (
+        walletCredits.length >=
+        creditsRequired(estimatedWireBytes, activeTtl, unitBytes, longMult)
+      ) {
+        hide(sendUpgradeBanner);
+        return;
+      }
+    }
+    if (sendUpgradeBtn) {
+      sendUpgradeBtn.textContent = t(
+        caps.credits_enabled ? "payment.buy_credits_btn" : "payment.upgrade_btn"
+      );
+    }
     const rec = recommendTierForSize(totalBytes, paymentTiers);
     if (rec) {
       sendUpgradeBannerText.textContent = t("payment.upgrade_banner_fit", {
@@ -2675,6 +3183,11 @@ function initSendView(
       void openPaymentModal(buyLicenseBtn);
     });
   }
+  if (buyCreditsBtn) {
+    buyCreditsBtn.addEventListener("click", () => {
+      void openPaymentModal(buyCreditsBtn);
+    });
+  }
   if (sendUpgradeBtn) {
     sendUpgradeBtn.addEventListener("click", () => {
       const recId = sendUpgradeBtn.dataset.recommendedTier ?? null;
@@ -2686,6 +3199,9 @@ function initSendView(
   }
   if (paymentCancelBtn) {
     paymentCancelBtn.addEventListener("click", closePaymentModal);
+  }
+  if (paymentMintCancelBtn) {
+    paymentMintCancelBtn.addEventListener("click", closePaymentModal);
   }
   if (paymentModal) {
     paymentModal.addEventListener("click", (ev) => {
@@ -2772,6 +3288,547 @@ function initSendView(
   let expiryCountdownTimer: ReturnType<typeof setInterval> | null = null;
   let appendOnNextFilePick = false;
 
+  const triggerPassbookDownload = (filename = "nulldrop-credits.ndcredits") => {
+    if (walletCredits.length === 0) return;
+    const text = formatPassbook(walletCredits, walletEpochCerts);
+    const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+    const objectUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = objectUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    hasUnsavedCredits = false;
+  };
+
+  const savePassbookInPlace = async (btn?: HTMLButtonElement | null) => {
+    if (!creditsFileHandle || walletCredits.length === 0) return;
+    const text = formatPassbook(walletCredits, walletEpochCerts);
+    const writable = await creditsFileHandle.createWritable();
+    try {
+      await writable.write(new TextEncoder().encode(text));
+      await writable.close();
+      hasUnsavedCredits = false;
+      if (btn) {
+        const origKey = btn.dataset.i18n;
+        btn.classList.add("btn--copied");
+        btn.textContent = t("send.credits.saved_inplace");
+        setTimeout(() => {
+          btn.classList.remove("btn--copied");
+          if (origKey) {
+            btn.textContent = t(origKey as Parameters<typeof t>[0]);
+          }
+        }, COPY_FEEDBACK_MS);
+      }
+    } catch (err) {
+      try {
+        await writable.abort();
+      } catch {
+        // Ignore abort cleanup error
+      }
+      throw err;
+    }
+  };
+
+  const refreshCreditsUi = () => {
+    const caps = currentCapabilities;
+    const hasCredits = walletCredits.length > 0;
+    const hasLicense = Boolean(
+      licenseInput && licenseInput.value.trim().length > 0
+    );
+    const showCreditsSection = Boolean(caps.credits_enabled) || hasCredits;
+
+    if (creditsSection) {
+      creditsSection.hidden = !showCreditsSection;
+    }
+    if (buyCreditsBtn) {
+      if (caps.credits_enabled && caps.payment_enabled && caps.payment_url) {
+        show(buyCreditsBtn);
+      } else {
+        hide(buyCreditsBtn);
+      }
+    }
+    if (creditsBalanceBadge) {
+      creditsBalanceBadge.textContent = hasCredits
+        ? t("send.credits.balance", {
+            count: walletCredits.length,
+            gib: walletCredits.length,
+          })
+        : t("send.credits.balance_empty");
+      creditsBalanceBadge.classList.toggle(
+        "credits-balance-badge--active",
+        hasCredits
+      );
+    }
+    if (downloadRemainingCreditsBtn) {
+      if (hasCredits) {
+        downloadRemainingCreditsBtn.textContent = t(
+          "send.credits.download_remaining",
+          { gib: walletCredits.length }
+        );
+        show(downloadRemainingCreditsBtn);
+      } else {
+        hide(downloadRemainingCreditsBtn);
+      }
+    }
+    if (creditsClearBtn) {
+      if (hasCredits) show(creditsClearBtn);
+      else hide(creditsClearBtn);
+    }
+    const fsaWindow =
+      typeof window !== "undefined" ? (window as WindowWithFsa) : undefined;
+    if (creditsOpenInplaceBtn) {
+      if (typeof fsaWindow?.showOpenFilePicker === "function") {
+        show(creditsOpenInplaceBtn);
+      } else {
+        hide(creditsOpenInplaceBtn);
+      }
+    }
+    if (saveCreditsInplaceBtn) {
+      if (hasCredits && creditsFileHandle !== null) {
+        show(saveCreditsInplaceBtn);
+      } else {
+        hide(saveCreditsInplaceBtn);
+      }
+    }
+    if (licenseInput) {
+      licenseInput.disabled = isFormLocked || hasCredits;
+    }
+    if (creditsPasteInput) {
+      creditsPasteInput.disabled = isFormLocked || hasLicense;
+    }
+    if (creditsLoadFileBtn) {
+      creditsLoadFileBtn.disabled = isFormLocked || hasLicense;
+    }
+    if (creditsOpenInplaceBtn) {
+      creditsOpenInplaceBtn.disabled = isFormLocked || hasLicense;
+    }
+
+    if (ttlSection && ttlSelector) {
+      const ttlEnabled =
+        hasLicense || (Boolean(caps.credits_enabled) && hasCredits);
+      ttlSection.hidden = !ttlEnabled;
+      if (!ttlEnabled) {
+        ttlSelector.value = "";
+        currentTtlSecs = undefined;
+      }
+    }
+
+    if (creditsCostEstimateEl) {
+      let stagedBytes = 0;
+      let hasStaged = false;
+      if (sendMode === "text") {
+        const raw = secretTextarea?.value ?? "";
+        if (raw.length > 0) {
+          stagedBytes = new TextEncoder().encode(raw).length;
+          hasStaged = true;
+        }
+      } else if (selectedFiles.length > 0) {
+        stagedBytes = selectedFiles.reduce((acc, f) => acc + f.size, 0);
+        hasStaged = true;
+      }
+
+      if (hasCredits && !hasLicense && hasStaged) {
+        const estWire = estimateV2WireBytes(stagedBytes);
+        const unitBytes = caps.credit_unit_bytes ?? CREDIT_UNIT_BYTES;
+        const longMult =
+          caps.credit_ttl_long_multiplier ?? CREDIT_TTL_LONG_MULTIPLIER;
+        const activeTtl =
+          ttlSection && !ttlSection.hidden ? currentTtlSecs : undefined;
+        const mult = ttlMultiplierForSecs(activeTtl, longMult);
+        const gib = unitsForWireBytes(estWire, unitBytes);
+        const req = creditsRequired(estWire, activeTtl, unitBytes, longMult);
+        if (walletCredits.length >= req) {
+          creditsCostEstimateEl.textContent = t("send.credits.cost_estimate", {
+            credits: req,
+            gib,
+            mult,
+          });
+          creditsCostEstimateEl.classList.remove(
+            "credits-cost-estimate--insufficient"
+          );
+        } else {
+          creditsCostEstimateEl.textContent = t(
+            "send.credits.cost_insufficient",
+            {
+              required: req,
+              gib,
+              mult,
+              available: walletCredits.length,
+            }
+          );
+          creditsCostEstimateEl.classList.add(
+            "credits-cost-estimate--insufficient"
+          );
+        }
+        show(creditsCostEstimateEl);
+      } else {
+        creditsCostEstimateEl.textContent = "";
+        hide(creditsCostEstimateEl);
+      }
+    }
+  };
+
+  const mergeIntoWallet = (
+    newCredits: readonly string[],
+    newEpochCerts: Readonly<Record<string, string>>,
+    markUnsaved: boolean
+  ) => {
+    const seen = new Set(walletCredits);
+    for (const tok of newCredits) {
+      if (!seen.has(tok)) {
+        seen.add(tok);
+        walletCredits.push(tok);
+      }
+    }
+    for (const [k, v] of Object.entries(newEpochCerts)) {
+      walletEpochCerts[k] = v;
+    }
+    if (markUnsaved && walletCredits.length > 0) {
+      hasUnsavedCredits = true;
+    }
+    if (creditsParseErrorEl) {
+      creditsParseErrorEl.textContent = "";
+      hide(creditsParseErrorEl);
+    }
+    refreshCreditsUi();
+    updateUpgradeBanner();
+  };
+
+  const removeCreditsFromWallet = (usedTokens: readonly string[]) => {
+    const usedSet = new Set(usedTokens);
+    walletCredits = walletCredits.filter((tok) => !usedSet.has(tok));
+    hasUnsavedCredits = walletCredits.length > 0;
+    if (creditsPasteInput && creditsPasteInput.value.trim().length > 0) {
+      creditsPasteInput.value = "";
+    }
+    refreshCreditsUi();
+    updateUpgradeBanner();
+  };
+
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("beforeunload", (ev: BeforeUnloadEvent) => {
+      if (walletCredits.length > 0 && hasUnsavedCredits) {
+        ev.preventDefault();
+        ev.returnValue = "";
+      }
+    });
+  }
+
+  if (paymentMintBtn) {
+    paymentMintBtn.addEventListener("click", async () => {
+      const paymentPath = currentCapabilities.payment_url;
+      const order = paidMintOrder;
+      if (!paymentPath || !order || !isSameOriginPaymentPath(paymentPath)) {
+        return;
+      }
+      hidePaymentError();
+      paymentMintBtn.disabled = true;
+      if (paymentMintStatus) {
+        paymentMintStatus.textContent = t("payment.modal.minting");
+        show(paymentMintStatus);
+      }
+
+      try {
+        if (!pendingMintBatch || pendingMintBatch.invoiceId !== order.invoiceId) {
+          const [vendingEpochsRes, relayEpochsRes] = await Promise.all([
+            client.getPaymentEpochs(paymentPath),
+            client.getRelayCreditEpochs().catch((err) => {
+              if (err instanceof RelayHttpError && err.status === 404) {
+                return { epochs: [] };
+              }
+              throw err;
+            }),
+          ]);
+          const activeEpoch = choosePreferredEpoch(vendingEpochsRes.epochs);
+          if (!activeEpoch) {
+            throw new Error("No active epoch available from vending service");
+          }
+          const verifiedEpoch = await crossCheckEpochKeys(
+            activeEpoch,
+            relayEpochsRes.epochs
+          );
+          const blindedStates: BlindedMessageState[] = [];
+          const blindedMessages: string[] = [];
+          for (let i = 0; i < order.units; i++) {
+            const st = await blindMessage(verifiedEpoch.parsedKey);
+            blindedStates.push(st);
+            blindedMessages.push(st.blindedMsgB64);
+          }
+          pendingMintBatch = {
+            invoiceId: order.invoiceId,
+            kid: verifiedEpoch.kid,
+            cert: verifiedEpoch.cert,
+            spkiDer: new Uint8Array(verifiedEpoch.parsedKey.spkiDer),
+            blindedStates,
+            blindedMessages,
+          };
+        }
+
+        const mintRes = await client.mintPaymentCredits(
+          paymentPath,
+          order.invoiceId,
+          order.claimSecret,
+          pendingMintBatch.kid,
+          pendingMintBatch.blindedMessages
+        );
+
+        if (
+          mintRes.kid !== pendingMintBatch.kid ||
+          mintRes.epoch_cert !== pendingMintBatch.cert ||
+          mintRes.blind_signatures.length !==
+            pendingMintBatch.blindedStates.length
+        ) {
+          throw new Error("Unexpected mint response from vending service");
+        }
+
+        const freshTokens: string[] = [];
+        for (let i = 0; i < pendingMintBatch.blindedStates.length; i++) {
+          const blindSigBytes = base64UrlDecode(mintRes.blind_signatures[i]);
+          if (!blindSigBytes) {
+            throw new Error("Invalid base64url blind signature");
+          }
+          const st = pendingMintBatch.blindedStates[i];
+          const sigBytes = await unblindAndVerify(
+            pendingMintBatch.spkiDer,
+            st.preparedMsg,
+            st.rInv,
+            blindSigBytes
+          );
+          freshTokens.push(
+            formatCreditToken(mintRes.kid, st.preparedMsg, sigBytes)
+          );
+        }
+
+        mergeIntoWallet(
+          freshTokens,
+          { [mintRes.kid]: mintRes.epoch_cert },
+          true
+        );
+        triggerPassbookDownload(`nulldrop-credits-${mintRes.kid}.ndcredits`);
+        refreshCreditsUi();
+        zeroizePendingMintBatch();
+        paidMintOrder = null;
+        closePaymentModal();
+      } catch (err) {
+        if (paymentMintStatus) {
+          hide(paymentMintStatus);
+        }
+        if (err instanceof RelayHttpError && err.code === "ALREADY_MINTED") {
+          zeroizePendingMintBatch();
+          paidMintOrder = null;
+          showPaymentError(t("payment.modal.error_already_minted"));
+          paymentMintBtn.disabled = true;
+          return;
+        }
+        const msg = err instanceof Error ? err.message : "";
+        if (msg.includes("key-tagging") || msg.includes("Epoch key mismatch")) {
+          zeroizePendingMintBatch();
+          showPaymentError(t("payment.modal.error_epoch_mismatch"));
+          paymentMintBtn.disabled = false;
+          return;
+        }
+        showPaymentError(t("payment.modal.error_mint"));
+        paymentMintBtn.disabled = false;
+      }
+    });
+  }
+
+  if (creditsLoadFileBtn && creditsFileInput) {
+    creditsLoadFileBtn.addEventListener("click", () => {
+      if (!creditsFileInput.disabled) {
+        creditsFileInput.value = "";
+        creditsFileInput.click();
+      }
+    });
+    creditsFileInput.addEventListener("change", async () => {
+      const f = creditsFileInput.files?.[0];
+      creditsFileInput.value = "";
+      if (!f) return;
+      try {
+        const text = await f.text();
+        const parsed = parsePassbook(text);
+        if (parsed.credits.length === 0) {
+          throw new Error("No credits found in file");
+        }
+        creditsFileHandle = null;
+        hasUnsavedCredits = false;
+        mergeIntoWallet(parsed.credits, parsed.epochCerts, false);
+      } catch {
+        if (creditsParseErrorEl) {
+          creditsParseErrorEl.textContent = t("send.credits.parse_error");
+          show(creditsParseErrorEl);
+        }
+      }
+    });
+  }
+
+  if (creditsOpenInplaceBtn) {
+    creditsOpenInplaceBtn.addEventListener("click", async () => {
+      const fsaWindow = window as WindowWithFsa;
+      if (typeof fsaWindow.showOpenFilePicker !== "function") return;
+      try {
+        const handles = await fsaWindow.showOpenFilePicker({
+          multiple: false,
+          types: [
+            {
+              description: "NullDrop Quota Credits",
+              accept: { "text/plain": [".ndcredits", ".txt"] },
+            },
+          ],
+        });
+        const handle = handles[0];
+        if (!handle) return;
+        const file = await handle.getFile();
+        const text = await file.text();
+        const parsed = parsePassbook(text);
+        if (parsed.credits.length === 0) {
+          throw new Error("No credits found in file");
+        }
+        creditsFileHandle = handle;
+        hasUnsavedCredits = false;
+        mergeIntoWallet(parsed.credits, parsed.epochCerts, false);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+          return;
+        }
+        if (creditsParseErrorEl) {
+          creditsParseErrorEl.textContent = t("send.credits.parse_error");
+          show(creditsParseErrorEl);
+        }
+      }
+    });
+  }
+
+  if (creditsPasteInput) {
+    creditsPasteInput.addEventListener("input", () => {
+      const raw = creditsPasteInput.value.trim();
+      if (!raw) {
+        if (creditsParseErrorEl) {
+          creditsParseErrorEl.textContent = "";
+          hide(creditsParseErrorEl);
+        }
+        refreshCreditsUi();
+        return;
+      }
+      try {
+        const parsed = parsePassbook(raw);
+        if (parsed.credits.length === 0) {
+          throw new Error("No credits found");
+        }
+        mergeIntoWallet(parsed.credits, parsed.epochCerts, false);
+      } catch {
+        if (creditsParseErrorEl) {
+          creditsParseErrorEl.textContent = t("send.credits.parse_error");
+          show(creditsParseErrorEl);
+        }
+      }
+    });
+  }
+
+  if (downloadRemainingCreditsBtn) {
+    downloadRemainingCreditsBtn.addEventListener("click", () => {
+      triggerPassbookDownload();
+      refreshCreditsUi();
+    });
+  }
+
+  if (saveCreditsInplaceBtn) {
+    saveCreditsInplaceBtn.addEventListener("click", () => {
+      void savePassbookInPlace(saveCreditsInplaceBtn).then(() => {
+        refreshCreditsUi();
+      });
+    });
+  }
+
+  if (receiptDownloadCreditsBtn) {
+    receiptDownloadCreditsBtn.addEventListener("click", () => {
+      triggerPassbookDownload();
+      refreshCreditsUi();
+    });
+  }
+
+  if (receiptSaveCreditsInplaceBtn) {
+    receiptSaveCreditsInplaceBtn.addEventListener("click", () => {
+      void savePassbookInPlace(receiptSaveCreditsInplaceBtn).then(() => {
+        refreshCreditsUi();
+      });
+    });
+  }
+
+  if (creditsClearBtn) {
+    creditsClearBtn.addEventListener("click", () => {
+      walletCredits = [];
+      walletEpochCerts = {};
+      hasUnsavedCredits = false;
+      creditsFileHandle = null;
+      creditUsedTokensPendingRemoval = [];
+      if (creditsPasteInput) creditsPasteInput.value = "";
+      if (creditsParseErrorEl) {
+        creditsParseErrorEl.textContent = "";
+        hide(creditsParseErrorEl);
+      }
+      if (creditUsedWarning) hide(creditUsedWarning);
+      refreshCreditsUi();
+      updateUpgradeBanner();
+    });
+  }
+
+  const showCreditUsedHalt = (
+    failedTokens: readonly string[],
+    resumeState: PausedUploadState | null
+  ) => {
+    creditUsedTokensPendingRemoval = failedTokens.slice();
+    creditUsedResumeState = resumeState;
+    if (resumeState) {
+      pausedUpload = resumeState;
+      activeDropId = resumeState.dropId;
+    }
+    hide(cancelBtn);
+    hide(sendError);
+    if (creditUsedWarning) {
+      show(creditUsedWarning);
+    }
+  };
+
+  if (creditUsedSkipBtn) {
+    creditUsedSkipBtn.addEventListener("click", () => {
+      if (creditUsedTokensPendingRemoval.length > 0) {
+        removeCreditsFromWallet(creditUsedTokensPendingRemoval);
+        creditUsedTokensPendingRemoval = [];
+      }
+      if (creditUsedWarning) {
+        hide(creditUsedWarning);
+      }
+      const toResume = creditUsedResumeState;
+      creditUsedResumeState = null;
+      if (toResume) {
+        pausedUpload = toResume;
+        void resumePausedUpload();
+      } else {
+        setFormLocked(false);
+      }
+    });
+  }
+
+  if (creditUsedCancelBtn) {
+    creditUsedCancelBtn.addEventListener("click", () => {
+      creditUsedTokensPendingRemoval = [];
+      if (creditUsedResumeState) {
+        pausedUpload = creditUsedResumeState;
+        creditUsedResumeState = null;
+        void cancelPausedUpload();
+      } else {
+        if (creditUsedWarning) hide(creditUsedWarning);
+        hide(progressWrap);
+        hide(sendWarning);
+        setFormLocked(false);
+      }
+    });
+  }
+
   const stopExpiryCountdown = () => {
     if (expiryCountdownTimer !== null) {
       clearInterval(expiryCountdownTimer);
@@ -2854,6 +3911,12 @@ function initSendView(
       licenseInput.placeholder = caps.require_license
         ? t("send.license.placeholder.required")
         : t("send.license.placeholder.optional");
+    }
+    if (
+      showLicense ||
+      caps.credits_enabled ||
+      caps.licensed_max_ttl_secs > caps.free_max_ttl_secs
+    ) {
       populateTtlOptions(caps.licensed_max_ttl_secs);
     }
   };
@@ -2907,6 +3970,7 @@ function initSendView(
     }
     updateTextCounter();
     renderMultifileNotice();
+    refreshCreditsUi();
     updateUpgradeBanner();
     if (paymentModal && !paymentModal.classList.contains("hidden")) {
       renderPaymentTiers();
@@ -2915,17 +3979,14 @@ function initSendView(
 
   if (licenseInput && ttlSection && ttlSelector) {
     licenseInput.addEventListener("input", () => {
-      const hasLicense = licenseInput.value.trim().length > 0;
-      ttlSection.hidden = !hasLicense;
-      if (!hasLicense) {
-        ttlSelector.value = "";
-        currentTtlSecs = undefined;
-      }
+      refreshCreditsUi();
       updateUpgradeBanner();
     });
     ttlSelector.addEventListener("change", () => {
       const parsed = Number.parseInt(ttlSelector.value, 10);
       currentTtlSecs = Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+      refreshCreditsUi();
+      updateUpgradeBanner();
     });
   }
 
@@ -2948,6 +4009,7 @@ function initSendView(
       else hide(buyLicenseBtn);
     }
     refreshLicensePlaceholders();
+    refreshCreditsUi();
     if (tabAdmin) {
       if (caps.admin_enabled) {
         show(tabAdmin);
@@ -3552,6 +4614,7 @@ function initSendView(
   };
 
   const setFormLocked = (locked: boolean) => {
+    isFormLocked = locked;
     sendBtn.disabled =
       locked || (sendMode === "file" && selectedFiles.length === 0);
     fileInput.disabled = locked;
@@ -3564,6 +4627,9 @@ function initSendView(
     if (sendPasswordToggle) sendPasswordToggle.disabled = locked;
     if (dicewareGenerateBtn) dicewareGenerateBtn.disabled = locked;
     if (omitFilenameCheckbox) omitFilenameCheckbox.disabled = locked;
+    if (ttlSelector) ttlSelector.disabled = locked;
+    if (creditsClearBtn) creditsClearBtn.disabled = locked;
+    if (buyCreditsBtn) buyCreditsBtn.disabled = locked;
     const addMoreBtn = document.getElementById(
       "file-add-more-btn"
     ) as HTMLButtonElement | null;
@@ -3579,6 +4645,7 @@ function initSendView(
       dropZone.classList.remove("drop-zone--disabled");
       dropZone.removeAttribute("aria-disabled");
     }
+    refreshCreditsUi();
   };
 
   const detachOnlineListener = () => {
@@ -3607,6 +4674,7 @@ function initSendView(
       if (textModeSection) show(textModeSection);
       updateTextCounter();
       sendBtn.disabled = false;
+      refreshCreditsUi();
       updateUpgradeBanner();
     } else {
       if (textModeSection) hide(textModeSection);
@@ -3623,7 +4691,10 @@ function initSendView(
   }
 
   if (secretTextarea) {
-    secretTextarea.addEventListener("input", updateTextCounter);
+    secretTextarea.addEventListener("input", () => {
+      updateTextCounter();
+      refreshCreditsUi();
+    });
     secretTextarea.addEventListener("keydown", (ev: KeyboardEvent) => {
       if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter" && !sendBtn.disabled) {
         ev.preventDefault();
@@ -3707,6 +4778,7 @@ function initSendView(
         hide(fileListEl);
       }
       sendBtn.disabled = true;
+      refreshCreditsUi();
       updateUpgradeBanner();
       return;
     }
@@ -3720,6 +4792,7 @@ function initSendView(
         hide(fileListEl);
       }
       sendBtn.disabled = false;
+      refreshCreditsUi();
       updateUpgradeBanner();
       return;
     }
@@ -3809,6 +4882,7 @@ function initSendView(
       show(fileListEl);
     }
     sendBtn.disabled = false;
+    refreshCreditsUi();
     updateUpgradeBanner();
   };
 
@@ -4106,9 +5180,14 @@ function initSendView(
       setSendMode("text");
     }
     hide(uploadResult);
+    if (receiptCreditsBanner) hide(receiptCreditsBanner);
+    if (creditUsedWarning) hide(creditUsedWarning);
+    creditUsedTokensPendingRemoval = [];
+    creditUsedResumeState = null;
     hideSendWarning();
     hide(progressWrap);
     hide(sendError);
+    refreshCreditsUi();
   };
 
   sendAnotherBtn.addEventListener("click", resetSendView);
@@ -4189,6 +5268,38 @@ function initSendView(
       toggleQrBtn.textContent = t("send.success.hide_qr");
     }
 
+    if (receiptCreditsBanner) {
+      if (lastUploadUsedCredits) {
+        if (receiptCreditsRemaining) {
+          receiptCreditsRemaining.textContent = t(
+            "send.credits.receipt_remaining",
+            { count: walletCredits.length, gib: walletCredits.length }
+          );
+        }
+        if (receiptDownloadCreditsBtn) {
+          if (walletCredits.length > 0) {
+            receiptDownloadCreditsBtn.textContent = t(
+              "send.credits.download_remaining",
+              { gib: walletCredits.length }
+            );
+            show(receiptDownloadCreditsBtn);
+          } else {
+            hide(receiptDownloadCreditsBtn);
+          }
+        }
+        if (receiptSaveCreditsInplaceBtn) {
+          if (walletCredits.length > 0 && creditsFileHandle !== null) {
+            show(receiptSaveCreditsInplaceBtn);
+          } else {
+            hide(receiptSaveCreditsInplaceBtn);
+          }
+        }
+        show(receiptCreditsBanner);
+      } else {
+        hide(receiptCreditsBanner);
+      }
+    }
+
     const parser = new DOMParser();
     const svgDoc = parser.parseFromString(qrSvg, "image/svg+xml");
     qrContainer.textContent = "";
@@ -4219,6 +5330,7 @@ function initSendView(
     detachOnlineListener();
     pausedUpload = null;
     if (pauseBanner) hide(pauseBanner);
+    if (creditUsedWarning) hide(creditUsedWarning);
     hide(sendError);
     show(cancelBtn);
     show(sendWarning);
@@ -4234,6 +5346,10 @@ function initSendView(
       );
       if (outcome.kind === "paused") {
         enterPausedState(outcome.state);
+        return;
+      }
+      if (outcome.kind === "credit_used") {
+        showCreditUsedHalt(outcome.failedCredits, outcome.state);
         return;
       }
       activeDropId = null;
@@ -4268,7 +5384,10 @@ function initSendView(
     const state = pausedUpload;
     detachOnlineListener();
     pausedUpload = null;
+    creditUsedResumeState = null;
+    creditUsedTokensPendingRemoval = [];
     if (pauseBanner) hide(pauseBanner);
+    if (creditUsedWarning) hide(creditUsedWarning);
     if (state) {
       const dropToDelete = state.dropId;
       state.sealer.free();
@@ -4450,6 +5569,10 @@ function initSendView(
 
     hide(sendError);
     hide(uploadResult);
+    if (receiptCreditsBanner) hide(receiptCreditsBanner);
+    if (creditUsedWarning) hide(creditUsedWarning);
+    creditUsedTokensPendingRemoval = [];
+    creditUsedResumeState = null;
     stopExpiryCountdown();
     if (uploadResultList) hide(uploadResultList);
     if (uploadResultRows) uploadResultRows.textContent = "";
@@ -4457,6 +5580,7 @@ function initSendView(
     hideSendWarning();
     lastDropExpiresAt = null;
     lastMultiShareUrls = [];
+    lastUploadUsedCredits = false;
     show(progressWrap);
     show(sendWarning);
     show(cancelBtn);
@@ -4486,10 +5610,31 @@ function initSendView(
       licenseSection && !licenseSection.hidden && licenseInput
         ? licenseInput.value.trim() || undefined
         : undefined;
+    const useCredits =
+      !activeLicense &&
+      Boolean(currentCapabilities.credits_enabled) &&
+      walletCredits.length > 0;
     const activeTtl =
-      activeLicense && ttlSection && !ttlSection.hidden
+      (activeLicense || useCredits) && ttlSection && !ttlSection.hidden
         ? currentTtlSecs
         : undefined;
+
+    let creditUsedAtCreate = false;
+    const creditSession: CreditUploadSession | undefined = useCredits
+      ? {
+          getTokens: () => walletCredits,
+          getEpochCerts: () => walletEpochCerts,
+          pinnedKids: new Set<string>(),
+          onCreditsSpent: (used) => {
+            lastUploadUsedCredits = true;
+            removeCreditsFromWallet(used);
+          },
+          onCreditUsedError: (failed) => {
+            creditUsedAtCreate = true;
+            showCreditUsedHalt(failed, null);
+          },
+        }
+      : undefined;
 
     const omitFilename = Boolean(omitFilenameCheckbox?.checked);
 
@@ -4503,6 +5648,7 @@ function initSendView(
         },
         {
           license: activeLicense,
+          credits: creditSession,
           ttlSecs: activeTtl,
           capabilities: currentCapabilities,
           password: activePassword,
@@ -4513,6 +5659,10 @@ function initSendView(
 
       if (outcome.kind === "paused") {
         enterPausedState(outcome.state);
+        return;
+      }
+      if (outcome.kind === "credit_used") {
+        showCreditUsedHalt(outcome.failedCredits, outcome.state);
         return;
       }
       const totalPlaintextBytes = files.reduce((acc, f) => acc + f.size, 0);
@@ -4531,6 +5681,8 @@ function initSendView(
       } else if (err instanceof BundleValidationError) {
         hide(progressWrap);
         showSendError(err.title, err.detail, err.code);
+      } else if (creditUsedAtCreate) {
+        hide(progressWrap);
       } else {
         const ux = mapErrorToUx(err, "send");
         showSendError(ux.title, ux.detail, ux.code);

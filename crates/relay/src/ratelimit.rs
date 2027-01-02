@@ -22,6 +22,8 @@ pub enum BucketKind {
     Control,
     /// Burst 20 / 20 per 60s AND burst 200 / 200 per 3600s.
     Challenge,
+    /// Burst 120 / 120 per 60s AND burst 600 / 600 per 3600s.
+    Credits,
 }
 
 #[derive(Debug, Clone)]
@@ -153,6 +155,7 @@ pub struct RateLimiter {
     disabled: bool,
     control: Mutex<BucketMap>,
     challenge: Mutex<BucketMap>,
+    credits: Mutex<BucketMap>,
 }
 
 impl RateLimiter {
@@ -168,6 +171,7 @@ impl RateLimiter {
             disabled,
             control: Mutex::new(BucketMap::new()),
             challenge: Mutex::new(BucketMap::new()),
+            credits: Mutex::new(BucketMap::new()),
         })
     }
 
@@ -179,6 +183,7 @@ impl RateLimiter {
         let (map_mutex, min_cap, hour_cap) = match kind {
             BucketKind::Control => (&self.control, 10.0, 100.0),
             BucketKind::Challenge => (&self.challenge, 20.0, 200.0),
+            BucketKind::Credits => (&self.credits, 120.0, 600.0),
         };
 
         let mut state = map_mutex.lock().map_err(|_| ApiError::Internal)?;
@@ -202,6 +207,9 @@ impl RateLimiter {
             state.evict_idle_now(now_secs);
         }
         if let Ok(mut state) = self.challenge.lock() {
+            state.evict_idle_now(now_secs);
+        }
+        if let Ok(mut state) = self.credits.lock() {
             state.evict_idle_now(now_secs);
         }
     }

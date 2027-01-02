@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod commands;
+mod credits_cmd;
 mod error;
 mod http;
 mod license_cmd;
@@ -24,6 +25,10 @@ use clap::{Parser, Subcommand};
 
 use crate::commands::{
     run_cancel, run_receive, run_send, CancelOptions, ReceiveOptions, SendOptions, WireFormat,
+};
+use crate::credits_cmd::{
+    run_credits_balance, run_credits_buy, run_credits_claim, CreditsBalanceOptions,
+    CreditsBuyOptions, CreditsClaimOptions,
 };
 use crate::error::{format_json_error, CliError, EXIT_GENERAL, EXIT_OK};
 use crate::url::resolve_tor_mode;
@@ -246,8 +251,14 @@ enum Command {
         #[arg(long)]
         no_batch: bool,
         /// Paid-tier license blob or @/path/to/license.txt (use @file to avoid argv/shell history exposure; use --license=<val> if needed)
-        #[arg(long, value_name = "BLOB_OR_@FILE")]
+        #[arg(long, value_name = "BLOB_OR_@FILE", conflicts_with_all = ["credits", "credits_file"])]
         license: Option<String>,
+        /// Pay with blind-signed quota credits from the default 0600 passbook wallet
+        #[arg(long, conflicts_with_all = ["license", "credits_file"])]
+        credits: bool,
+        /// Pay with blind-signed quota credits from a specific .ndcredits passbook file
+        #[arg(long, value_name = "PATH", conflicts_with_all = ["license", "credits"])]
+        credits_file: Option<PathBuf>,
         /// Requested unclaimed drop retention (e.g. 30d, 90d, 2160h, 7776000s)
         #[arg(long, value_name = "DURATION")]
         ttl: Option<String>,
@@ -307,6 +318,57 @@ enum Command {
     Vending {
         #[command(subcommand)]
         command: VendingCommand,
+    },
+    /// Buy, claim, and inspect blind-signed quota credits (.ndcredits passbook)
+    Credits {
+        #[command(subcommand)]
+        command: CreditsCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum CreditsCommand {
+    /// Purchase and blind-mint quota credits from a vending server
+    Buy {
+        /// Vending server base URL (e.g. http://127.0.0.1:8090 or https://nulldrop.com/buy)
+        #[arg(long, value_name = "URL")]
+        vending_url: String,
+        /// Credit pack tier (plus, pro, vault, enterprise)
+        #[arg(long)]
+        tier: String,
+        /// Path to .ndcredits wallet file (default: ~/.config/nulldrop/credits.ndcredits)
+        #[arg(long, value_name = "PATH")]
+        wallet: Option<PathBuf>,
+        /// Ed25519 public key for EpochKeyCert verification (base64url or @path; use --pubkey=<val> if leading '-')
+        #[arg(long, value_name = "B64_OR_@FILE")]
+        pubkey: Option<String>,
+    },
+    /// Resume/complete blind-minting for an existing vending invoice
+    Claim {
+        /// Vending server base URL
+        #[arg(long, value_name = "URL")]
+        vending_url: String,
+        /// Invoice ID returned by checkout
+        #[arg(long, value_name = "ID")]
+        invoice: String,
+        /// Order claim secret (prefer --secret-stdin or saved pending-mint state)
+        #[arg(long, value_name = "SECRET", conflicts_with = "secret_stdin")]
+        secret: Option<String>,
+        /// Read order claim secret from stdin
+        #[arg(long, conflicts_with = "secret")]
+        secret_stdin: bool,
+        /// Path to .ndcredits wallet file (default: ~/.config/nulldrop/credits.ndcredits)
+        #[arg(long, value_name = "PATH")]
+        wallet: Option<PathBuf>,
+        /// Ed25519 public key for EpochKeyCert verification (base64url or @path)
+        #[arg(long, value_name = "B64_OR_@FILE")]
+        pubkey: Option<String>,
+    },
+    /// Print local unspent credit balance offline (zero network requests)
+    Balance {
+        /// Path to .ndcredits wallet file (default: ~/.config/nulldrop/credits.ndcredits)
+        #[arg(long, value_name = "PATH")]
+        wallet: Option<PathBuf>,
     },
 }
 
@@ -614,6 +676,17 @@ fn main() -> ExitCode {
                 }
             };
         }
+        Some(Command::Credits {
+            command: CreditsCommand::Balance { wallet },
+        }) => {
+            return match run_credits_balance(CreditsBalanceOptions {
+                wallet,
+                json: cli.json,
+            }) {
+                Ok(()) => ExitCode::from(EXIT_OK),
+                Err(err) => report_cli_error(&err, cli.json),
+            };
+        }
         Some(other) => other,
     };
 
@@ -640,6 +713,8 @@ fn main() -> ExitCode {
                 batch_size,
                 no_batch,
                 license,
+                credits,
+                credits_file,
                 ttl,
                 password,
                 password_file,
@@ -661,6 +736,8 @@ fn main() -> ExitCode {
                     batch_size,
                     no_batch,
                     license,
+                    credits,
+                    credits_file,
                     ttl,
                     password,
                     password_file,
@@ -668,6 +745,50 @@ fn main() -> ExitCode {
                 },
                 &interrupted,
             ),
+            Command::Credits { command } => match command {
+                CreditsCommand::Buy {
+                    vending_url,
+                    tier,
+                    wallet,
+                    pubkey,
+                } => run_credits_buy(
+                    CreditsBuyOptions {
+                        vending_url,
+                        tier,
+                        wallet,
+                        pubkey,
+                        host: cli.host,
+                        tor_mode,
+                        json: json_mode,
+                    },
+                    &interrupted,
+                ),
+                CreditsCommand::Claim {
+                    vending_url,
+                    invoice,
+                    secret,
+                    secret_stdin,
+                    wallet,
+                    pubkey,
+                } => run_credits_claim(
+                    CreditsClaimOptions {
+                        vending_url,
+                        invoice,
+                        secret,
+                        secret_stdin,
+                        wallet,
+                        pubkey,
+                        host: cli.host,
+                        tor_mode,
+                        json: json_mode,
+                    },
+                    &interrupted,
+                ),
+                CreditsCommand::Balance { wallet } => run_credits_balance(CreditsBalanceOptions {
+                    wallet,
+                    json: json_mode,
+                }),
+            },
             Command::Receive {
                 url,
                 output,

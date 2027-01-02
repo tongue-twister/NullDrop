@@ -21,6 +21,11 @@ use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 use zeroize::Zeroizing;
 
+use crate::credits_cmd::{
+    epoch_expires_at_unix, exact_purb_wire_v2, group_credits_for_attach, load_passbook,
+    load_passbook_or_empty, remove_credits_from_wallet_atomic, select_initial_credits_batch,
+    ttl_multiplier_for_secs, units_for_wire_bytes, CreditAttachBatch, Passbook,
+};
 use crate::error::CliError;
 use crate::http::{GetChunkResponse, PutChunkBatchOutcome, PutChunkOutcome, RelayHttpClient};
 
@@ -31,8 +36,9 @@ const MAX_CLIENT_BATCH_CHUNKS: u32 = 256;
 use crate::pow::solve_pow;
 use crate::state::{
     create_owner_only_file, derive_state_key, hash_drop_id_for_state, open_part_for_resume,
-    part_path_for_target, read_state, remove_state, remove_states_for_drop, resolve_state_dir,
-    write_state_atomic, BundleUploadFileState, DownloadState, StateLock, UploadState,
+    part_path_for_target, read_state, reject_if_symlink, remove_state, remove_states_for_drop,
+    resolve_default_wallet_path, resolve_state_dir, write_state_atomic, BundleUploadFileState,
+    DownloadState, StateLock, UploadState,
 };
 use crate::ui::{render_qr_unicode, ProgressBar};
 use crate::url::{
@@ -187,6 +193,8 @@ pub struct SendOptions {
     pub batch_size: Option<u32>,
     pub no_batch: bool,
     pub license: Option<String>,
+    pub credits: bool,
+    pub credits_file: Option<PathBuf>,
     pub ttl: Option<String>,
     pub password: Option<String>,
     pub password_file: Option<PathBuf>,
@@ -248,6 +256,22 @@ pub fn run_send(mut opts: SendOptions, interrupted: &AtomicBool) -> Result<(), C
     let is_multi = !opts.stdin && opts.files.len() > 1;
     let use_bundle = is_multi && opts.wire_format == WireFormat::V2 && !opts.separate;
     let use_separate = is_multi && !use_bundle;
+    if opts.credits && opts.credits_file.is_some() {
+        return Err(CliError::Usage(
+            "--credits cannot be combined with --credits-file".to_string(),
+        ));
+    }
+    let using_credits = opts.credits || opts.credits_file.is_some();
+    if using_credits && opts.license.is_some() {
+        return Err(CliError::Usage(
+            "--credits/--credits-file cannot be combined with --license".to_string(),
+        ));
+    }
+    if opts.separate && using_credits {
+        return Err(CliError::Usage(
+            "Multi-file sends in separate mode cannot use --credits/--credits-file. Omit --separate (with --wire-format v2) to bundle into one drop, or send files one at a time.".to_string(),
+        ));
+    }
     if use_separate && opts.license.is_some() {
         return Err(CliError::Usage(
             "Multi-file sends in separate mode require one license per file. Omit --separate (with --wire-format v2) to bundle into one licensed drop, or send files one at a time.".to_string(),
@@ -269,7 +293,7 @@ pub fn run_send(mut opts: SendOptions, interrupted: &AtomicBool) -> Result<(), C
         opts.password_stdin,
     )?;
 
-    // Parse and validate --license and --ttl locally BEFORE any network call.
+    // Parse and validate --license, --credits/--credits-file, and --ttl locally BEFORE any network call.
     let parsed_license: Option<(String, LicensePayload)> = match opts.license.as_deref() {
         Some(raw) => {
             let blob = read_value_or_file(raw)?;
@@ -278,6 +302,18 @@ pub fn run_send(mut opts: SendOptions, interrupted: &AtomicBool) -> Result<(), C
             Some((blob, payload))
         }
         None => None,
+    };
+    let credits_wallet: Option<(PathBuf, Passbook)> = if let Some(ref cf) = opts.credits_file {
+        reject_if_symlink(cf)?;
+        let pb = load_passbook(cf)?;
+        Some((cf.clone(), pb))
+    } else if opts.credits {
+        let wp = resolve_default_wallet_path()?;
+        reject_if_symlink(&wp)?;
+        let pb = load_passbook_or_empty(&wp)?;
+        Some((wp, pb))
+    } else {
+        None
     };
     let ttl_secs: Option<u64> = match opts.ttl.as_deref() {
         Some(raw) => Some(
@@ -307,6 +343,7 @@ pub fn run_send(mut opts: SendOptions, interrupted: &AtomicBool) -> Result<(), C
             license: parsed_license
                 .as_ref()
                 .map(|(b, p)| (b.as_str(), p.max_drop_bytes)),
+            credits_wallet,
             ttl_secs,
             opts: &opts,
             interrupted,
@@ -334,6 +371,7 @@ pub fn run_send(mut opts: SendOptions, interrupted: &AtomicBool) -> Result<(), C
             license: parsed_license
                 .as_ref()
                 .map(|(b, p)| (b.as_str(), p.max_drop_bytes)),
+            credits_wallet,
             ttl_secs,
             opts: &opts,
             interrupted,
@@ -352,6 +390,7 @@ pub fn run_send(mut opts: SendOptions, interrupted: &AtomicBool) -> Result<(), C
             parsed_license
                 .as_ref()
                 .map(|(b, p)| (b.as_str(), p.max_drop_bytes)),
+            credits_wallet,
             ttl_secs,
             &opts,
             false,
@@ -389,6 +428,7 @@ pub fn run_send(mut opts: SendOptions, interrupted: &AtomicBool) -> Result<(), C
             &host,
             state_dir.as_deref(),
             password.as_deref().map(|s| s.as_str()),
+            None,
             None,
             ttl_secs,
             &opts,
@@ -784,6 +824,345 @@ fn validate_bundle_files(
     })
 }
 
+fn is_4xx_non_429(err: &CliError) -> bool {
+    matches!(
+        err,
+        CliError::Relay { status, .. } if (400..=499).contains(status) && *status != 429
+    )
+}
+
+fn count_eligible_credits(
+    pb: &Passbook,
+    pinned_kids: &HashSet<String>,
+    now_secs: i64,
+) -> (usize, usize) {
+    let mut eligible = 0usize;
+    let mut unexpired = 0usize;
+    for tok in &pb.credits {
+        if epoch_expires_at_unix(&tok.kid).unwrap_or(0) <= now_secs {
+            continue;
+        }
+        unexpired += 1;
+        if pinned_kids.contains(&tok.kid) || pb.epoch_certs.contains_key(&tok.kid) {
+            eligible += 1;
+        }
+    }
+    (eligible, unexpired)
+}
+
+struct CreditsSession {
+    wallet_path: PathBuf,
+    passbook: Passbook,
+    pinned_kids: HashSet<String>,
+    unit_bytes: u64,
+    ttl_multiplier: u32,
+    credits_attached: u32,
+    current_max_drop_bytes: u64,
+}
+
+impl CreditsSession {
+    fn prepare_fresh(
+        wallet_path: PathBuf,
+        passbook: Passbook,
+        client: &RelayHttpClient,
+        total_wire_bytes: u64,
+        ttl_secs: Option<u64>,
+        interrupted: &AtomicBool,
+    ) -> Result<(Self, CreditAttachBatch), CliError> {
+        let caps = client.get_capabilities(interrupted)?;
+        if !caps.credits_enabled {
+            return Err(CliError::Usage(
+                "relay does not support blind quota credits (credits_enabled is false)".to_string(),
+            ));
+        }
+        let unit_bytes = caps.credit_unit_bytes.max(1);
+        let long_mult = caps.credit_ttl_long_multiplier.max(1);
+        let effective_ttl = ttl_secs
+            .unwrap_or(caps.free_max_ttl_secs)
+            .min(caps.licensed_max_ttl_secs);
+        let ttl_multiplier = ttl_multiplier_for_secs(effective_ttl, long_mult);
+        let max_gib = caps.max_credits_per_drop / long_mult;
+        let units_needed = units_for_wire_bytes(total_wire_bytes, unit_bytes);
+        if max_gib == 0 || units_needed > max_gib {
+            let max_bytes = exact_purb_wire_v2(u64::from(max_gib).saturating_mul(unit_bytes));
+            return Err(CliError::from_relay_status(
+                413,
+                "DROP_TOO_LARGE".to_string(),
+                format!(
+                    "file too large ({total_wire_bytes} > {max_bytes} bytes); relay credit limit is {max_gib} GiB"
+                ),
+            ));
+        }
+        let total_credits_needed = units_needed.saturating_mul(ttl_multiplier);
+
+        let epochs_resp = client.get_credit_epochs(interrupted)?;
+        let mut pinned_kids: HashSet<String> =
+            epochs_resp.epochs.into_iter().map(|e| e.kid).collect();
+
+        let now_secs = OffsetDateTime::now_utc().unix_timestamp();
+        let initial_batch = select_initial_credits_batch(
+            &passbook,
+            ttl_multiplier as usize,
+            &pinned_kids,
+            now_secs,
+        )?;
+
+        let (eligible, unexpired) = count_eligible_credits(&passbook, &pinned_kids, now_secs);
+        if eligible < total_credits_needed as usize {
+            if unexpired >= total_credits_needed as usize {
+                return Err(CliError::Usage(
+                    "some unpinned epoch credits in wallet are missing # epoch_cert:<kid>:<cert> metadata".to_string(),
+                ));
+            }
+            return Err(CliError::Usage(format!(
+                "insufficient credits in wallet: need {total_credits_needed} active credits, have {eligible}"
+            )));
+        }
+
+        // Prevent unused warning on mut if on_drop_created updates it later.
+        let _ = &mut pinned_kids;
+
+        let session = Self {
+            wallet_path,
+            passbook,
+            pinned_kids,
+            unit_bytes,
+            ttl_multiplier,
+            credits_attached: 0,
+            current_max_drop_bytes: 0,
+        };
+        Ok((session, initial_batch))
+    }
+
+    fn on_drop_created(&mut self, initial_batch: &CreditAttachBatch) -> Result<(), CliError> {
+        remove_credits_from_wallet_atomic(&self.wallet_path, &initial_batch.tokens)?;
+        self.passbook.remove_tokens(&initial_batch.tokens);
+        if let Some(ref kid) = initial_batch.newly_pinned_kid {
+            self.pinned_kids.insert(kid.clone());
+        }
+        self.credits_attached = initial_batch.tokens.len() as u32;
+        let effective_gib = u64::from(self.credits_attached / self.ttl_multiplier.max(1));
+        self.current_max_drop_bytes =
+            exact_purb_wire_v2(effective_gib.saturating_mul(self.unit_bytes));
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_resume(
+        st: &mut UploadState,
+        wallet_path: PathBuf,
+        mut passbook: Passbook,
+        client: &RelayHttpClient,
+        state_dir: Option<&Path>,
+        state_key: &str,
+        total_wire_bytes: u64,
+        ttl_secs: Option<u64>,
+        interrupted: &AtomicBool,
+    ) -> Result<Self, CliError> {
+        let caps = client.get_capabilities(interrupted)?;
+        if !caps.credits_enabled {
+            return Err(CliError::Usage(
+                "relay does not support blind quota credits (credits_enabled is false)".to_string(),
+            ));
+        }
+        let unit_bytes = caps.credit_unit_bytes.max(1);
+        let long_mult = caps.credit_ttl_long_multiplier.max(1);
+        let saved_mult = st.ttl_multiplier.unwrap_or(1).max(1);
+        if let Some(req_ttl) = ttl_secs {
+            let effective_ttl = req_ttl.min(caps.licensed_max_ttl_secs);
+            let req_mult = ttl_multiplier_for_secs(effective_ttl, long_mult);
+            if req_mult != saved_mult {
+                return Err(CliError::Usage(
+                    "requested --ttl changes credit multiplier on a resumed upload; omit --ttl or pass --fresh".to_string(),
+                ));
+            }
+        }
+
+        let epochs_resp = client.get_credit_epochs(interrupted)?;
+        let mut pinned_kids: HashSet<String> =
+            epochs_resp.epochs.into_iter().map(|e| e.kid).collect();
+
+        if let Some(in_flight) = st.in_flight_credits.clone() {
+            if !in_flight.is_empty() {
+                let mut unpinned_kid: Option<String> = None;
+                for tok in &in_flight {
+                    if let Ok(parsed) = crate::credits_cmd::parse_credit_token_str(tok) {
+                        if !pinned_kids.contains(&parsed.kid) {
+                            unpinned_kid = Some(parsed.kid);
+                            break;
+                        }
+                    }
+                }
+                let epoch_cert = unpinned_kid
+                    .as_ref()
+                    .and_then(|k| passbook.epoch_certs.get(k).cloned());
+
+                match client.post_drop_credits(
+                    &st.drop_id,
+                    &in_flight,
+                    epoch_cert.as_deref(),
+                    interrupted,
+                ) {
+                    Ok(resp) => {
+                        remove_credits_from_wallet_atomic(&wallet_path, &in_flight)?;
+                        passbook.remove_tokens(&in_flight);
+                        if let Some(kid) = unpinned_kid {
+                            pinned_kids.insert(kid);
+                        }
+                        st.credits_attached = Some(resp.credits_attached);
+                        st.current_max_drop_bytes = Some(resp.max_drop_bytes);
+                        st.in_flight_credits = None;
+                        if let Some(dir) = state_dir {
+                            write_state_atomic(dir, state_key, st)?;
+                        }
+                    }
+                    Err(err) => {
+                        if matches!(
+                            err,
+                            CliError::Relay {
+                                status: 404 | 409 | 410,
+                                ..
+                            }
+                        ) {
+                            if let Some(dir) = state_dir {
+                                remove_state(dir, state_key);
+                            }
+                        } else if is_4xx_non_429(&err) {
+                            st.in_flight_credits = None;
+                            if let Some(dir) = state_dir {
+                                let _ = write_state_atomic(dir, state_key, st);
+                            }
+                        }
+                        return Err(err);
+                    }
+                }
+            }
+        }
+
+        let credits_attached = st.credits_attached.unwrap_or(saved_mult);
+        let current_max_drop_bytes = st.current_max_drop_bytes.unwrap_or_else(|| {
+            let gib = u64::from(credits_attached / saved_mult);
+            exact_purb_wire_v2(gib.saturating_mul(unit_bytes))
+        });
+
+        let units_needed = units_for_wire_bytes(total_wire_bytes, unit_bytes);
+        let max_gib = caps.max_credits_per_drop / long_mult;
+        if max_gib == 0 || units_needed > max_gib {
+            let max_bytes = exact_purb_wire_v2(u64::from(max_gib).saturating_mul(unit_bytes));
+            return Err(CliError::from_relay_status(
+                413,
+                "DROP_TOO_LARGE".to_string(),
+                format!(
+                    "file too large ({total_wire_bytes} > {max_bytes} bytes); relay credit limit is {max_gib} GiB"
+                ),
+            ));
+        }
+
+        let total_credits_needed = units_needed.saturating_mul(saved_mult);
+        let remaining_needed = total_credits_needed.saturating_sub(credits_attached);
+        if remaining_needed > 0 {
+            let now_secs = OffsetDateTime::now_utc().unix_timestamp();
+            let (eligible, unexpired) = count_eligible_credits(&passbook, &pinned_kids, now_secs);
+            if eligible < remaining_needed as usize {
+                if unexpired >= remaining_needed as usize {
+                    return Err(CliError::Usage(
+                        "some unpinned epoch credits in wallet are missing # epoch_cert:<kid>:<cert> metadata".to_string(),
+                    ));
+                }
+                return Err(CliError::Usage(format!(
+                    "insufficient credits in wallet to resume: need {remaining_needed} more active credits, have {eligible}"
+                )));
+            }
+        }
+
+        Ok(Self {
+            wallet_path,
+            passbook,
+            pinned_kids,
+            unit_bytes,
+            ttl_multiplier: saved_mult,
+            credits_attached,
+            current_max_drop_bytes,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ensure_headroom(
+        &mut self,
+        required_wire_bytes: u64,
+        client: &RelayHttpClient,
+        drop_id: &str,
+        state_dir: Option<&Path>,
+        state_key: &str,
+        upload_state_opt: &mut Option<UploadState>,
+        interrupted: &AtomicBool,
+    ) -> Result<(), CliError> {
+        while required_wire_bytes > self.current_max_drop_bytes {
+            let needed_gib = units_for_wire_bytes(required_wire_bytes, self.unit_bytes);
+            let target_credits = needed_gib.saturating_mul(self.ttl_multiplier.max(1));
+            let delta_credits = target_credits.saturating_sub(self.credits_attached).max(1);
+            let now_secs = OffsetDateTime::now_utc().unix_timestamp();
+
+            let batches = group_credits_for_attach(
+                &self.passbook,
+                delta_credits as usize,
+                &self.pinned_kids,
+                now_secs,
+            )?;
+
+            for batch in batches {
+                if let (Some(dir), Some(st)) = (state_dir, upload_state_opt.as_mut()) {
+                    st.in_flight_credits = Some(batch.tokens.clone());
+                    write_state_atomic(dir, state_key, st)?;
+                }
+
+                match client.post_drop_credits(
+                    drop_id,
+                    &batch.tokens,
+                    batch.epoch_cert.as_deref(),
+                    interrupted,
+                ) {
+                    Ok(resp) => {
+                        remove_credits_from_wallet_atomic(&self.wallet_path, &batch.tokens)?;
+                        self.passbook.remove_tokens(&batch.tokens);
+                        if let Some(ref kid) = batch.newly_pinned_kid {
+                            self.pinned_kids.insert(kid.clone());
+                        }
+                        self.credits_attached = resp.credits_attached;
+                        self.current_max_drop_bytes = resp.max_drop_bytes;
+                        if let (Some(dir), Some(st)) = (state_dir, upload_state_opt.as_mut()) {
+                            st.credits_attached = Some(resp.credits_attached);
+                            st.current_max_drop_bytes = Some(resp.max_drop_bytes);
+                            st.in_flight_credits = None;
+                            write_state_atomic(dir, state_key, st)?;
+                        }
+                    }
+                    Err(err) => {
+                        if matches!(
+                            err,
+                            CliError::Relay {
+                                status: 404 | 409 | 410,
+                                ..
+                            }
+                        ) {
+                            if let Some(dir) = state_dir {
+                                remove_state(dir, state_key);
+                            }
+                        } else if is_4xx_non_429(&err) {
+                            if let (Some(dir), Some(st)) = (state_dir, upload_state_opt.as_mut()) {
+                                st.in_flight_credits = None;
+                                let _ = write_state_atomic(dir, state_key, st);
+                            }
+                        }
+                        return Err(err);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 struct BundleSendParams<'a> {
     bundle: ValidatedBundle,
     client: &'a RelayHttpClient,
@@ -791,6 +1170,7 @@ struct BundleSendParams<'a> {
     state_dir: Option<&'a Path>,
     password: Option<&'a str>,
     license: Option<(&'a str, u64)>,
+    credits_wallet: Option<(PathBuf, Passbook)>,
     ttl_secs: Option<u64>,
     opts: &'a SendOptions,
     interrupted: &'a AtomicBool,
@@ -859,11 +1239,24 @@ fn send_bundle(p: &BundleSendParams<'_>) -> Result<SendOneOutcome, CliError> {
         max_batch_chunks,
         licensed: drop_licensed,
         tier: drop_tier,
+        mut credits_session,
     } = if !p.opts.fresh {
-        if let Some(st) = existing_state {
+        if let Some(mut st) = existing_state {
             if p.license.is_some() && !st.licensed.unwrap_or(false) {
                 return Err(CliError::Usage(
                     "Cannot add license on resumed upload. Use --fresh.".to_string(),
+                ));
+            }
+            if p.credits_wallet.is_some() && !st.credits_mode.unwrap_or(false) {
+                return Err(CliError::Usage(
+                    "Cannot switch to --credits on a resumed non-credit upload. Use --fresh."
+                        .to_string(),
+                ));
+            }
+            if p.credits_wallet.is_none() && st.credits_mode == Some(true) {
+                return Err(CliError::Usage(
+                    "Resumed upload was started with --credits; pass --credits / --credits-file or use --fresh."
+                        .to_string(),
                 ));
             }
             if st.file_size != p.bundle.total_size
@@ -893,6 +1286,21 @@ fn send_bundle(p: &BundleSendParams<'_>) -> Result<SendOneOutcome, CliError> {
                 st.next_chunk_index,
             )
             .map_err(CliError::from_format_error)?;
+            let cs = if let Some((wallet_path, passbook)) = p.credits_wallet.clone() {
+                Some(CreditsSession::prepare_resume(
+                    &mut st,
+                    wallet_path,
+                    passbook,
+                    p.client,
+                    p.state_dir,
+                    &state_key,
+                    sealer.total_wire_bytes(),
+                    p.ttl_secs,
+                    p.interrupted,
+                )?)
+            } else {
+                None
+            };
             resumed_from_state = true;
             if !p.opts.json {
                 let _ = writeln!(
@@ -904,6 +1312,11 @@ fn send_bundle(p: &BundleSendParams<'_>) -> Result<SendOneOutcome, CliError> {
             }
             let saved_max_batch = st.max_batch_chunks;
             let saved_licensed = st.licensed;
+            let saved_tier = if st.credits_mode == Some(true) {
+                Some("credits".to_string())
+            } else {
+                None
+            };
             FreshUpload {
                 drop_id: st.drop_id.clone(),
                 dek,
@@ -914,7 +1327,8 @@ fn send_bundle(p: &BundleSendParams<'_>) -> Result<SendOneOutcome, CliError> {
                 expires_at: None,
                 max_batch_chunks: saved_max_batch,
                 licensed: saved_licensed,
-                tier: None,
+                tier: saved_tier,
+                credits_session: cs,
             }
         } else {
             init_fresh_upload(&FreshUploadParams {
@@ -931,6 +1345,7 @@ fn send_bundle(p: &BundleSendParams<'_>) -> Result<SendOneOutcome, CliError> {
                 json_mode: p.opts.json,
                 ttl_secs: p.ttl_secs,
                 license: p.license,
+                credits_wallet: p.credits_wallet.clone(),
                 interrupted: p.interrupted,
             })?
         }
@@ -949,6 +1364,7 @@ fn send_bundle(p: &BundleSendParams<'_>) -> Result<SendOneOutcome, CliError> {
             json_mode: p.opts.json,
             ttl_secs: p.ttl_secs,
             license: p.license,
+            credits_wallet: p.credits_wallet.clone(),
             interrupted: p.interrupted,
         })?
     };
@@ -985,6 +1401,7 @@ fn send_bundle(p: &BundleSendParams<'_>) -> Result<SendOneOutcome, CliError> {
         drop_expires_at: &mut drop_expires_at,
         resumed_from_state,
         max_batch_chunks,
+        credits_session: credits_session.as_mut(),
         opts: p.opts,
         interrupted: p.interrupted,
     })?;
@@ -1032,6 +1449,7 @@ struct UploadLoopParams<'a, S: PayloadSource> {
     drop_expires_at: &'a mut Option<String>,
     resumed_from_state: bool,
     max_batch_chunks: Option<u32>,
+    credits_session: Option<&'a mut CreditsSession>,
     opts: &'a SendOptions,
     interrupted: &'a AtomicBool,
 }
@@ -1148,6 +1566,21 @@ fn upload_stream_chunks<S: PayloadSource + Send>(
                 }
             };
             drop(slice_buf);
+
+            if let Some(cs) = p.credits_session.as_deref_mut() {
+                if let Err(err) = cs.ensure_headroom(
+                    acked_wire_bytes.saturating_add(wire_chunk.len() as u64),
+                    p.client,
+                    p.drop_id,
+                    p.state_dir,
+                    p.state_key,
+                    p.upload_state_opt,
+                    p.interrupted,
+                ) {
+                    progress.finish();
+                    return Err(err);
+                }
+            }
 
             match p
                 .client
@@ -1294,6 +1727,21 @@ fn upload_stream_chunks<S: PayloadSource + Send>(
                     return Err(e);
                 }
             };
+
+            if let Some(cs) = p.credits_session.as_deref_mut() {
+                if let Err(err) = cs.ensure_headroom(
+                    acked_wire_bytes.saturating_add(batch.wire_bytes),
+                    p.client,
+                    p.drop_id,
+                    p.state_dir,
+                    p.state_key,
+                    p.upload_state_opt,
+                    p.interrupted,
+                ) {
+                    progress.finish();
+                    return Err(err);
+                }
+            }
 
             match p.client.batch_put_chunks(
                 p.drop_id,
@@ -1460,6 +1908,20 @@ fn upload_stream_chunks<S: PayloadSource + Send>(
                         return Err(e);
                     }
                 };
+                if let Some(cs) = p.credits_session.as_deref_mut() {
+                    if let Err(err) = cs.ensure_headroom(
+                        acked_wire_bytes.saturating_add(batch.wire_bytes),
+                        p.client,
+                        p.drop_id,
+                        p.state_dir,
+                        p.state_key,
+                        p.upload_state_opt,
+                        p.interrupted,
+                    ) {
+                        progress.finish();
+                        return Err(err);
+                    }
+                }
                 match p.client.batch_put_chunks(
                     p.drop_id,
                     batch.start_idx,
@@ -1595,6 +2057,22 @@ fn upload_stream_chunks<S: PayloadSource + Send>(
                                 return Err(err);
                             }
                         };
+
+                        if let Some(cs) = p.credits_session.as_deref_mut() {
+                            if let Err(err) = cs.ensure_headroom(
+                                acked_wire_bytes.saturating_add(batch.wire_bytes),
+                                p.client,
+                                p.drop_id,
+                                p.state_dir,
+                                p.state_key,
+                                p.upload_state_opt,
+                                p.interrupted,
+                            ) {
+                                stop_flag.store(true, Ordering::SeqCst);
+                                drop(rx);
+                                return Err(err);
+                            }
+                        }
 
                         match p.client.batch_put_chunks(
                             p.drop_id,
@@ -1748,6 +2226,7 @@ fn send_one_file(
     state_dir: Option<&Path>,
     password: Option<&str>,
     parsed_license: Option<(&str, u64)>,
+    credits_wallet: Option<(PathBuf, Passbook)>,
     ttl_secs: Option<u64>,
     opts: &SendOptions,
     _is_multi: bool,
@@ -1819,11 +2298,24 @@ fn send_one_file(
         max_batch_chunks,
         licensed: drop_licensed,
         tier: drop_tier,
+        mut credits_session,
     } = if !opts.fresh {
-        if let Some(st) = existing_state {
+        if let Some(mut st) = existing_state {
             if parsed_license.is_some() && !st.licensed.unwrap_or(false) {
                 return Err(CliError::Usage(
                     "Cannot add license on resumed upload. Use --fresh.".to_string(),
+                ));
+            }
+            if credits_wallet.is_some() && !st.credits_mode.unwrap_or(false) {
+                return Err(CliError::Usage(
+                    "Cannot switch to --credits on a resumed non-credit upload. Use --fresh."
+                        .to_string(),
+                ));
+            }
+            if credits_wallet.is_none() && st.credits_mode == Some(true) {
+                return Err(CliError::Usage(
+                    "Resumed upload was started with --credits; pass --credits / --credits-file or use --fresh."
+                        .to_string(),
                 ));
             }
             if st.file_size != file_size || st.file_sha256 != file_sha256 {
@@ -1860,6 +2352,21 @@ fn send_one_file(
                 StreamSealer::resume(&dek, file_size, salt, nonce_prefix, st.next_chunk_index)
                     .map_err(CliError::from_format_error)?
             };
+            let cs = if let Some((wallet_path, passbook)) = credits_wallet {
+                Some(CreditsSession::prepare_resume(
+                    &mut st,
+                    wallet_path,
+                    passbook,
+                    client,
+                    state_dir,
+                    &state_key,
+                    sealer.total_wire_bytes(),
+                    ttl_secs,
+                    interrupted,
+                )?)
+            } else {
+                None
+            };
             resumed_from_state = true;
             if !opts.json {
                 let _ = writeln!(
@@ -1871,6 +2378,11 @@ fn send_one_file(
             }
             let saved_max_batch = st.max_batch_chunks;
             let saved_licensed = st.licensed;
+            let saved_tier = if st.credits_mode == Some(true) {
+                Some("credits".to_string())
+            } else {
+                None
+            };
             FreshUpload {
                 drop_id: st.drop_id.clone(),
                 dek,
@@ -1881,7 +2393,8 @@ fn send_one_file(
                 expires_at: None,
                 max_batch_chunks: saved_max_batch,
                 licensed: saved_licensed,
-                tier: None,
+                tier: saved_tier,
+                credits_session: cs,
             }
         } else {
             init_fresh_upload(&FreshUploadParams {
@@ -1898,6 +2411,7 @@ fn send_one_file(
                 json_mode: opts.json,
                 ttl_secs,
                 license: parsed_license,
+                credits_wallet,
                 interrupted,
             })?
         }
@@ -1916,6 +2430,7 @@ fn send_one_file(
             json_mode: opts.json,
             ttl_secs,
             license: parsed_license,
+            credits_wallet,
             interrupted,
         })?
     };
@@ -1956,6 +2471,7 @@ fn send_one_file(
         drop_expires_at: &mut drop_expires_at,
         resumed_from_state,
         max_batch_chunks,
+        credits_session: credits_session.as_mut(),
         opts,
         interrupted,
     })?;
@@ -2001,6 +2517,7 @@ struct StdinSendParams<'a> {
     host: &'a str,
     password: Option<&'a str>,
     license: Option<(&'a str, u64)>,
+    credits_wallet: Option<(PathBuf, Passbook)>,
     ttl_secs: Option<u64>,
     opts: &'a SendOptions,
     interrupted: &'a AtomicBool,
@@ -2033,14 +2550,34 @@ fn send_from_bytes(p: &StdinSendParams<'_>) -> Result<SendOneOutcome, CliError> 
     let total_wire_bytes = sealer.total_wire_bytes();
     let total_chunks = sealer.total_chunks();
 
+    let (mut credits_session, initial_batch) =
+        if let Some((wallet_path, passbook)) = p.credits_wallet.clone() {
+            let (cs, batch) = CreditsSession::prepare_fresh(
+                wallet_path,
+                passbook,
+                client,
+                total_wire_bytes,
+                ttl_secs,
+                interrupted,
+            )?;
+            (Some(cs), Some(batch))
+        } else {
+            (None, None)
+        };
+
     let created = create_drop_with_pow(
         client,
         total_wire_bytes,
         opts.json,
         ttl_secs,
         license,
+        initial_batch.as_ref(),
         interrupted,
     )?;
+    if let (Some(ref mut cs), Some(ref batch)) = (&mut credits_session, &initial_batch) {
+        cs.on_drop_created(batch)?;
+    }
+
     let drop_id = created.drop_id;
     let mut drop_expires_at = created.expires_at;
     let drop_licensed = created.licensed;
@@ -2072,6 +2609,22 @@ fn send_from_bytes(p: &StdinSendParams<'_>) -> Result<SendOneOutcome, CliError> 
                 .seal_next_chunk(slice)
                 .map_err(CliError::from_format_error)?;
             let wire_len = wire_chunk.len() as u64;
+
+            if let Some(ref mut cs) = credits_session {
+                let mut no_state = None;
+                if let Err(err) = cs.ensure_headroom(
+                    acked_wire_bytes.saturating_add(wire_len),
+                    client,
+                    &drop_id,
+                    None,
+                    "",
+                    &mut no_state,
+                    interrupted,
+                ) {
+                    progress.finish();
+                    return Err(err);
+                }
+            }
 
             match client.put_chunk(&drop_id, idx, &wire_chunk, is_final, interrupted) {
                 Ok(PutChunkOutcome::Ok(resp)) => {
@@ -2131,6 +2684,22 @@ fn send_from_bytes(p: &StdinSendParams<'_>) -> Result<SendOneOutcome, CliError> 
             for c in &batch_chunks {
                 body.extend_from_slice(&(c.len() as u32).to_be_bytes());
                 body.extend_from_slice(c);
+            }
+
+            if let Some(ref mut cs) = credits_session {
+                let mut no_state = None;
+                if let Err(err) = cs.ensure_headroom(
+                    acked_wire_bytes.saturating_add(batch_wire_bytes),
+                    client,
+                    &drop_id,
+                    None,
+                    "",
+                    &mut no_state,
+                    interrupted,
+                ) {
+                    progress.finish();
+                    return Err(err);
+                }
             }
 
             match client.batch_put_chunks(&drop_id, start_idx, count, &body, is_final, interrupted)
@@ -2221,6 +2790,7 @@ struct FreshUploadParams<'a> {
     json_mode: bool,
     ttl_secs: Option<u64>,
     license: Option<(&'a str, u64)>,
+    credits_wallet: Option<(PathBuf, Passbook)>,
     interrupted: &'a AtomicBool,
 }
 
@@ -2235,6 +2805,7 @@ struct FreshUpload {
     max_batch_chunks: Option<u32>,
     licensed: Option<bool>,
     tier: Option<String>,
+    credits_session: Option<CreditsSession>,
 }
 
 fn init_fresh_upload(params: &FreshUploadParams<'_>) -> Result<FreshUpload, CliError> {
@@ -2246,14 +2817,32 @@ fn init_fresh_upload(params: &FreshUploadParams<'_>) -> Result<FreshUpload, CliE
     } else {
         StreamSealer::new(&dek, params.file_size).map_err(CliError::from_format_error)?
     };
+    let (mut credits_session, initial_batch) =
+        if let Some((wallet_path, passbook)) = params.credits_wallet.clone() {
+            let (cs, batch) = CreditsSession::prepare_fresh(
+                wallet_path,
+                passbook,
+                params.client,
+                sealer.total_wire_bytes(),
+                params.ttl_secs,
+                params.interrupted,
+            )?;
+            (Some(cs), Some(batch))
+        } else {
+            (None, None)
+        };
     let created = create_drop_with_pow(
         params.client,
         sealer.total_wire_bytes(),
         params.json_mode,
         params.ttl_secs,
         params.license,
+        initial_batch.as_ref(),
         params.interrupted,
     )?;
+    if let (Some(ref mut cs), Some(ref batch)) = (&mut credits_session, &initial_batch) {
+        cs.on_drop_created(batch)?;
+    }
 
     let state = if let Some(dir) = params.state_dir {
         let now_secs = OffsetDateTime::now_utc().unix_timestamp();
@@ -2280,6 +2869,14 @@ fn init_fresh_upload(params: &FreshUploadParams<'_>) -> Result<FreshUpload, CliE
             },
             omit_filename: Some(params.omit_filename),
             bundle_files: params.bundle_files.clone(),
+            credits_mode: credits_session.as_ref().map(|_| true),
+            credits_attached: credits_session.as_ref().map(|cs| cs.credits_attached),
+            ttl_multiplier: credits_session.as_ref().map(|cs| cs.ttl_multiplier),
+            current_max_drop_bytes: credits_session.as_ref().map(|cs| cs.current_max_drop_bytes),
+            in_flight_credits: None,
+            credits_wallet_path: credits_session
+                .as_ref()
+                .map(|cs| cs.wallet_path.to_string_lossy().to_string()),
         };
         // Write initial upload state immediately after POST /v1/drops 200 and before PUT chunk 0.
         write_state_atomic(dir, params.state_key, &st)?;
@@ -2299,6 +2896,7 @@ fn init_fresh_upload(params: &FreshUploadParams<'_>) -> Result<FreshUpload, CliE
         max_batch_chunks: created.max_batch_chunks,
         licensed: created.licensed,
         tier: created.tier,
+        credits_session,
     })
 }
 
@@ -2340,6 +2938,7 @@ fn create_drop_with_pow(
     json_mode: bool,
     ttl_secs: Option<u64>,
     license: Option<(&str, u64)>,
+    initial_credits: Option<&CreditAttachBatch>,
     interrupted: &AtomicBool,
 ) -> Result<CreatedDropInfo, CliError> {
     for attempt in 0..2 {
@@ -2354,15 +2953,17 @@ fn create_drop_with_pow(
                     ),
                 ));
             }
-        } else if let Some(max_drop_bytes) = challenge.max_drop_bytes {
-            if max_drop_bytes > 0 && total_wire_bytes > max_drop_bytes {
-                return Err(CliError::from_relay_status(
-                    413,
-                    "DROP_TOO_LARGE".to_string(),
-                    format!(
-                        "file too large ({total_wire_bytes} > {max_drop_bytes} bytes); relay limit is {max_drop_bytes} bytes (set NULLDROP_MAX_DROP_BYTES to raise)"
-                    ),
-                ));
+        } else if initial_credits.is_none() {
+            if let Some(max_drop_bytes) = challenge.max_drop_bytes {
+                if max_drop_bytes > 0 && total_wire_bytes > max_drop_bytes {
+                    return Err(CliError::from_relay_status(
+                        413,
+                        "DROP_TOO_LARGE".to_string(),
+                        format!(
+                            "file too large ({total_wire_bytes} > {max_drop_bytes} bytes); relay limit is {max_drop_bytes} bytes (set NULLDROP_MAX_DROP_BYTES to raise)"
+                        ),
+                    ));
+                }
             }
         }
         if !json_mode {
@@ -2382,6 +2983,8 @@ fn create_drop_with_pow(
             counter,
             ttl_secs,
             license.map(|(b, _)| b),
+            initial_credits.map(|b| b.tokens.as_slice()),
+            initial_credits.and_then(|b| b.epoch_cert.as_deref()),
             interrupted,
         ) {
             Ok(created) => {

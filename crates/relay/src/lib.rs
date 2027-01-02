@@ -15,6 +15,7 @@ use tracing_subscriber::EnvFilter;
 pub mod admin;
 pub mod clock;
 pub mod config;
+pub mod credits;
 pub mod error;
 pub mod handlers;
 pub mod ids;

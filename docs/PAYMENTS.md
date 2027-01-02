@@ -180,9 +180,14 @@ and `NULLDROP_VENDING_PUBLIC_URL` environment variables (see `docker-compose.yml
 
 ### 7. Backups & Operations
 
-- **Key backup:** back up `privkey.pem` offline in an encrypted vault. Losing it
-  only prevents issuing new licenses under that key; existing signed licenses
-  continue to verify against `pubkey.txt` until they expire.
+- **Key backup:** back up `privkey.pem` **and `{vending_data_dir}/epochs/`**
+  (monthly RSA-2048 `YYYY-MM.pem` epoch signing keys, `0600`) offline in an
+  encrypted vault. Losing `privkey.pem` prevents issuing new licenses and
+  signing new epoch certificates; losing `{vending_data_dir}/epochs/` during an
+  active month would force an emergency epoch reset on the relay and break
+  in-flight blind-mint retries for that month. Existing signed licenses and
+  already-minted `ndc1.` credits continue to verify against pinned relay keys
+  until they expire.
 - **Database:** `vending.db` stores only ephemeral 24-hour orders (no buyer PII).
   Backups are optional; standard SQLite online backup (`sqlite3 vending.db ".backup backup.db"`)
   works cleanly in WAL mode.

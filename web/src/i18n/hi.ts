@@ -236,6 +236,21 @@ export const hi: Record<MessageKey, string> = {
   "error.license_not_yet_valid_detail": "अपनी सिस्टम घड़ी जाँचें।",
   "error.license_used": "यह लाइसेंस कोड पहले ही उपयोग किया जा चुका है।",
   "error.license_used_detail": "प्रत्येक लाइसेंस केवल एक बार उपयोग के लिए है। ऑपरेटर से नया लाइसेंस लें।",
+  "error.credit_used": "कोटा क्रेडिट पहले ही खर्च हो चुका है।",
+  "error.credit_used_detail":
+    "क्रॉस-ड्रॉप लिंकिंग से बचने के लिए ऑटो-स्किप किए बिना रोक दिया गया। पुनः प्रयास से पहले नया Tor सर्किट लें और खर्च किया गया क्रेडिट हटाएँ।",
+  "error.credit_invalid": "कोटा क्रेडिट अमान्य या विकृत है।",
+  "error.credit_invalid_detail": "जाँचें कि ndc1. क्रेडिट टोकन या .ndcredits पासबुक क्षतिग्रस्त नहीं है।",
+  "error.credit_expired": "कोटा क्रेडिट युग समाप्त हो गया है।",
+  "error.credit_expired_detail": "क्रेडिट अपने युग माह की शुरुआत से 90 दिनों तक मान्य रहते हैं।",
+  "error.credit_limit_exceeded": "ड्रॉप रिले की अधिकतम क्रेडिट आकार सीमा से अधिक है।",
+  "error.credit_limit_exceeded_detail": "छोटी फ़ाइल चुनें या एकाधिक ड्रॉप में विभाजित करें।",
+  "error.epoch_unknown": "इस रिले पर क्रेडिट युग कुंजी पिन नहीं है।",
+  "error.epoch_unknown_detail": "अपनी .ndcredits पासबुक से # epoch_cert:<kid>:<cert> पंक्ति शामिल करें।",
+  "error.epoch_cert_invalid": "युग प्रमाणपत्र अमान्य या अविश्वसनीय है।",
+  "error.epoch_cert_invalid_detail": "रिले ने युग प्रमाणपत्र हस्ताक्षर या कुंजी फ़िंगरप्रिंट अस्वीकार कर दिया।",
+  "error.insufficient_credits": "पर्याप्त कोटा क्रेडिट लोड नहीं हैं।",
+  "error.insufficient_credits_detail": "अपलोड करने से पहले अधिक .ndcredits लोड करें या क्रेडिट पैक खरीदें।",
   "error.network": "नेटवर्क त्रुटि। अपना कनेक्शन जाँचें और पुनः प्रयास करें।",
   "error.network_detail": "रिले से संपर्क नहीं हो सका।",
   "error.relay": "रिले त्रुटि। पुनः प्रयास करें।",
@@ -300,4 +315,46 @@ export const hi: Record<MessageKey, string> = {
   "payment.modal.error_checkout": "चेकआउट शुरू नहीं हो सका। पुनः प्रयास करें।",
   "payment.modal.error_expired": "यह भुगतान ऑर्डर समाप्त हो गया है।",
   "payment.modal.error_poll": "भुगतान स्थिति सत्यापित नहीं हो सकी। पुनः प्रयास करें।",
+  "payment.buy_credits_btn": "क्रेडिट खरीदें",
+  "payment.modal.title_credits": "ब्लाइंड-हस्ताक्षरित कोटा क्रेडिट खरीदें",
+  "payment.modal.subtitle_credits":
+    "किसी खाते या ईमेल की आवश्यकता नहीं। प्रत्येक क्रेडिट 1 GiB (<= 30 दिन) या 0.5 GiB (31–90 दिन) कवर करता है और क्रिप्टोग्राफ़िक रूप से असंबद्ध है।",
+  "payment.modal.tier_meta_credits": "{credits} क्रेडिट · {size} तक",
+  "payment.modal.mint_title": "भुगतान की पुष्टि हो गई। अपने ब्लाइंड-हस्ताक्षरित कोटा क्रेडिट मिंट करें।",
+  "payment.modal.mint_redirect_note":
+    "चेकआउट से वापस लौटे। आप अपने मूल टैब पर लौट सकते हैं या यहीं अपने क्रेडिट मिंट कर सकते हैं।",
+  "payment.modal.mint_btn": "भुगतान की पुष्टि — मिंट करें व पासबुक डाउनलोड करें",
+  "payment.modal.mint_btn_redirect": "यहीं क्रेडिट मिंट करें",
+  "payment.modal.minting": "ब्लाइंडिंग, मिंटिंग और क्रेडिट सत्यापन जारी है...",
+  "payment.modal.error_already_minted":
+    "यह ऑर्डर किसी अन्य टैब या सत्र में पहले ही मिंट हो चुका है। अपनी डाउनलोड की गई .ndcredits पासबुक देखें या मूल टैब पर जाएँ।",
+  "payment.modal.error_mint":
+    "कोटा क्रेडिट मिंट नहीं हो सके। पुनः प्रयास करने से वही ब्लाइंडेड अनुरोध सुरक्षित रूप से भेजा जाएगा।",
+  "payment.modal.error_epoch_mismatch":
+    "वेंडिंग और रिले के बीच युग कुंजी बेमेल (संभावित की-टैगिंग)। मिंटिंग रद्द की गई।",
+
+  "send.credits.label": "कोटा क्रेडिट (.ndcredits)",
+  "send.credits.buy_btn": "क्रेडिट खरीदें",
+  "send.credits.balance": "{count} क्रेडिट ({gib} GiB उपलब्ध)",
+  "send.credits.balance_empty": "0 क्रेडिट लोड हैं",
+  "send.credits.load_file": ".ndcredits फ़ाइल लोड करें",
+  "send.credits.open_inplace": "स्थानीय फ़ाइल लिंक करें",
+  "send.credits.clear": "साफ़ करें",
+  "send.credits.download_remaining": "शेष {gib} GiB पासबुक (.ndcredits) डाउनलोड करें",
+  "send.credits.save_inplace": "पासबुक यहीं सहेजें",
+  "send.credits.saved_inplace": "सहेजा गया",
+  "send.credits.paste_placeholder": "ndc1. क्रेडिट या .ndcredits पासबुक पेस्ट करें...",
+  "send.credits.parse_error": "क्रेडिट टोकन या पासबुक प्रारूप अमान्य है।",
+  "send.credits.cost_estimate": "अनुमानित लागत: {credits} क्रेडिट ({gib} GiB × {mult}× अवधि)",
+  "send.credits.cost_insufficient":
+    "अपर्याप्त क्रेडिट: {required} आवश्यक ({gib} GiB × {mult}×), {available} उपलब्ध।",
+  "send.credits.unpinned_conflict":
+    "प्रारंभिक ड्रॉप निर्माण में दो अनपिन युग कुंजियाँ नहीं मिलाई जा सकतीं; समान युग क्रेडिट मिंट/लोड करें या पहले एक युग पिन करें।",
+  "send.credits.mutual_exclusion_license":
+    "क्रेडिट और एकल-उपयोग लाइसेंस कोड परस्पर अनन्य हैं।",
+  "send.credits.receipt_remaining": "शेष बैलेंस: {count} क्रेडिट ({gib} GiB)",
+  "send.credits.credit_used_title": "अपलोड रोका गया: क्रेडिट पहले ही खर्च (403 CREDIT_USED)",
+  "send.credits.credit_used_body":
+    "अन्य क्रेडिट आज़माए बिना तुरंत रोका गया। ऑटो-स्किप करने से यह ड्रॉप पिछले ड्रॉप से जुड़ सकता है। पुनः प्रयास से पहले नया Tor सर्किट खोलें, या नीचे खर्च क्रेडिट हटाएँ।",
+  "send.credits.credit_used_skip_btn": "खर्च क्रेडिट हटाएँ और जारी रखें",
 };

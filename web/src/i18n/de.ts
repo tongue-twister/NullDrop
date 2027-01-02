@@ -244,6 +244,27 @@ export const de: Record<MessageKey, string> = {
   "error.license_used": "Dieser Lizenzcode wurde bereits verwendet.",
   "error.license_used_detail":
     "Jede Lizenz ist nur einmal gültig. Fordere eine neue beim Betreiber an.",
+  "error.credit_used": "Dieses Kontingent-Guthaben wurde bereits ausgegeben.",
+  "error.credit_used_detail":
+    "Ohne automatisches Überspringen gestoppt, um Drop-Verknüpfung zu verhindern. Öffne einen neuen Tor-Circuit und entferne den verbrauchten Credit vor dem erneuten Versuch.",
+  "error.credit_invalid": "Kontingent-Credit ist ungültig oder fehlerhaft.",
+  "error.credit_invalid_detail":
+    "Prüfe, ob das ndc1.-Token oder das .ndcredits-Passbook unbeschädigt ist.",
+  "error.credit_expired": "Die Epoche des Kontingent-Credits ist abgelaufen.",
+  "error.credit_expired_detail":
+    "Credits sind ab Beginn ihres Epochenmonats 90 Tage lang gültig.",
+  "error.credit_limit_exceeded": "Drop überschreitet das maximale Credit-Größenlimit des Relays.",
+  "error.credit_limit_exceeded_detail":
+    "Wähle eine kleinere Datei oder teile sie in mehrere Drops auf.",
+  "error.epoch_unknown": "Der Epochenschlüssel des Credits ist auf diesem Relay nicht gepinnt.",
+  "error.epoch_unknown_detail":
+    "Füge die Zeile # epoch_cert:<kid>:<cert> aus deinem .ndcredits-Passbook hinzu.",
+  "error.epoch_cert_invalid": "Das Epochenzertifikat ist ungültig oder nicht vertrauenswürdig.",
+  "error.epoch_cert_invalid_detail":
+    "Das Relay hat die Signatur oder den Fingerabdruck des Epochenzertifikats abgelehnt.",
+  "error.insufficient_credits": "Nicht genügend Kontingent-Credits geladen.",
+  "error.insufficient_credits_detail":
+    "Lade weitere .ndcredits oder kaufe ein Credit-Paket vor dem Hochladen.",
   "error.network": "Netzwerkfehler. Prüfe deine Verbindung und versuche es erneut.",
   "error.network_detail": "Das Relay konnte nicht erreicht werden.",
   "error.relay": "Relay-Fehler. Bitte erneut versuchen.",
@@ -309,4 +330,46 @@ export const de: Record<MessageKey, string> = {
   "payment.modal.error_checkout": "Zahlung konnte nicht gestartet werden. Bitte erneut versuchen.",
   "payment.modal.error_expired": "Dieser Zahlungsauftrag ist abgelaufen.",
   "payment.modal.error_poll": "Zahlungsstatus konnte nicht geprüft werden. Bitte erneut versuchen.",
+  "payment.buy_credits_btn": "Credits kaufen",
+  "payment.modal.title_credits": "Blind-signierte Kontingent-Credits kaufen",
+  "payment.modal.subtitle_credits":
+    "Kein Konto, keine E-Mail nötig. Jeder Credit deckt 1 GiB (<= 30 T.) oder 0,5 GiB (31–90 T.) ab und ist kryptografisch nicht verknüpfbar.",
+  "payment.modal.tier_meta_credits": "{credits} Credits · bis zu {size}",
+  "payment.modal.mint_title": "Zahlung bestätigt. Präge deine blind-signierten Kontingent-Credits.",
+  "payment.modal.mint_redirect_note":
+    "Vom Checkout zurückgekehrt. Du kannst zu deinem ursprünglichen Tab zurückkehren oder die Credits direkt hier prägen.",
+  "payment.modal.mint_btn": "Zahlung bestätigt — Prägen & Passbook herunterladen",
+  "payment.modal.mint_btn_redirect": "Credits hier prägen",
+  "payment.modal.minting": "Credits werden verblendet, geprägt und geprüft...",
+  "payment.modal.error_already_minted":
+    "Dieser Auftrag wurde bereits in einem anderen Tab oder einer anderen Sitzung geprägt. Prüfe dein heruntergeladenes .ndcredits-Passbook oder kehre zum ursprünglichen Tab zurück.",
+  "payment.modal.error_mint":
+    "Credits konnten nicht geprägt werden. Erneutes Versuchen sendet sicher dieselbe verblendete Anfrage.",
+  "payment.modal.error_epoch_mismatch":
+    "Epochenschlüssel-Abweichung zwischen Verkäufer und Relay (mögliches Key-Tagging). Prägung abgebrochen.",
+
+  "send.credits.label": "Kontingent-Credits (.ndcredits)",
+  "send.credits.buy_btn": "Credits kaufen",
+  "send.credits.balance": "{count} Credits ({gib} GiB verfügbar)",
+  "send.credits.balance_empty": "0 Credits geladen",
+  "send.credits.load_file": ".ndcredits-Datei laden",
+  "send.credits.open_inplace": "Lokale Datei verknüpfen",
+  "send.credits.clear": "Leeren",
+  "send.credits.download_remaining": "Verbleibendes {gib}-GiB-Passbook (.ndcredits) herunterladen",
+  "send.credits.save_inplace": "Passbook direkt speichern",
+  "send.credits.saved_inplace": "Gespeichert",
+  "send.credits.paste_placeholder": "ndc1.-Credits oder .ndcredits-Passbook einfügen...",
+  "send.credits.parse_error": "Ungültiges Credit-Token oder Passbook-Format.",
+  "send.credits.cost_estimate": "Geschätzte Kosten: {credits} Credit(s) ({gib} GiB × {mult}× Aufbewahrung)",
+  "send.credits.cost_insufficient":
+    "Zu wenig Credits: {required} benötigt ({gib} GiB × {mult}×), {available} vorhanden.",
+  "send.credits.unpinned_conflict":
+    "Zwei ungepinnte Epochenschlüssel können bei der Drop-Erstellung nicht kombiniert werden; präge/lade Credits derselben Epoche oder pinne zuerst eine Epoche.",
+  "send.credits.mutual_exclusion_license":
+    "Credits und Einmal-Lizenzcodes schließen sich gegenseitig aus.",
+  "send.credits.receipt_remaining": "Verbleibendes Guthaben: {count} Credits ({gib} GiB)",
+  "send.credits.credit_used_title": "Upload gestoppt: Credit bereits verbraucht (403 CREDIT_USED)",
+  "send.credits.credit_used_body":
+    "Sofort ohne weiteren Credit-Versuch gestoppt. Automatisches Überspringen könnte diesen Drop mit einem früheren verknüpfen. Öffne einen neuen Tor-Circuit vor dem nächsten Versuch oder entferne den verbrauchten Credit unten explizit.",
+  "send.credits.credit_used_skip_btn": "Verbrauchten Credit entfernen & fortfahren",
 };

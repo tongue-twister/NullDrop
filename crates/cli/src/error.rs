@@ -146,6 +146,24 @@ fn relay_error_hint(code: &str, message: &str) -> Option<&'static str> {
         "LICENSE_USED" => {
             Some("Each license is single-use. Request a new one from the operator.")
         }
+        "EPOCH_UNKNOWN" => Some(
+            "The relay does not have this credit epoch key pinned yet. Ensure your .ndcredits passbook includes the # epoch_cert:<kid>:<cert> line.",
+        ),
+        "EPOCH_CERT_INVALID" => Some(
+            "The epoch certificate signature or RSA key failed relay verification. Re-check the relay's license pubkey or mint fresh credits.",
+        ),
+        "CREDIT_INVALID" => Some(
+            "A blind credit token was malformed or failed RSA-PSS signature verification.",
+        ),
+        "CREDIT_EXPIRED" => Some(
+            "The credit's 90-day epoch validity window has ended. Buy fresh credits for the current epoch.",
+        ),
+        "CREDIT_USED" => Some(
+            "Privacy warning: auto-skipping to another credit could link this upload to a prior drop. Halting without probing remaining credits. Open a fresh Tor circuit and remove the spent token from your .ndcredits wallet (or pass --fresh for a new drop).",
+        ),
+        "CREDIT_LIMIT_EXCEEDED" => Some(
+            "Total attached credits exceed the relay's maximum licensed drop size.",
+        ),
         "DROP_TOO_LARGE" => Some(
             "File exceeds the relay's per-drop size limit. Try: raise NULLDROP_MAX_DROP_BYTES on the relay, use a license with a higher limit, or send in smaller parts.",
         ),

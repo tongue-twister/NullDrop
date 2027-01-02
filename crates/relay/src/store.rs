@@ -13,6 +13,9 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
 
 use crate::config::{RelayConfig, MAX_GRACE_SECS};
+use crate::credits::{
+    exact_purb_wire_v2, max_gib_for_drop_cap, VerifiedCredit, VerifiedEpochKey, CREDIT_UNIT_BYTES,
+};
 use crate::error::ApiError;
 use crate::ids::{ct_eq_db_key, generate_drop_id, DropKey};
 use crate::pow::{compute_adaptive_difficulty, decode_nonce_hex, generate_nonce_hex, verify_pow};
@@ -29,7 +32,10 @@ CREATE TABLE IF NOT EXISTS drops (
     chunk_count        INTEGER NOT NULL DEFAULT 0,
     total_bytes        INTEGER NOT NULL DEFAULT 0,
     max_drop_bytes     INTEGER NOT NULL DEFAULT 0,
-    unclaimed_ttl_secs INTEGER NOT NULL DEFAULT 0
+    unclaimed_ttl_secs INTEGER NOT NULL DEFAULT 0,
+    auth_mode          TEXT NOT NULL DEFAULT 'free',
+    credits_attached   INTEGER NOT NULL DEFAULT 0,
+    ttl_multiplier     INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE TABLE IF NOT EXISTS chunks (
@@ -65,6 +71,29 @@ CREATE TABLE IF NOT EXISTS used_licenses (
 
 CREATE INDEX IF NOT EXISTS idx_used_licenses_expires_at
     ON used_licenses(expires_at);
+
+CREATE TABLE IF NOT EXISTS epoch_keys (
+    kid         TEXT PRIMARY KEY,
+    pkcs1_der   BLOB NOT NULL,
+    spki_sha256 TEXT NOT NULL,
+    expires_at  INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS used_credits (
+    nullifier   TEXT PRIMARY KEY,
+    used_at     INTEGER NOT NULL,
+    expires_at  INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_used_credits_expires_at
+    ON used_credits(expires_at);
+
+CREATE TABLE IF NOT EXISTS drop_credit_acks (
+    db_key      TEXT NOT NULL,
+    nullifier   TEXT NOT NULL,
+    PRIMARY KEY (db_key, nullifier),
+    FOREIGN KEY (db_key) REFERENCES drops(db_key) ON DELETE CASCADE
+);
 "#;
 
 #[derive(Debug)]
@@ -78,6 +107,23 @@ struct DropRow {
     total_bytes: u64,
     max_drop_bytes: u64,
     unclaimed_ttl_secs: u64,
+    auth_mode: String,
+    credits_attached: u32,
+    ttl_multiplier: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct PinnedEpochKey {
+    pub kid: String,
+    pub pkcs1_der: Vec<u8>,
+    pub spki_sha256: String,
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct AttachCreditsOutcome {
+    pub credits_attached: u32,
+    pub max_drop_bytes: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -181,7 +227,7 @@ impl Store {
         let row: Option<DropRow> = {
             let mut stmt = conn
                 .prepare_cached(
-                    "SELECT db_key, state, created_at, claimed_at, expires_at, chunk_count, total_bytes, max_drop_bytes, unclaimed_ttl_secs
+                    "SELECT db_key, state, created_at, claimed_at, expires_at, chunk_count, total_bytes, max_drop_bytes, unclaimed_ttl_secs, auth_mode, credits_attached, ttl_multiplier
                        FROM drops
                       WHERE db_key = ?1",
                 )
@@ -198,6 +244,9 @@ impl Store {
                         total_bytes: u64::try_from(r.get::<_, i64>(6)?).unwrap_or(0),
                         max_drop_bytes: u64::try_from(r.get::<_, i64>(7)?).unwrap_or(0),
                         unclaimed_ttl_secs: u64::try_from(r.get::<_, i64>(8)?).unwrap_or(0),
+                        auth_mode: r.get(9)?,
+                        credits_attached: u32::try_from(r.get::<_, i64>(10)?).unwrap_or(0),
+                        ttl_multiplier: u32::try_from(r.get::<_, i64>(11)?).unwrap_or(1).max(1),
                     })
                 })
                 .optional()
@@ -415,15 +464,17 @@ impl Store {
             i64::try_from(self.config.upload_idle_secs).map_err(|_| ApiError::Internal)?,
         );
 
+        let auth_mode = if license.is_some() { "license" } else { "free" };
         tx.execute(
-            "INSERT INTO drops (db_key, state, created_at, expires_at, chunk_count, total_bytes, max_drop_bytes, unclaimed_ttl_secs)
-             VALUES (?1, 'uploading', ?2, ?3, 0, 0, ?4, ?5)",
+            "INSERT INTO drops (db_key, state, created_at, expires_at, chunk_count, total_bytes, max_drop_bytes, unclaimed_ttl_secs, auth_mode, credits_attached, ttl_multiplier)
+             VALUES (?1, 'uploading', ?2, ?3, 0, 0, ?4, ?5, ?6, 0, 1)",
             params![
                 &drop_key.db_key,
                 now_secs,
                 drop_expires_at,
                 i64::try_from(max_drop_bytes).map_err(|_| ApiError::Internal)?,
                 i64::try_from(unclaimed_ttl_secs).map_err(|_| ApiError::Internal)?,
+                auth_mode,
             ],
         )
         .map_err(|_| ApiError::Internal)?;
@@ -439,6 +490,295 @@ impl Store {
         Ok(CreatedDrop {
             raw_drop_id,
             log_id: drop_key.log_id,
+        })
+    }
+
+    pub fn get_epoch_key(&self, kid: &str) -> Result<Option<PinnedEpochKey>, ApiError> {
+        let conn = self.conn.lock().map_err(|_| ApiError::Internal)?;
+        conn.query_row(
+            "SELECT kid, pkcs1_der, spki_sha256, expires_at FROM epoch_keys WHERE kid = ?1",
+            params![kid],
+            |r| {
+                Ok(PinnedEpochKey {
+                    kid: r.get(0)?,
+                    pkcs1_der: r.get(1)?,
+                    spki_sha256: r.get(2)?,
+                    expires_at: r.get(3)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|_| ApiError::Internal)
+    }
+
+    pub fn list_epoch_keys(&self) -> Result<Vec<PinnedEpochKey>, ApiError> {
+        let conn = self.conn.lock().map_err(|_| ApiError::Internal)?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT kid, pkcs1_der, spki_sha256, expires_at
+                   FROM epoch_keys
+                  ORDER BY kid ASC",
+            )
+            .map_err(|_| ApiError::Internal)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(PinnedEpochKey {
+                    kid: r.get(0)?,
+                    pkcs1_der: r.get(1)?,
+                    spki_sha256: r.get(2)?,
+                    expires_at: r.get(3)?,
+                })
+            })
+            .map_err(|_| ApiError::Internal)?;
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item.map_err(|_| ApiError::Internal)?);
+        }
+        Ok(out)
+    }
+
+    pub fn delete_epoch_key(&self, kid: &str) -> Result<bool, ApiError> {
+        let mut conn = self.conn.lock().map_err(|_| ApiError::Internal)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| ApiError::Internal)?;
+        let deleted = tx
+            .execute("DELETE FROM epoch_keys WHERE kid = ?1", params![kid])
+            .map_err(|_| ApiError::Internal)?;
+        tx.commit().map_err(|_| ApiError::Internal)?;
+        Ok(deleted > 0)
+    }
+
+    pub fn count_drop_credit_acks(&self) -> Result<u64, ApiError> {
+        let conn = self.conn.lock().map_err(|_| ApiError::Internal)?;
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM drop_credit_acks", [], |r| r.get(0))
+            .map_err(|_| ApiError::Internal)?;
+        Ok(u64::try_from(n).unwrap_or(0))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_drop_with_credits(
+        &self,
+        nonce_hex: &str,
+        counter: u64,
+        now_secs: i64,
+        max_drop_bytes: u64,
+        unclaimed_ttl_secs: u64,
+        ttl_multiplier: u32,
+        credits: &[VerifiedCredit],
+        epoch_key: Option<&VerifiedEpochKey>,
+    ) -> Result<CreatedDrop, ApiError> {
+        let nonce_bytes = decode_nonce_hex(nonce_hex)?;
+
+        let mut conn = self.conn.lock().map_err(|_| ApiError::Internal)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| ApiError::Internal)?;
+
+        let challenge: Option<(i64, i64)> = tx
+            .query_row(
+                "SELECT difficulty, expires_at FROM pow_challenges WHERE nonce = ?1",
+                params![nonce_hex],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|_| ApiError::Internal)?;
+
+        let Some((difficulty_i64, expires_at)) = challenge else {
+            return Err(ApiError::PowExpired(
+                "pow challenge unknown or already used".to_string(),
+            ));
+        };
+
+        if expires_at <= now_secs {
+            tx.execute(
+                "DELETE FROM pow_challenges WHERE nonce = ?1",
+                params![nonce_hex],
+            )
+            .map_err(|_| ApiError::Internal)?;
+            tx.commit().map_err(|_| ApiError::Internal)?;
+            return Err(ApiError::PowExpired("pow challenge expired".to_string()));
+        }
+
+        let difficulty = u8::try_from(difficulty_i64).map_err(|_| ApiError::Internal)?;
+        if !verify_pow(&nonce_bytes, counter, difficulty) {
+            return Err(ApiError::PowInvalid(
+                "pow solution does not meet difficulty".to_string(),
+            ));
+        }
+
+        let burned = tx
+            .execute(
+                "DELETE FROM pow_challenges WHERE nonce = ?1",
+                params![nonce_hex],
+            )
+            .map_err(|_| ApiError::Internal)?;
+        if burned != 1 {
+            return Err(ApiError::PowExpired(
+                "pow challenge already used".to_string(),
+            ));
+        }
+
+        if let Some(ek) = epoch_key {
+            pin_epoch_key_in_tx(&tx, ek)?;
+        }
+
+        for credit in credits {
+            burn_credit_in_tx(&tx, &credit.nullifier, now_secs, credit.expires_at)?;
+        }
+
+        let (raw_drop_id, drop_key) = generate_drop_id()?;
+        let drop_expires_at = now_secs.saturating_add(
+            i64::try_from(self.config.upload_idle_secs).map_err(|_| ApiError::Internal)?,
+        );
+        let credits_attached = i64::try_from(credits.len()).map_err(|_| ApiError::Internal)?;
+
+        tx.execute(
+            "INSERT INTO drops (db_key, state, created_at, expires_at, chunk_count, total_bytes, max_drop_bytes, unclaimed_ttl_secs, auth_mode, credits_attached, ttl_multiplier)
+             VALUES (?1, 'uploading', ?2, ?3, 0, 0, ?4, ?5, 'credits', ?6, ?7)",
+            params![
+                &drop_key.db_key,
+                now_secs,
+                drop_expires_at,
+                i64::try_from(max_drop_bytes).map_err(|_| ApiError::Internal)?,
+                i64::try_from(unclaimed_ttl_secs).map_err(|_| ApiError::Internal)?,
+                credits_attached,
+                i64::from(ttl_multiplier.max(1)),
+            ],
+        )
+        .map_err(|_| ApiError::Internal)?;
+
+        for credit in credits {
+            tx.execute(
+                "INSERT INTO drop_credit_acks (db_key, nullifier) VALUES (?1, ?2)",
+                params![&drop_key.db_key, &credit.nullifier],
+            )
+            .map_err(|_| ApiError::Internal)?;
+        }
+
+        tx.execute(
+            "INSERT INTO drop_creation_events (created_at) VALUES (?1)",
+            params![now_secs],
+        )
+        .map_err(|_| ApiError::Internal)?;
+
+        tx.commit().map_err(|_| ApiError::Internal)?;
+
+        Ok(CreatedDrop {
+            raw_drop_id,
+            log_id: drop_key.log_id,
+        })
+    }
+
+    pub fn attach_credits(
+        &self,
+        drop_key: &DropKey,
+        credits: &[VerifiedCredit],
+        epoch_key: Option<&VerifiedEpochKey>,
+        now_secs: i64,
+    ) -> Result<AttachCreditsOutcome, ApiError> {
+        let mut conn = self.conn.lock().map_err(|_| ApiError::Internal)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| ApiError::Internal)?;
+
+        let Some(row) = fetch_drop(&tx, &drop_key.db_key)? else {
+            return Err(ApiError::DropNotFound);
+        };
+
+        if now_secs >= row.expires_at {
+            delete_drop_in_tx(&tx, &self.drops_dir, &row.db_key)?;
+            tx.commit().map_err(|_| ApiError::Internal)?;
+            return Err(ApiError::DropNotFound);
+        }
+
+        if row.state != "uploading" {
+            return Err(ApiError::DropFinalized {
+                expires_at: Some(row.expires_at),
+            });
+        }
+
+        if row.auth_mode != "credits" {
+            return Err(ApiError::BadRequest(
+                "credits can only be attached to drops created with blind credits".to_string(),
+            ));
+        }
+
+        if let Some(ek) = epoch_key {
+            pin_epoch_key_in_tx(&tx, ek)?;
+        }
+
+        // Partition credits into already-ACK'd on THIS drop (idempotent lost-ACK retry)
+        // vs brand-new credits to burn.
+        let mut new_credits: Vec<&VerifiedCredit> = Vec::with_capacity(credits.len());
+        for credit in credits {
+            let already_acked: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM drop_credit_acks WHERE db_key = ?1 AND nullifier = ?2",
+                    params![&row.db_key, &credit.nullifier],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|_| ApiError::Internal)?;
+            if already_acked.is_none() {
+                new_credits.push(credit);
+            }
+        }
+
+        if new_credits.is_empty() {
+            tx.commit().map_err(|_| ApiError::Internal)?;
+            return Ok(AttachCreditsOutcome {
+                credits_attached: row.credits_attached,
+                max_drop_bytes: row.max_drop_bytes,
+            });
+        }
+
+        let added = u32::try_from(new_credits.len()).map_err(|_| ApiError::CreditLimitExceeded)?;
+        let new_credits_attached = row
+            .credits_attached
+            .checked_add(added)
+            .ok_or(ApiError::CreditLimitExceeded)?;
+        let ttl_mult = row.ttl_multiplier.max(1);
+        let max_credits_for_ttl =
+            max_gib_for_drop_cap(self.config.licensed_max_drop_bytes).saturating_mul(ttl_mult);
+        if new_credits_attached > max_credits_for_ttl {
+            return Err(ApiError::CreditLimitExceeded);
+        }
+        let effective_gib = u64::from(new_credits_attached / ttl_mult);
+        let new_max_drop_bytes = exact_purb_wire_v2(
+            effective_gib
+                .checked_mul(CREDIT_UNIT_BYTES)
+                .ok_or(ApiError::CreditLimitExceeded)?,
+        );
+        if new_max_drop_bytes > self.config.licensed_max_drop_bytes {
+            return Err(ApiError::CreditLimitExceeded);
+        }
+
+        for credit in &new_credits {
+            burn_credit_in_tx(&tx, &credit.nullifier, now_secs, credit.expires_at)?;
+            tx.execute(
+                "INSERT INTO drop_credit_acks (db_key, nullifier) VALUES (?1, ?2)",
+                params![&row.db_key, &credit.nullifier],
+            )
+            .map_err(|_| ApiError::Internal)?;
+        }
+
+        tx.execute(
+            "UPDATE drops SET credits_attached = ?1, max_drop_bytes = ?2 WHERE db_key = ?3",
+            params![
+                i64::from(new_credits_attached),
+                i64::try_from(new_max_drop_bytes).map_err(|_| ApiError::Internal)?,
+                &row.db_key,
+            ],
+        )
+        .map_err(|_| ApiError::Internal)?;
+
+        tx.commit().map_err(|_| ApiError::Internal)?;
+
+        Ok(AttachCreditsOutcome {
+            credits_attached: new_credits_attached,
+            max_drop_bytes: new_max_drop_bytes,
         })
     }
 
@@ -556,6 +896,14 @@ impl Store {
             )
             .map_err(|_| ApiError::Internal)?;
 
+            if finalize {
+                tx.execute(
+                    "DELETE FROM drop_credit_acks WHERE db_key = ?1",
+                    params![&row.db_key],
+                )
+                .map_err(|_| ApiError::Internal)?;
+            }
+
             tx.commit().map_err(|_| ApiError::Internal)?;
             Ok(())
         })();
@@ -621,7 +969,7 @@ impl Store {
         if row
             .chunk_count
             .checked_add(batch_count)
-            .map_or(true, |n| n > max_chunks)
+            .is_none_or(|n| n > max_chunks)
         {
             return Err(ApiError::ChunkCountCapReached);
         }
@@ -701,6 +1049,14 @@ impl Store {
                 ],
             )
             .map_err(|_| ApiError::Internal)?;
+
+            if finalize {
+                tx.execute(
+                    "DELETE FROM drop_credit_acks WHERE db_key = ?1",
+                    params![&row.db_key],
+                )
+                .map_err(|_| ApiError::Internal)?;
+            }
 
             tx.commit().map_err(|_| ApiError::Internal)?;
             Ok(())
@@ -1128,6 +1484,12 @@ impl Store {
         )
         .map_err(|_| ApiError::Internal)?;
 
+        tx.execute(
+            "DELETE FROM used_credits WHERE expires_at <= ?1",
+            params![license_prune_before],
+        )
+        .map_err(|_| ApiError::Internal)?;
+
         tx.commit().map_err(|_| ApiError::Internal)?;
 
         Ok(SweepReport {
@@ -1311,6 +1673,78 @@ fn migrate_drops_per_drop_limits(conn: &Connection, config: &RelayConfig) -> Res
     )
     .map_err(|_| ApiError::Internal)?;
 
+    if !cols.iter().any(|c| c == "auth_mode") {
+        conn.execute(
+            "ALTER TABLE drops ADD COLUMN auth_mode TEXT NOT NULL DEFAULT 'free'",
+            [],
+        )
+        .map_err(|_| ApiError::Internal)?;
+    }
+    if !cols.iter().any(|c| c == "credits_attached") {
+        conn.execute(
+            "ALTER TABLE drops ADD COLUMN credits_attached INTEGER NOT NULL DEFAULT 0",
+            [],
+        )
+        .map_err(|_| ApiError::Internal)?;
+    }
+    if !cols.iter().any(|c| c == "ttl_multiplier") {
+        conn.execute(
+            "ALTER TABLE drops ADD COLUMN ttl_multiplier INTEGER NOT NULL DEFAULT 1",
+            [],
+        )
+        .map_err(|_| ApiError::Internal)?;
+    }
+
+    Ok(())
+}
+
+fn pin_epoch_key_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    key: &VerifiedEpochKey,
+) -> Result<(), ApiError> {
+    let existing: Option<(Vec<u8>, String)> = tx
+        .query_row(
+            "SELECT pkcs1_der, spki_sha256 FROM epoch_keys WHERE kid = ?1",
+            params![&key.kid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|_| ApiError::Internal)?;
+
+    if let Some((stored_pkcs1, stored_sha)) = existing {
+        if stored_pkcs1 == key.pkcs1_der && stored_sha == key.spki_sha256 {
+            return Ok(());
+        }
+        return Err(ApiError::EpochCertInvalid(
+            "epoch key does not match previously pinned key for this kid".to_string(),
+        ));
+    }
+
+    tx.execute(
+        "INSERT INTO epoch_keys (kid, pkcs1_der, spki_sha256, expires_at)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![&key.kid, &key.pkcs1_der, &key.spki_sha256, key.expires_at],
+    )
+    .map_err(|_| ApiError::Internal)?;
+    Ok(())
+}
+
+fn burn_credit_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    nullifier: &str,
+    used_at: i64,
+    expires_at: i64,
+) -> Result<(), ApiError> {
+    let inserted = tx
+        .execute(
+            "INSERT OR IGNORE INTO used_credits (nullifier, used_at, expires_at)
+             VALUES (?1, ?2, ?3)",
+            params![nullifier, used_at, expires_at],
+        )
+        .map_err(|_| ApiError::Internal)?;
+    if inserted == 0 {
+        return Err(ApiError::CreditUsed);
+    }
     Ok(())
 }
 
@@ -1337,7 +1771,7 @@ fn burn_license(
 fn fetch_drop(tx: &rusqlite::Transaction<'_>, db_key: &str) -> Result<Option<DropRow>, ApiError> {
     let row = tx
         .query_row(
-            "SELECT db_key, state, created_at, claimed_at, expires_at, chunk_count, total_bytes, max_drop_bytes, unclaimed_ttl_secs
+            "SELECT db_key, state, created_at, claimed_at, expires_at, chunk_count, total_bytes, max_drop_bytes, unclaimed_ttl_secs, auth_mode, credits_attached, ttl_multiplier
                FROM drops
               WHERE db_key = ?1",
             params![db_key],
@@ -1352,6 +1786,9 @@ fn fetch_drop(tx: &rusqlite::Transaction<'_>, db_key: &str) -> Result<Option<Dro
                     total_bytes: u64::try_from(r.get::<_, i64>(6)?).unwrap_or(0),
                     max_drop_bytes: u64::try_from(r.get::<_, i64>(7)?).unwrap_or(0),
                     unclaimed_ttl_secs: u64::try_from(r.get::<_, i64>(8)?).unwrap_or(0),
+                    auth_mode: r.get(9)?,
+                    credits_attached: u32::try_from(r.get::<_, i64>(10)?).unwrap_or(0),
+                    ttl_multiplier: u32::try_from(r.get::<_, i64>(11)?).unwrap_or(1).max(1),
                 })
             },
         )
@@ -1369,6 +1806,11 @@ fn delete_drop_in_tx(
     drops_dir: &Path,
     db_key: &str,
 ) -> Result<(), ApiError> {
+    tx.execute(
+        "DELETE FROM drop_credit_acks WHERE db_key = ?1",
+        params![db_key],
+    )
+    .map_err(|_| ApiError::Internal)?;
     tx.execute("DELETE FROM drops WHERE db_key = ?1", params![db_key])
         .map_err(|_| ApiError::Internal)?;
     let path = drops_dir.join(db_key);

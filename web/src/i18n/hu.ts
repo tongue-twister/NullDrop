@@ -249,6 +249,27 @@ export const hu: Record<MessageKey, string> = {
   "error.license_used": "Ezt a licenckódot már felhasználták.",
   "error.license_used_detail":
     "Minden licenc egyszer használatos. Kérj újat az üzemeltetőtől.",
+  "error.credit_used": "Ezt a kvótakreditet már felhasználták.",
+  "error.credit_used_detail":
+    "Automatikus átugrás nélkül leállítva a dropok összekapcsolásának elkerüléséhez. Nyiss új Tor-áramkört, és távolítsd el a felhasznált kreditet az újrapróbálás előtt.",
+  "error.credit_invalid": "A kvótakredit érvénytelen vagy hibás formátumú.",
+  "error.credit_invalid_detail":
+    "Ellenőrizd, hogy az ndc1. token vagy az .ndcredits füzet nem sérült-e.",
+  "error.credit_expired": "A kvótakredit korszaka lejárt.",
+  "error.credit_expired_detail":
+    "A kreditek a korszak hónapjának kezdetétől 90 napig érvényesek.",
+  "error.credit_limit_exceeded": "A drop meghaladja a relay maximális kreditméret-korlátját.",
+  "error.credit_limit_exceeded_detail":
+    "Válassz kisebb fájlt, vagy oszd több dropra.",
+  "error.epoch_unknown": "A kredit korszak-kulcsa nincs rögzítve ezen a relay-en.",
+  "error.epoch_unknown_detail":
+    "Tartsd meg a # epoch_cert:<kid>:<cert> sort az .ndcredits füzetedből.",
+  "error.epoch_cert_invalid": "A korszak-tanúsítvány érvénytelen vagy nem megbízható.",
+  "error.epoch_cert_invalid_detail":
+    "A relay elutasította a korszak-tanúsítvány aláírását vagy ujjlenyomatát.",
+  "error.insufficient_credits": "Nincs elég betöltött kvótakredit.",
+  "error.insufficient_credits_detail":
+    "Tölts be több .ndcredits fájlt vagy vásárolj kreditcsomagot a feltöltés előtt.",
   "error.network": "Hálózati hiba. Ellenőrizd a kapcsolatot és próbáld újra.",
   "error.network_detail": "A relay nem érhető el.",
   "error.relay": "Relay hiba. Próbáld újra.",
@@ -314,4 +335,46 @@ export const hu: Record<MessageKey, string> = {
   "payment.modal.error_checkout": "Nem sikerült elindítani a fizetést. Próbáld újra.",
   "payment.modal.error_expired": "Ez a fizetési megbízás lejárt.",
   "payment.modal.error_poll": "Nem sikerült ellenőrizni a fizetés állapotát. Próbáld újra.",
+  "payment.buy_credits_btn": "Kreditek vásárlása",
+  "payment.modal.title_credits": "Vakaláírt kvótakreditek vásárlása",
+  "payment.modal.subtitle_credits":
+    "Nincs szükség fiókra vagy e-mailre. Minden kredit 1 GiB-ot (<= 30 nap) vagy 0,5 GiB-ot (31–90 nap) fedez, és kriptográfiailag összekapcsolhatatlan.",
+  "payment.modal.tier_meta_credits": "{credits} kredit · legfeljebb {size}",
+  "payment.modal.mint_title": "Fizetés megerősítve. Verd ki a vakaláírt kvótakreditjeidet.",
+  "payment.modal.mint_redirect_note":
+    "Visszatértél a fizetésről. Visszaléphetsz az eredeti fülre, vagy itt helyben is kiverheted a krediteket.",
+  "payment.modal.mint_btn": "Fizetés megerősítve — Kivonatolás és füzet letöltése",
+  "payment.modal.mint_btn_redirect": "Kreditek kivonatolása itt",
+  "payment.modal.minting": "Kreditek vakítása, aláírása és ellenőrzése...",
+  "payment.modal.error_already_minted":
+    "Ezt a megbízást már kivonatolták egy másik fülön vagy munkamenetben. Ellenőrizd a letöltött .ndcredits füzetedet vagy térj vissza az eredeti fülre.",
+  "payment.modal.error_mint":
+    "Nem sikerült kivonatolni a krediteket. Az újrapróbálás biztonságosan ugyanazt a vakított kérést küldi el.",
+  "payment.modal.error_epoch_mismatch":
+    "Korszak-kulcs eltérés az árusító és a relay között (lehetséges kulcscímkézés). A kivonatolás megszakítva.",
+
+  "send.credits.label": "Kvótakreditek (.ndcredits)",
+  "send.credits.buy_btn": "Kreditek vásárlása",
+  "send.credits.balance": "{count} kredit ({gib} GiB elérhető)",
+  "send.credits.balance_empty": "0 kredit betöltve",
+  "send.credits.load_file": ".ndcredits fájl betöltése",
+  "send.credits.open_inplace": "Helyi fájl csatolása",
+  "send.credits.clear": "Törlés",
+  "send.credits.download_remaining": "Maradék {gib} GiB füzet letöltése (.ndcredits)",
+  "send.credits.save_inplace": "Füzet mentése helyben",
+  "send.credits.saved_inplace": "Mentve",
+  "send.credits.paste_placeholder": "Illessz be ndc1. krediteket vagy .ndcredits füzetet...",
+  "send.credits.parse_error": "Érvénytelen kredittoken vagy füzetformátum.",
+  "send.credits.cost_estimate": "Becsült költség: {credits} kredit ({gib} GiB × {mult}× megőrzés)",
+  "send.credits.cost_insufficient":
+    "Kevés kredit: {required} szükséges ({gib} GiB × {mult}×), {available} van betöltve.",
+  "send.credits.unpinned_conflict":
+    "Két nem rögzített korszak-kulcs nem kombinálható a drop létrehozásakor; verj ki/tölts be azonos korszakú krediteket, vagy rögzíts előbb egy korszakot.",
+  "send.credits.mutual_exclusion_license":
+    "A kreditek és az egyszer használatos licenckódok kizárják egymást.",
+  "send.credits.receipt_remaining": "Maradék egyenleg: {count} kredit ({gib} GiB)",
+  "send.credits.credit_used_title": "Feltöltés leállítva: a kredit már felhasználva (403 CREDIT_USED)",
+  "send.credits.credit_used_body":
+    "Azonnal leállítva másik kredit kipróbálása nélkül. Az automatikus átugrás összekapcsolhatná ezt a dropot egy korábbival. Nyiss új Tor-áramkört az újrapróbálás előtt, vagy távolítsd el alább a felhasznált kreditet.",
+  "send.credits.credit_used_skip_btn": "Felhasznált kredit eltávolítása és folytatás",
 };

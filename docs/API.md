@@ -73,6 +73,12 @@ On error:
 | `403` | `LICENSE_EXPIRED` | License `expires_at` is in the past |
 | `403` | `LICENSE_NOT_YET_VALID` | License `not_before` is in the future |
 | `403` | `LICENSE_USED` | License `id` has already been redeemed |
+| `400` | `EPOCH_UNKNOWN` | Credit references an epoch `kid` not yet pinned on the relay and no valid `epoch_cert` was provided |
+| `400` | `CREDIT_LIMIT_EXCEEDED` | Attaching credits would exceed `NULLDROP_LICENSED_MAX_DROP_BYTES` |
+| `403` | `EPOCH_CERT_INVALID` | `EpochKeyCert` signature, DER SPKI (exact RSA-2048, `e = 65537`), `kid`, expiry, or pinned key check failed |
+| `403` | `CREDIT_INVALID` | Credit token malformed, RSA-PSS-SHA384 signature invalid, or relay has no license pubkey configured |
+| `403` | `CREDIT_EXPIRED` | Credit epoch (`start_of_month(kid) + 90d`) has expired |
+| `403` | `CREDIT_USED` | Credit nullifier has already been spent |
 | `404` | `DROP_NOT_FOUND` | Drop does not exist (including after row deletion; no tombstones) |
 | `404` | `CHUNK_NOT_FOUND` | Chunk index `>= chunk_count` |
 | `409` | `DROP_NOT_READY` | `POST /claim` attempted while drop is not in `ready` state (e.g. `uploading`) |
@@ -159,9 +165,11 @@ On error:
 
 | Method | Path | Rate-limit bucket | Purpose |
 |---|---|---|---|
-| `GET` | `/v1/capabilities` | None | Advertise relay license support and tier limits |
+| `GET` | `/v1/capabilities` | None | Advertise relay license/credit support and tier limits |
+| `GET` | `/v1/credits/epochs` | None | Public list of pinned monthly RSA-2048 epoch keys (RFC 9576 §5.1) |
 | `POST` | `/v1/pow/challenge` | Challenge | Issue single-use PoW challenge |
-| `POST` | `/v1/drops` | Control | Verify/burn PoW and create drop (`uploading`) |
+| `POST` | `/v1/drops` | Control | Verify/burn PoW (and optional license or blind credits) and create drop (`uploading`) |
+| `POST` | `/v1/drops/:id/credits` | Credits | Attach additional blind credits to an `uploading` credit-funded drop (idempotent) |
 | `PUT` | `/v1/drops/:id/chunks/:index` | None | Append contiguous chunk (`?final=true` -> `ready`) |
 | `PUT` | `/v1/drops/:id/chunks` | None | Append contiguous chunk batch (`?start=N&count=M[&final=true]`) |
 | `POST` | `/v1/drops/:id/claim` | Control | Atomically transition `ready -> claimed` |
@@ -209,7 +217,11 @@ no rate limiting.
       "max_batch_chunks": 64,
       "admin_enabled": true,
       "admin_auth_required": false,
-      "payment_enabled": false
+      "payment_enabled": false,
+      "credits_enabled": false,
+      "credit_unit_bytes": 1073741824,
+      "max_credits_per_drop": 200,
+      "credit_ttl_long_multiplier": 2
     },
     "error": null,
     "meta": {}
@@ -222,6 +234,9 @@ no rate limiting.
   `payment_enabled` is `true` only when BOTH `NULLDROP_LICENSE_PUBKEY` and
   `NULLDROP_PAYMENT_URL` are configured; when `true`, `payment_url` is also
   included (omitted when `payment_enabled` is `false`).
+  `credits_enabled` is `true` when `NULLDROP_LICENSE_PUBKEY` is configured.
+  `credit_unit_bytes` is `1073741824` (1 GiB). `credit_ttl_long_multiplier` is
+  `2` (`<= 30d` retention costs 1 credit/GiB; `31–90d` costs 2 credits/GiB).
 
 ### 3.2 `POST /v1/drops`
 Creates a new drop in state `uploading`.
@@ -234,10 +249,24 @@ Creates a new drop in state `uploading`.
       "counter": 12345
     },
     "ttl_secs": 2592000,
-    "license": "ndl1.<payload_b64>.<sig_b64>"
+    "license": "ndl1.<payload_b64>.<sig_b64>",
+    "credits": ["ndc1.<YYYY-MM>.<prepared_msg_b64>.<sig_b64>"],
+    "epoch_cert": "ndec1.<payload_b64>.<sig_b64>"
   }
   ```
-  `ttl_secs` and `license` are optional.
+  `ttl_secs`, `license`, `credits`, and `epoch_cert` are optional.
+  `license` and `credits` are mutually exclusive; supplying both returns
+  `400 BAD_REQUEST`.
+  - When `credits` is present (`1..=16` tokens):
+    - `ttl_multiplier = 2` if effective `ttl_secs > 2592000` (30 days), else `1`.
+    - Requires `credits.len() >= ttl_multiplier` (else `400 BAD_REQUEST`).
+    - All `EpochKeyCert` Ed25519 signatures and `ndc1.` RSA-PSS-SHA384
+      signatures are verified **before** any DB write.
+    - Atomically burns PoW + credit nullifiers (`used_credits`, no `drop_db_key`),
+      records ephemeral `drop_credit_acks(db_key, nullifier)`, and sets
+      `auth_mode = 'credits'`, `credits_attached = credits.len()`,
+      `ttl_multiplier`, and
+      `max_drop_bytes = exact_purb_wire_v2((credits_attached / ttl_multiplier) * 1 GiB, 4096)`.
   - When `license` is present, the relay verifies the Ed25519 signature before
     base64url-decoding or parsing the payload JSON (see §7). Effective per-drop
     `max_drop_bytes = payload.max_drop_bytes`, and effective
@@ -745,3 +774,79 @@ Deletes a drop and its blob immediately by full 64-char hex `db_key`.
 - Missing drop -> `404 DROP_NOT_FOUND`.
 - Log: `event="admin_drop_delete"`, `ts`, `log_id` (first 16 hex of `db_key`),
   `status`.
+
+### 8.7 `DELETE /admin/epochs/:kid`
+Emergency operator reset of a pinned monthly RSA-2048 epoch key (`YYYY-MM`).
+The relay NEVER silently overwrites a pinned epoch key.
+- Response `200 OK`: `{"data":{"deleted":true},"error":null,"meta":{}}`.
+- Missing `kid` -> `404 DROP_NOT_FOUND`.
+
+---
+
+## 9. Blind-Signed Quota Credits (`ndc1.`, v2.7.0+)
+
+### 9.1 Token & Certificate Formats
+- **Credit token (`ndc1.`):**
+  ```text
+  ndc1.<YYYY-MM>.<b64url(64B prepared_msg)>.<b64url(256B sig)>
+  ```
+  Unpadded base64url (`URL_SAFE_NO_PAD`). `prepared_msg` is 64 bytes
+  (`msg_randomizer(32) || msg(32)`) signed with RFC 9474
+  `RSABSSA-SHA384-PSS-Randomized` (RSA-2048, `e = 65537`, `sLen = 48`, strictly
+  `PSS` not `PSSZero`).
+- **Epoch key certificate (`EpochKeyCert`):**
+  ```text
+  ndec1.<payload_b64>.<sig_b64>
+  ```
+  `payload_b64` is unpadded base64url of compact JSON:
+  ```json
+  {
+    "v": 1,
+    "kid": "2027-01",
+    "expires_at": "2027-04-01T00:00:00Z",
+    "rsa_spki_b64": "<unpadded base64url of canonical 294-byte RSA-2048 SPKI DER>"
+  }
+  ```
+  `sig_b64` is the 64-byte Ed25519 signature (`privkey.pem`) over:
+  `b"nulldrop/v1/epoch-cert\0" || b"ndec1." || payload_b64.as_bytes()`.
+  `expires_at` MUST equal `start_of_month_utc(kid) + 90 days` (7,776,000 s).
+  The relay verifies the Ed25519 signature BEFORE decoding/parsing JSON,
+  strictly parses the 294-byte SPKI DER to 270-byte PKCS#1 DER enforcing exact
+  2048-bit odd modulus and `e == 65537`, and pins `(kid, pkcs1_der, spki_sha256,
+  expires_at)` in SQLite `epoch_keys`.
+- **Nullifier:**
+  `hex(SHA-256("nulldrop/v1/credit-nullifier\0" || kid || "\0" || prepared_msg))`
+  stored in `used_credits(nullifier PRIMARY KEY, used_at, expires_at)` with NO
+  `drop_db_key` column.
+
+### 9.2 Relay Credit Endpoints
+- **`GET /v1/credits/epochs`**: Returns pinned epoch keys for public key-tagging
+  auditability (`epochs: [{ kid, spki_sha256, expires_at }]`).
+- **`POST /v1/drops/:id/credits`**: Dedicated rate-limit bucket `Credits`
+  (120/min, 600/h), 16 KiB body cap, 10s read timeout.
+  Request: `{ "credits": ["ndc1...."], "epoch_cert": "ndec1...." }`.
+  Verifies all RSA-PSS signatures before any DB write; requires
+  `state == 'uploading'` and `auth_mode == 'credits'`.
+  If `(db_key, nullifier)` is already present in ephemeral `drop_credit_acks`,
+  the credit is treated as an idempotent lost-ACK retry (`200 OK`, no double
+  counting). Otherwise burns new nullifiers, inserts `drop_credit_acks`, and
+  updates `credits_attached` & `max_drop_bytes` (capped at
+  `NULLDROP_LICENSED_MAX_DROP_BYTES`).
+  Response `200 OK`: `{ "credits_attached": N, "max_drop_bytes": B }`.
+  `drop_credit_acks` rows for `db_key` are purged immediately on `?final=true`
+  (`uploading -> ready`) and on `DELETE`.
+
+### 9.3 Vending Blind-Minting Endpoints (`crates/vending`)
+- **`GET /buy/epochs`**: Returns active signed `EpochKeyCert` entries
+  (`Cache-Control: no-store`):
+  `{ "epochs": [{ "kid", "expires_at", "rsa_spki_b64", "spki_sha256", "cert" }] }`.
+- **`POST /buy/orders/:invoice_id/mint`**:
+  Requires `Authorization: Bearer <claim_secret>`, 256 KiB body cap, 10s read
+  timeout, rate-limited.
+  Request: `{ "kid": "YYYY-MM", "blinded_messages": ["<b64url 256B>", ...] }`.
+  Requires `status == 'paid'` and `blinded_messages.len() == order.units`.
+  Explicitly rejects all-zero, value `1`, `>= n`, and in-batch duplicate
+  `blinded_messages` before signing. Enforces atomic `blinded_req_hash`
+  idempotency: identical retry returns cached `200 OK` blind signatures;
+  mutated payload returns `409 ALREADY_MINTED`.
+  Response `200 OK`: `{ "kid", "epoch_cert", "blind_signatures": ["<b64url 256B>", ...] }`.

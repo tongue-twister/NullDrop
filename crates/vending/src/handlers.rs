@@ -22,14 +22,17 @@ use time::format_description::well_known::Rfc3339;
 use time::{Duration as TimeDuration, OffsetDateTime};
 use zeroize::Zeroizing;
 
-use crate::config::{PaymentTier, VendingConfig};
+use crate::config::{PaymentTier, VendingConfig, MAX_TIER_CREDITS};
+use crate::epochs::{EpochError, EpochManager, EpochPublicView, RSA_2048_MODULUS_BYTES};
 use crate::provider::{PaymentProvider, ProviderError};
 use crate::ratelimit::{VendingBucket, VendingRateLimiter};
 use crate::store::{
-    hash_claim_secret, NewOrder, OrderMeta, SettleOutcome, StoreError, VendingStore,
+    hash_claim_secret, hash_mint_request, MintReservation, NewOrder, OrderMeta, SettleOutcome,
+    StoreError, VendingStore,
 };
 
 const MAX_BODY_BYTES: usize = 64 * 1024; // 64 KiB
+const MAX_MINT_BODY_BYTES: usize = 256 * 1024; // 256 KiB
 const MAX_FORM_BODY_BYTES: usize = 4 * 1024; // 4 KiB
 const BODY_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const CLAIM_SECRET_BYTES: usize = 32;
@@ -40,6 +43,7 @@ pub struct VendingState {
     pub store: VendingStore,
     pub provider: Arc<dyn PaymentProvider>,
     pub privkey_der: Arc<Zeroizing<Vec<u8>>>,
+    pub epochs: EpochManager,
     pub rate_limiter: VendingRateLimiter,
 }
 
@@ -175,9 +179,11 @@ pub fn build_router(state: VendingState) -> Router {
         .route("/buy/", get(get_buy_landing))
         .route("/buy/styles.css", get(get_styles_css))
         .route("/buy/tiers", get(get_tiers))
+        .route("/buy/epochs", get(get_epochs))
         .route("/buy/checkout", post(post_checkout))
         .route("/buy/checkout-form", post(post_checkout_form))
-        .route("/buy/orders/:invoice_id", get(get_order));
+        .route("/buy/orders/:invoice_id", get(get_order))
+        .route("/buy/orders/:invoice_id/mint", post(post_mint_order));
 
     if state.provider.is_demo() {
         router = router
@@ -226,7 +232,7 @@ fn format_price_display(price_cents: u64, currency: &str) -> String {
 fn format_size_display(bytes: u64) -> String {
     const GIB: u64 = 1024 * 1024 * 1024;
     const MIB: u64 = 1024 * 1024;
-    if bytes >= GIB && bytes % GIB == 0 {
+    if bytes >= GIB && bytes.is_multiple_of(GIB) {
         format!("{} GiB", bytes / GIB)
     } else if bytes >= GIB {
         format!("{:.1} GiB", bytes as f64 / GIB as f64)
@@ -590,6 +596,7 @@ struct CreatedOrderInfo {
 async fn create_order_for_tier(
     state: &VendingState,
     tier: &PaymentTier,
+    fulfillment_mode: &str,
     now: i64,
 ) -> Result<CreatedOrderInfo, Response> {
     let mut claim_secret_bytes = Zeroizing::new([0u8; CLAIM_SECRET_BYTES]);
@@ -640,6 +647,8 @@ async fn create_order_for_tier(
     let new_order = NewOrder {
         invoice_id: created.invoice_id.clone(),
         tier: tier.id.clone(),
+        units: tier.credits,
+        fulfillment_mode: fulfillment_mode.to_string(),
         max_drop_bytes: tier.max_drop_bytes,
         max_ttl_secs: tier.max_ttl_secs,
         valid_days: tier.valid_days,
@@ -746,7 +755,7 @@ async fn post_checkout_form(
         );
     };
 
-    let created = match create_order_for_tier(&state, &tier, now).await {
+    let created = match create_order_for_tier(&state, &tier, "license", now).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -785,6 +794,8 @@ async fn get_tiers(State(state): State<VendingState>) -> Response {
 #[derive(Deserialize)]
 struct CheckoutRequest {
     tier: String,
+    #[serde(default)]
+    mode: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -860,7 +871,19 @@ async fn post_checkout(
         );
     };
 
-    let created = match create_order_for_tier(&state, &tier, now).await {
+    let fulfillment_mode = match req.mode.as_deref().map(str::trim) {
+        None | Some("") | Some("credits") => "credits",
+        Some("license") => "license",
+        Some(_) => {
+            return err_json(
+                StatusCode::BAD_REQUEST,
+                "BAD_REQUEST",
+                "mode must be 'credits' or 'license'",
+            );
+        }
+    };
+
+    let created = match create_order_for_tier(&state, &tier, fulfillment_mode, now).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -973,9 +996,300 @@ async fn post_btcpay_webhook(
 }
 
 #[derive(Serialize)]
+struct EpochsResponse {
+    epochs: Vec<EpochPublicView>,
+}
+
+async fn get_epochs(State(state): State<VendingState>) -> Response {
+    let now = now_unix();
+    let epochs_mgr = state.epochs.clone();
+    match tokio::task::spawn_blocking(move || epochs_mgr.active_epochs(now)).await {
+        Ok(Ok(epochs)) => ok_json(EpochsResponse { epochs }),
+        _ => err_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL_ERROR",
+            "failed to load active epochs",
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+struct MintRequest {
+    kid: String,
+    blinded_messages: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct MintResponse {
+    kid: String,
+    epoch_cert: String,
+    blind_signatures: Vec<String>,
+}
+
+async fn post_mint_order(
+    State(state): State<VendingState>,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
+    headers: HeaderMap,
+    Path(invoice_id): Path<String>,
+    body: Body,
+) -> Response {
+    let now = now_unix();
+    let peer_ip = extract_peer_ip(&headers, connect_info.as_ref(), state.config.trust_proxy);
+    if let Err(retry_after) = state.rate_limiter.check(VendingBucket::Mint, peer_ip, now) {
+        let mut resp = err_json(
+            StatusCode::TOO_MANY_REQUESTS,
+            "RATE_LIMITED",
+            "too many mint requests; try again shortly",
+        );
+        if let Ok(val) = HeaderValue::from_str(&retry_after.to_string()) {
+            resp.headers_mut().insert(header::RETRY_AFTER, val);
+        }
+        return resp;
+    }
+
+    if invoice_id.is_empty() || invoice_id.len() > 128 {
+        return err_json(StatusCode::NOT_FOUND, "ORDER_NOT_FOUND", "order not found");
+    }
+
+    let Some(auth) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return err_json(StatusCode::NOT_FOUND, "ORDER_NOT_FOUND", "order not found");
+    };
+    let Some(token) = auth.strip_prefix("Bearer ") else {
+        return err_json(StatusCode::NOT_FOUND, "ORDER_NOT_FOUND", "order not found");
+    };
+    let secret_bytes = match URL_SAFE_NO_PAD.decode(token.trim()) {
+        Ok(b) if b.len() == CLAIM_SECRET_BYTES => Zeroizing::new(b),
+        _ => {
+            return err_json(StatusCode::NOT_FOUND, "ORDER_NOT_FOUND", "order not found");
+        }
+    };
+
+    // Authenticate invoice_id + claim_secret BEFORE buffering the 256 KiB body or running RSA validation.
+    match state
+        .store
+        .verify_claim_auth(&invoice_id, &secret_bytes, now)
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            return err_json(StatusCode::NOT_FOUND, "ORDER_NOT_FOUND", "order not found");
+        }
+        Err(_) => {
+            return err_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL_ERROR",
+                "failed to verify order authentication",
+            );
+        }
+    }
+
+    let raw_bytes = match tokio::time::timeout(
+        BODY_READ_TIMEOUT,
+        axum::body::to_bytes(body, MAX_MINT_BODY_BYTES),
+    )
+    .await
+    {
+        Ok(Ok(b)) => b,
+        Ok(Err(_)) => {
+            return err_json(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "PAYLOAD_TOO_LARGE",
+                "mint request body exceeds 256 KiB limit",
+            );
+        }
+        Err(_) => {
+            return err_json(
+                StatusCode::REQUEST_TIMEOUT,
+                "REQUEST_TIMEOUT",
+                "request body read timed out",
+            );
+        }
+    };
+
+    let req: MintRequest = match serde_json::from_slice(&raw_bytes) {
+        Ok(r) => r,
+        Err(_) => {
+            return err_json(
+                StatusCode::BAD_REQUEST,
+                "BAD_REQUEST",
+                "invalid JSON mint request",
+            );
+        }
+    };
+
+    if req.blinded_messages.is_empty() || req.blinded_messages.len() > MAX_TIER_CREDITS as usize {
+        return err_json(
+            StatusCode::BAD_REQUEST,
+            "BAD_REQUEST",
+            "blinded_messages count out of range",
+        );
+    }
+
+    let mut decoded_msgs: Vec<Vec<u8>> = Vec::with_capacity(req.blinded_messages.len());
+    for b64 in &req.blinded_messages {
+        match URL_SAFE_NO_PAD.decode(b64.as_bytes()) {
+            Ok(bytes) if bytes.len() == RSA_2048_MODULUS_BYTES => decoded_msgs.push(bytes),
+            _ => {
+                return err_json(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_BLINDED_MESSAGE",
+                    "each blinded_message must be unpadded base64url encoding of 256 bytes",
+                );
+            }
+        }
+    }
+
+    // Validate epoch existence and reject 0, 1, >= n, and duplicates BEFORE reserving/signing.
+    // Run in spawn_blocking because month-rollover keygen/disk I/O can occur inside EpochManager.
+    let kid = req.kid.trim().to_string();
+    let epochs_for_val = state.epochs.clone();
+    let kid_for_val = kid.clone();
+    let msgs_for_val = decoded_msgs.clone();
+    let val_res = tokio::task::spawn_blocking(move || {
+        epochs_for_val.validate_blinded_batch(&kid_for_val, &msgs_for_val, now)
+    })
+    .await;
+    match val_res {
+        Ok(Ok(())) => {}
+        Ok(Err(EpochError::InvalidKid(_) | EpochError::UnknownEpoch(_))) => {
+            return err_json(
+                StatusCode::BAD_REQUEST,
+                "UNKNOWN_EPOCH",
+                "requested epoch kid is unknown or expired",
+            );
+        }
+        Ok(Err(EpochError::InvalidBlindedMessage(msg))) => {
+            return err_json(StatusCode::BAD_REQUEST, "INVALID_BLINDED_MESSAGE", msg);
+        }
+        _ => {
+            return err_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL_ERROR",
+                "epoch validation failed",
+            );
+        }
+    }
+
+    let req_hash = hash_mint_request(&kid, &decoded_msgs);
+    let reservation = match state.store.reserve_mint(
+        &invoice_id,
+        &secret_bytes,
+        &kid,
+        &req_hash,
+        decoded_msgs.len(),
+        now,
+    ) {
+        Ok(r) => r,
+        Err(_) => {
+            return err_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL_ERROR",
+                "failed to check order mint state",
+            );
+        }
+    };
+
+    match reservation {
+        MintReservation::NotFound => {
+            err_json(StatusCode::NOT_FOUND, "ORDER_NOT_FOUND", "order not found")
+        }
+        MintReservation::NotPaid => err_json(
+            StatusCode::CONFLICT,
+            "ORDER_NOT_PAID",
+            "order has not been settled yet",
+        ),
+        MintReservation::CountMismatch { expected } => err_json(
+            StatusCode::BAD_REQUEST,
+            "INVALID_COUNT",
+            format!("expected {expected} blinded messages for this order"),
+        ),
+        MintReservation::AlreadyMinted => err_json(
+            StatusCode::CONFLICT,
+            "ALREADY_MINTED",
+            "order has already been minted with different blinded messages",
+        ),
+        MintReservation::Cached {
+            kid: cached_kid,
+            blind_signatures,
+        } => {
+            let epochs_for_cert = state.epochs.clone();
+            let cached_kid_for_cert = cached_kid.clone();
+            let epoch_cert = match tokio::task::spawn_blocking(move || {
+                epochs_for_cert.get_epoch_cert(&cached_kid_for_cert, now)
+            })
+            .await
+            {
+                Ok(Ok(cert)) => cert,
+                _ => {
+                    return err_json(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "INTERNAL_ERROR",
+                        "failed to load epoch certificate",
+                    );
+                }
+            };
+            ok_json(MintResponse {
+                kid: cached_kid,
+                epoch_cert,
+                blind_signatures,
+            })
+        }
+        MintReservation::Reserved => {
+            let epochs_mgr = state.epochs.clone();
+            let kid_for_sign = kid.clone();
+            let sign_result = tokio::task::spawn_blocking(move || {
+                epochs_mgr.blind_sign_batch(&kid_for_sign, &decoded_msgs, now)
+            })
+            .await;
+
+            let (epoch_cert, raw_sigs) = match sign_result {
+                Ok(Ok(res)) => res,
+                Ok(Err(EpochError::InvalidBlindedMessage(msg))) => {
+                    let _ = state.store.abort_mint(&invoice_id, &req_hash);
+                    return err_json(StatusCode::BAD_REQUEST, "INVALID_BLINDED_MESSAGE", msg);
+                }
+                _ => {
+                    let _ = state.store.abort_mint(&invoice_id, &req_hash);
+                    return err_json(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "INTERNAL_ERROR",
+                        "blind signing failed",
+                    );
+                }
+            };
+
+            let blind_signatures: Vec<String> =
+                raw_sigs.iter().map(|s| URL_SAFE_NO_PAD.encode(s)).collect();
+
+            if state
+                .store
+                .complete_mint(&invoice_id, &req_hash, &kid, &blind_signatures)
+                .is_err()
+            {
+                return err_json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "INTERNAL_ERROR",
+                    "failed to persist minted blind signatures",
+                );
+            }
+
+            tracing::info!(kid = %kid, units = blind_signatures.len(), "blind quota credits minted");
+            ok_json(MintResponse {
+                kid,
+                epoch_cert,
+                blind_signatures,
+            })
+        }
+    }
+}
+
+#[derive(Serialize)]
 struct OrderStatusResponse {
     invoice_id: String,
     tier: String,
+    units: u32,
     status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     license_blob: Option<String>,
@@ -1030,6 +1344,7 @@ async fn get_order(
         Ok(Some(order)) => ok_json(OrderStatusResponse {
             invoice_id: order.invoice_id,
             tier: order.tier,
+            units: order.units,
             status: order.status,
             license_blob: order.license_blob.map(|z| (*z).clone()),
             expires_at: format_rfc3339(order.expires_at),

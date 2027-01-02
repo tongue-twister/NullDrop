@@ -1860,6 +1860,134 @@ a:hover {
   flex-wrap: wrap;
 }
 
+/* Blind quota credits & .ndcredits passbook (v2.7.0, Paper Manifest) */
+.credits-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.credits-section__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.credits-section__header-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.credits-balance-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.credits-balance-badge--active {
+  border-color: var(--ok);
+  background: var(--ok-tint);
+  color: var(--ok);
+}
+
+.credits-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.credits-paste-input {
+  width: 100%;
+  resize: vertical;
+  min-height: 56px;
+}
+
+.credits-parse-error {
+  margin: 0;
+  font-size: 13px;
+  color: var(--accent);
+}
+
+.credits-cost-estimate {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.credits-cost-estimate--insufficient {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.credit-used-warning {
+  margin-top: 20px;
+  padding: 16px;
+  border: 1px solid var(--accent);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--accent-tint);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.credit-used-warning__title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.credit-used-warning__body {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.credit-used-warning__actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.receipt-credits-banner {
+  margin-top: 16px;
+  padding: 14px;
+  border: 1px solid var(--rule-strong);
+  border-left: 3px solid var(--ok);
+  border-radius: var(--radius);
+  background: var(--ok-tint);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.receipt-credits-banner__text {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.receipt-credits-banner__actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 /* Responsive (down to 320px without horizontal overflow) */
 @media (max-width: 600px) {
   .payment-tiers-grid {

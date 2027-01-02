@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -13,6 +14,7 @@ let tmpDir;
 let urlMod;
 let shaMod;
 let apiMod;
+let blindRsaMod;
 let mainMod;
 let cryptoMod;
 let wasmPkgMod;
@@ -26,6 +28,7 @@ before(async () => {
   const urlOut = join(tmpDir, "url.mjs");
   const shaOut = join(tmpDir, "sha256.mjs");
   const apiOut = join(tmpDir, "api.mjs");
+  const blindRsaOut = join(tmpDir, "blind_rsa.mjs");
   const mainOut = join(tmpDir, "main.mjs");
   const cryptoOut = join(tmpDir, "crypto.mjs");
   const i18nOut = join(tmpDir, "i18n.mjs");
@@ -51,6 +54,14 @@ before(async () => {
   await build({
     entryPoints: [resolve(webRoot, "src", "api.ts")],
     outfile: apiOut,
+    bundle: true,
+    format: "esm",
+    target: "es2022",
+  });
+
+  await build({
+    entryPoints: [resolve(webRoot, "src", "blind_rsa.ts")],
+    outfile: blindRsaOut,
     bundle: true,
     format: "esm",
     target: "es2022",
@@ -129,6 +140,7 @@ before(async () => {
   urlMod = await import(pathToFileURL(urlOut).href);
   shaMod = await import(pathToFileURL(shaOut).href);
   apiMod = await import(pathToFileURL(apiOut).href);
+  blindRsaMod = await import(pathToFileURL(blindRsaOut).href);
   mainMod = await import(pathToFileURL(mainOut).href);
   cryptoMod = await import(pathToFileURL(cryptoOut).href);
   wasmPkgMod = await import(
@@ -537,6 +549,10 @@ describe("GB-scale API helpers (v1.5.0)", () => {
     const origHistory = globalThis.history;
     const origWorker = globalThis.Worker;
     const origFetch = globalThis.fetch;
+    const origNavigatorDesc = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "navigator"
+    );
 
     const key = new Uint8Array(32);
     for (let i = 0; i < 32; i++) key[i] = (i + 1) & 0xff;
@@ -544,6 +560,10 @@ describe("GB-scale API helpers (v1.5.0)", () => {
     const keyFrag = urlMod.base64UrlEncode(key);
 
     let fetchCalled = false;
+    Object.defineProperty(globalThis, "navigator", {
+      value: { language: "en-US" },
+      configurable: true,
+    });
     globalThis.window = {
       showSaveFilePicker: async () => {
         throw new DOMException("aborted", "AbortError");
@@ -608,6 +628,11 @@ describe("GB-scale API helpers (v1.5.0)", () => {
       globalThis.history = origHistory;
       globalThis.Worker = origWorker;
       globalThis.fetch = origFetch;
+      if (origNavigatorDesc) {
+        Object.defineProperty(globalThis, "navigator", origNavigatorDesc);
+      } else {
+        delete globalThis.navigator;
+      }
     }
   });
 });
@@ -1997,5 +2022,366 @@ describe("Integrated payments & license vending helpers (v2.6.0)", () => {
     assert.equal(mainMod.formatTierPrice(500, "USD"), "$5");
     assert.equal(mainMod.formatTierPrice(200, "GBP"), "£2");
     assert.equal(mainMod.formatTierPrice(1000, "CHF"), "10 CHF");
+  });
+});
+
+describe("Phase 25B RFC 9474 Blind-RSA, .ndcredits passbook, and quota math (v2.7.0)", () => {
+  function b64UrlToBigInt(b64u) {
+    const bytes = urlMod.base64UrlDecode(b64u);
+    assert.ok(bytes, "valid base64url JWK integer");
+    return blindRsaMod.bytesToBigInt(bytes);
+  }
+
+  function makeTestRsa2048() {
+    const { publicKey, privateKey } = generateKeyPairSync("rsa", {
+      modulusLength: 2048,
+      publicExponent: 65537,
+    });
+    const spkiDer = new Uint8Array(
+      publicKey.export({ type: "spki", format: "der" })
+    );
+    const jwk = privateKey.export({ format: "jwk" });
+    return {
+      spkiDer,
+      spkiB64: urlMod.base64UrlEncode(spkiDer),
+      n: b64UrlToBigInt(jwk.n),
+      d: b64UrlToBigInt(jwk.d),
+    };
+  }
+
+  it("parseRsa2048SpkiDer / parseRsa2048SpkiB64 accepts canonical 294 B SPKI DER and rejects 3072-bit, even modulus, short modulus, and e != 65537", () => {
+    const kp = makeTestRsa2048();
+    assert.equal(kp.spkiDer.length, 294);
+
+    const parsed = blindRsaMod.parseRsa2048SpkiDer(kp.spkiDer);
+    assert.equal(parsed.n, kp.n);
+    assert.equal(parsed.e, 65537n);
+
+    const parsedB64 = blindRsaMod.parseRsa2048SpkiB64(kp.spkiB64);
+    assert.equal(parsedB64.n, kp.n);
+
+    // Reject 3072-bit RSA SPKI DER
+    const kp3072 = generateKeyPairSync("rsa", {
+      modulusLength: 3072,
+      publicExponent: 65537,
+    });
+    const spki3072 = new Uint8Array(
+      kp3072.publicKey.export({ type: "spki", format: "der" })
+    );
+    assert.throws(() => blindRsaMod.parseRsa2048SpkiDer(spki3072), /294 bytes/);
+
+    // Reject even modulus
+    const evenMod = new Uint8Array(kp.spkiDer);
+    evenMod[24 + 9 + 255] &= 0xfe;
+    assert.throws(() => blindRsaMod.parseRsa2048SpkiDer(evenMod), /odd/);
+
+    // Reject < 2048-bit modulus (MSB cleared)
+    const shortMod = new Uint8Array(kp.spkiDer);
+    shortMod[24 + 9] &= 0x7f;
+    assert.throws(
+      () => blindRsaMod.parseRsa2048SpkiDer(shortMod),
+      /exact 2048 bits/
+    );
+
+    // Reject e != 65537 (both mutated byte and real e=17 SPKI)
+    const badExp = new Uint8Array(kp.spkiDer);
+    badExp[293] = 0x03;
+    assert.throws(() => blindRsaMod.parseRsa2048SpkiDer(badExp), /65537/);
+
+    const kpExp17 = generateKeyPairSync("rsa", {
+      modulusLength: 2048,
+      publicExponent: 17,
+    });
+    const spkiExp17 = new Uint8Array(
+      kpExp17.publicKey.export({ type: "spki", format: "der" })
+    );
+    assert.throws(() => blindRsaMod.parseRsa2048SpkiDer(spkiExp17));
+  });
+
+  it("RFC 9474 RSABSSA-SHA384-PSS-Randomized round-trip: blindMessage -> raw RSA sign -> unblindAndVerify (plus negative tamper/wrong-key checks)", async () => {
+    const kp = makeTestRsa2048();
+    const otherKp = makeTestRsa2048();
+
+    const state = await blindRsaMod.blindMessage(kp.spkiDer);
+    assert.equal(state.preparedMsg.length, 64);
+    assert.equal(state.blindedMsg.length, 256);
+    assert.equal(state.rInv.length, 256);
+
+    // Raw RSA textbook sign oracle: z = blinded^d mod n
+    const blindedInt = blindRsaMod.bytesToBigInt(state.blindedMsg);
+    assert.ok(blindedInt > 1n && blindedInt < kp.n);
+    const zInt = blindRsaMod.modPow(blindedInt, kp.d, kp.n);
+    const blindSig = blindRsaMod.bigIntToBytes(zInt, 256);
+
+    const sig = await blindRsaMod.unblindAndVerify(
+      kp.spkiDer,
+      state.preparedMsg,
+      state.rInv,
+      blindSig
+    );
+    assert.equal(sig.length, 256);
+
+    // Token format round-trip (442 chars)
+    const token = blindRsaMod.formatCreditToken(
+      "2027-01",
+      state.preparedMsg,
+      sig
+    );
+    assert.equal(token.length, 442);
+    const parsedTok = blindRsaMod.parseCreditToken(token);
+    assert.equal(parsedTok.kid, "2027-01");
+    assert.deepEqual(parsedTok.preparedMsg, state.preparedMsg);
+    assert.deepEqual(parsedTok.sig, sig);
+
+    // Negative: tampered blind signature
+    const tamperedSig = new Uint8Array(blindSig);
+    tamperedSig[0] ^= 0x01;
+    await assert.rejects(() =>
+      blindRsaMod.unblindAndVerify(
+        kp.spkiDer,
+        state.preparedMsg,
+        state.rInv,
+        tamperedSig
+      )
+    );
+
+    // Negative: tampered preparedMsg
+    const tamperedMsg = new Uint8Array(state.preparedMsg);
+    tamperedMsg[63] ^= 0x80;
+    await assert.rejects(() =>
+      blindRsaMod.unblindAndVerify(
+        kp.spkiDer,
+        tamperedMsg,
+        state.rInv,
+        blindSig
+      )
+    );
+
+    // Negative: wrong public key
+    await assert.rejects(() =>
+      blindRsaMod.unblindAndVerify(
+        otherKp.spkiDer,
+        state.preparedMsg,
+        state.rInv,
+        blindSig
+      )
+    );
+
+    // Negative: blind signature >= n
+    const nBytes = blindRsaMod.bigIntToBytes(kp.n, 256);
+    await assert.rejects(
+      () =>
+        blindRsaMod.unblindAndVerify(
+          kp.spkiDer,
+          state.preparedMsg,
+          state.rInv,
+          nBytes
+        ),
+      /modulus/
+    );
+  });
+
+  it("ndc1. token and .ndcredits passbook parse/format handle epoch_cert comments and deduplication", () => {
+    const makeFakeTok = (kid, fill) => {
+      const msg = new Uint8Array(64).fill(fill);
+      const sig = new Uint8Array(256).fill(fill ^ 0x5a);
+      return blindRsaMod.formatCreditToken(kid, msg, sig);
+    };
+    const makeFakeCert = (kid) => {
+      const payload = urlMod.base64UrlEncode(
+        new TextEncoder().encode(JSON.stringify({ v: 1, kid }))
+      );
+      const sig = urlMod.base64UrlEncode(new Uint8Array(64).fill(0x33));
+      return `ndec1.${payload}.${sig}`;
+    };
+
+    const t1 = makeFakeTok("2027-01", 0x11);
+    const t2 = makeFakeTok("2027-01", 0x22);
+    const t3 = makeFakeTok("2027-02", 0x33);
+    const cert1 = makeFakeCert("2027-01");
+    const cert2 = makeFakeCert("2027-02");
+
+    assert.equal(t1.length, 442);
+    assert.throws(() => blindRsaMod.parseCreditToken(`${t1}=`));
+    assert.throws(() => blindRsaMod.parseCreditToken(t1.replace("ndc1.", "ndc2.")));
+    assert.throws(() => blindRsaMod.parseCreditToken(t1.slice(0, -1)));
+
+    const rawPassbook = [
+      "# NullDrop Quota Credits",
+      "",
+      `# epoch_cert:2027-01:${cert1}`,
+      `# epoch_cert:2027-02:${cert2}`,
+      t1,
+      "# comment ignored",
+      t1, // duplicate should be deduplicated
+      t3,
+      t2,
+      "",
+    ].join("\n");
+
+    const pb = blindRsaMod.parsePassbook(rawPassbook);
+    assert.deepEqual(pb.credits, [t1, t3, t2]);
+    assert.equal(pb.epochCerts["2027-01"], cert1);
+    assert.equal(pb.epochCerts["2027-02"], cert2);
+
+    // Format with only 2027-02 remaining omits unused 2027-01 epoch_cert
+    const formatted = blindRsaMod.formatPassbook([t3], pb.epochCerts);
+    assert.ok(formatted.includes(`# epoch_cert:2027-02:${cert2}`));
+    assert.equal(formatted.includes("epoch_cert:2027-01:"), false);
+    assert.ok(formatted.includes(t3));
+  });
+
+  it("crossCheckEpochKeys validates matching keys and rejects key-tagging mismatch", async () => {
+    const kp = makeTestRsa2048();
+    const spkiSha256 = createHash("sha256").update(kp.spkiDer).digest("hex");
+    const certPayload = urlMod.base64UrlEncode(
+      new TextEncoder().encode(
+        JSON.stringify({
+          v: 1,
+          kid: "2027-01",
+          expires_at: "2027-04-01T00:00:00Z",
+          rsa_spki_b64: kp.spkiB64,
+        })
+      )
+    );
+    const cert = `ndec1.${certPayload}.${urlMod.base64UrlEncode(new Uint8Array(64).fill(0x77))}`;
+
+    const vendingEpoch = {
+      kid: "2027-01",
+      expires_at: "2027-04-01T00:00:00Z",
+      rsa_spki_b64: kp.spkiB64,
+      spki_sha256: spkiSha256,
+      cert,
+    };
+
+    const okUnpinned = await blindRsaMod.crossCheckEpochKeys(vendingEpoch, []);
+    assert.equal(okUnpinned.spkiSha256, spkiSha256);
+
+    const okPinned = await blindRsaMod.crossCheckEpochKeys(vendingEpoch, [
+      { kid: "2027-01", spki_sha256: spkiSha256 },
+    ]);
+    assert.equal(okPinned.kid, "2027-01");
+
+    await assert.rejects(
+      () =>
+        blindRsaMod.crossCheckEpochKeys(vendingEpoch, [
+          { kid: "2027-01", spki_sha256: "00".repeat(32) },
+        ]),
+      /key-tagging/
+    );
+  });
+
+  it("creditsRequired (1x <= 30d vs 2x 31-90d), exactPurbWireV2, checkSufficientBalance, and selectCreditBatches", () => {
+    const GIB = 1_073_741_824;
+    const wire1GiB = blindRsaMod.exactPurbWireV2(GIB);
+    assert.equal(wire1GiB, 1_082_130_432);
+    assert.equal(blindRsaMod.exactPurbWireV2(5 * GIB), 5_402_263_552);
+
+    assert.equal(blindRsaMod.creditsRequired(wire1GiB, undefined), 1);
+    assert.equal(blindRsaMod.creditsRequired(wire1GiB, 30 * 86_400), 1);
+    assert.equal(blindRsaMod.creditsRequired(wire1GiB, 30 * 86_400 + 1), 2);
+    assert.equal(blindRsaMod.creditsRequired(wire1GiB, 90 * 86_400), 2);
+
+    // 1 byte past 1 GiB PURB capacity requires 2 units
+    assert.equal(blindRsaMod.creditsRequired(wire1GiB + 1, 7 * 86_400), 2);
+    assert.equal(blindRsaMod.creditsRequired(wire1GiB + 1, 90 * 86_400), 4);
+
+    assert.equal(blindRsaMod.maxGibForDrop(200, 2), 100);
+    assert.deepEqual(
+      blindRsaMod.checkSufficientBalance(3, wire1GiB + 1, 90 * 86_400),
+      { ok: false, required: 4, available: 3 }
+    );
+    assert.deepEqual(
+      blindRsaMod.checkSufficientBalance(4, wire1GiB + 1, 90 * 86_400),
+      { ok: true, required: 4, available: 4 }
+    );
+
+    const mkTok = (kid, i) =>
+      blindRsaMod.formatCreditToken(
+        kid,
+        new Uint8Array(64).fill(i),
+        new Uint8Array(256).fill(i + 1)
+      );
+    const certs = {
+      "2027-01": `ndec1.${urlMod.base64UrlEncode(new Uint8Array(10).fill(1))}.${urlMod.base64UrlEncode(new Uint8Array(64).fill(2))}`,
+      "2027-02": `ndec1.${urlMod.base64UrlEncode(new Uint8Array(10).fill(3))}.${urlMod.base64UrlEncode(new Uint8Array(64).fill(4))}`,
+    };
+    const tokensEpochA = Array.from({ length: 18 }, (_, i) =>
+      mkTok("2027-01", i + 1)
+    );
+    const tokensEpochB = [mkTok("2027-02", 99)];
+
+    // Single initial request rejects combining 2 unpinned kids
+    assert.throws(
+      () =>
+        blindRsaMod.selectCreditBatches(
+          [tokensEpochA[0], tokensEpochB[0]],
+          certs,
+          new Set(),
+          2,
+          { singleRequest: true }
+        ),
+      /Cannot combine two unpinned epoch keys/
+    );
+
+    // Multi-batch splits > 16 per request and separates unpinned kids
+    const batches = blindRsaMod.selectCreditBatches(
+      [...tokensEpochA, ...tokensEpochB],
+      certs,
+      new Set(),
+      19
+    );
+    assert.equal(batches.length, 3);
+    assert.equal(batches[0].credits.length, 16);
+    assert.equal(batches[1].credits.length, 2);
+    assert.equal(batches[2].credits.length, 1);
+    assert.equal(batches[0].unpinnedKid, "2027-01");
+    assert.equal(batches[2].unpinnedKid, "2027-02");
+  });
+
+  it("mapErrorToUx maps CREDIT_USED and EPOCH_* error codes with non-probing guidance", () => {
+    const creditUsedUx = apiMod.mapErrorToUx(
+      new apiMod.RelayHttpError(403, "CREDIT_USED", "already spent"),
+      "send"
+    );
+    assert.equal(creditUsedUx.code, "403");
+    assert.ok(creditUsedUx.detail.toLowerCase().includes("auto-skipping"));
+    assert.ok(creditUsedUx.detail.includes("Tor"));
+
+    for (const [code, status] of [
+      ["CREDIT_INVALID", 403],
+      ["CREDIT_EXPIRED", 403],
+      ["CREDIT_LIMIT_EXCEEDED", 400],
+      ["EPOCH_UNKNOWN", 400],
+      ["EPOCH_CERT_INVALID", 403],
+      ["INSUFFICIENT_CREDITS", 402],
+    ]) {
+      const ux = apiMod.mapErrorToUx(
+        new apiMod.RelayHttpError(status, code, ""),
+        "send"
+      );
+      assert.equal(ux.code, String(status));
+      assert.ok(ux.title.length > 0 && ux.detail.length > 0);
+    }
+  });
+
+  it("choosePreferredEpoch prefers current UTC month M over [M-2, M-1, M, M+1]", () => {
+    const now = new Date("2027-03-15T12:00:00Z");
+    const epochs = [
+      { kid: "2027-01" },
+      { kid: "2027-02" },
+      { kid: "2027-03" },
+      { kid: "2027-04" },
+    ];
+    assert.equal(blindRsaMod.choosePreferredEpoch(epochs, now)?.kid, "2027-03");
+    assert.equal(
+      blindRsaMod.choosePreferredEpoch([{ kid: "2027-01" }, { kid: "2027-04" }], now)?.kid,
+      "2027-04"
+    );
+    assert.equal(
+      blindRsaMod.choosePreferredEpoch([{ kid: "2027-01" }, { kid: "2027-02" }], now)?.kid,
+      "2027-02"
+    );
+    assert.equal(blindRsaMod.choosePreferredEpoch([], now), null);
   });
 });

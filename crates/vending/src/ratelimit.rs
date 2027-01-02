@@ -14,6 +14,7 @@ const WINDOW_SECS: i64 = 60;
 pub enum VendingBucket {
     Checkout,
     Poll,
+    Mint,
 }
 
 impl VendingBucket {
@@ -21,6 +22,7 @@ impl VendingBucket {
         match self {
             VendingBucket::Checkout => 15,
             VendingBucket::Poll => 180,
+            VendingBucket::Mint => 30,
         }
     }
 }

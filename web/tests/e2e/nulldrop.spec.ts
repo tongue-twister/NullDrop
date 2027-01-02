@@ -1,6 +1,11 @@
 import { expect, test } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
-import { createHash } from "node:crypto";
+import {
+  constants as cryptoConstants,
+  createHash,
+  generateKeyPairSync,
+  verify as cryptoVerify,
+} from "node:crypto";
 import {
   existsSync,
   mkdtempSync,
@@ -2070,6 +2075,1042 @@ test("v2.6.0 payment modal, smart upgrade banner, #buy-claim strip, and license 
   expect(storage.localStorageLen).toBe(0);
   expect(storage.sessionStorageLen).toBe(0);
   expect(storage.cookie).toBe("");
+
+  await ctx.close();
+});
+
+function createBlindCreditTestOracle(kid = "2027-01") {
+  const { publicKey, privateKey } = generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    publicExponent: 65537,
+  });
+  const spkiDer = new Uint8Array(
+    publicKey.export({ type: "spki", format: "der" })
+  );
+  const spkiB64 = Buffer.from(spkiDer).toString("base64url");
+  const spkiSha256 = createHash("sha256").update(spkiDer).digest("hex");
+  const jwk = privateKey.export({ format: "jwk" });
+
+  const b64uToBigInt = (s: string): bigint => {
+    const buf = Buffer.from(s, "base64url");
+    let v = 0n;
+    for (const b of buf) v = (v << 8n) | BigInt(b);
+    return v;
+  };
+  const bigIntToBytes = (val: bigint, len: number): Buffer => {
+    const out = Buffer.alloc(len);
+    let v = val;
+    for (let i = len - 1; i >= 0; i--) {
+      out[i] = Number(v & 0xffn);
+      v >>= 8n;
+    }
+    return out;
+  };
+  const modPow = (base: bigint, exp: bigint, mod: bigint): bigint => {
+    let res = 1n;
+    let b = ((base % mod) + mod) % mod;
+    let e = exp;
+    while (e > 0n) {
+      if ((e & 1n) === 1n) res = (res * b) % mod;
+      e >>= 1n;
+      b = (b * b) % mod;
+    }
+    return res;
+  };
+
+  const n = b64uToBigInt(jwk.n!);
+  const d = b64uToBigInt(jwk.d!);
+
+  const certPayloadB64 = Buffer.from(
+    JSON.stringify({
+      v: 1,
+      kid,
+      expires_at: "2027-04-01T00:00:00Z",
+      rsa_spki_b64: spkiB64,
+    })
+  ).toString("base64url");
+  const fakeEdSigB64 = Buffer.alloc(64, 0x44).toString("base64url");
+  const cert = `ndec1.${certPayloadB64}.${fakeEdSigB64}`;
+
+  const blindSign = (blindedB64: string): string => {
+    const m = b64uToBigInt(blindedB64);
+    expect(m > 1n && m < n).toBe(true);
+    const z = modPow(m, d, n);
+    return bigIntToBytes(z, 256).toString("base64url");
+  };
+
+  const verifyCreditToken = (token: string): string => {
+    expect(token.length).toBe(442);
+    const parts = token.split(".");
+    expect(parts.length).toBe(4);
+    expect(parts[0]).toBe("ndc1");
+    expect(parts[1]).toBe(kid);
+    const preparedMsg = Buffer.from(parts[2], "base64url");
+    const sig = Buffer.from(parts[3], "base64url");
+    expect(preparedMsg.length).toBe(64);
+    expect(sig.length).toBe(256);
+    const ok = cryptoVerify(
+      "sha384",
+      preparedMsg,
+      {
+        key: publicKey,
+        padding: cryptoConstants.RSA_PKCS1_PSS_PADDING,
+        saltLength: 48,
+      },
+      sig
+    );
+    expect(ok).toBe(true);
+    return createHash("sha256").update(preparedMsg).digest("hex");
+  };
+
+  return {
+    kid,
+    spkiB64,
+    spkiSha256,
+    cert,
+    blindSign,
+    verifyCreditToken,
+  };
+}
+
+test("v2.7.0 blind credits: explicit-click mint, .ndcredits passbook, multi-drop spend, 320px zero overflow, and zero storage", async ({
+  browser,
+}) => {
+  const oracle = createBlindCreditTestOracle("2027-01");
+  const usedNullifiers = new Set<string>();
+  const spentTokens: string[] = [];
+  let epochPinnedOnRelay = false;
+  let mintCalls = 0;
+
+  const ctx = await browser.newContext({
+    viewport: { width: 320, height: 568 },
+    acceptDownloads: true,
+    locale: "en-US",
+  });
+  const page = await ctx.newPage();
+
+  await page.addInitScript(() => {
+    window.open = () => null;
+  });
+
+  await page.route("**/v1/capabilities", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          require_license: false,
+          free_max_ttl_secs: 172800,
+          licensed_max_ttl_secs: 7776000,
+          max_drop_bytes: 1024,
+          max_total_bytes: 10737418240,
+          max_batch_chunks: 16,
+          admin_enabled: false,
+          admin_auth_required: false,
+          payment_enabled: true,
+          payment_url: "/buy",
+          credits_enabled: true,
+          credit_unit_bytes: 1073741824,
+          max_credits_per_drop: 200,
+          credit_ttl_long_multiplier: 2,
+        },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  await page.route("**/v1/credits/epochs", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          epochs: epochPinnedOnRelay
+            ? [
+                {
+                  kid: oracle.kid,
+                  spki_sha256: oracle.spkiSha256,
+                  expires_at: "2027-04-01T00:00:00Z",
+                },
+              ]
+            : [],
+        },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  await page.route("**/buy/tiers", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          provider: "demo",
+          tiers: [
+            {
+              id: "plus",
+              label: "Plus",
+              price_cents: 100,
+              currency: "EUR",
+              credits: 5,
+              max_drop_bytes: 5402263552,
+              max_ttl_secs: 604800,
+              valid_days: 30,
+            },
+          ],
+        },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  await page.route("**/buy/epochs", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          epochs: [
+            {
+              kid: oracle.kid,
+              expires_at: "2027-04-01T00:00:00Z",
+              rsa_spki_b64: oracle.spkiB64,
+              spki_sha256: oracle.spkiSha256,
+              cert: oracle.cert,
+            },
+          ],
+        },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  await page.route("**/buy/checkout", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          invoice_id: "demo_inv_credits_e2e",
+          claim_secret: "SecretClaimTokenCreditsE2E123456",
+          checkout_url: "/buy/demo-checkout/demo_inv_credits_e2e",
+          expires_at: "2027-01-02T00:00:00Z",
+        },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  await page.route("**/buy/orders/demo_inv_credits_e2e", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          invoice_id: "demo_inv_credits_e2e",
+          tier: "plus",
+          units: 5,
+          status: "paid",
+          expires_at: "2027-01-02T00:00:00Z",
+        },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  await page.route("**/buy/orders/demo_inv_credits_e2e/mint", async (route) => {
+    mintCalls += 1;
+    const reqJson = route.request().postDataJSON() as {
+      kid: string;
+      blinded_messages: string[];
+    };
+    expect(reqJson.kid).toBe(oracle.kid);
+    expect(reqJson.blinded_messages.length).toBe(5);
+    const blindSigs = reqJson.blinded_messages.map((m) => oracle.blindSign(m));
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          kid: oracle.kid,
+          epoch_cert: oracle.cert,
+          blind_signatures: blindSigs,
+        },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  await page.route("**/v1/drops", async (route) => {
+    if (route.request().method() !== "POST") {
+      await route.continue();
+      return;
+    }
+    const body = route.request().postDataJSON() as {
+      pow: { nonce: string; counter: number };
+      ttl_secs?: number;
+      license?: string;
+      credits?: string[];
+      epoch_cert?: string;
+    };
+    expect(body.license).toBeUndefined();
+    expect(Array.isArray(body.credits)).toBe(true);
+    expect(body.credits!.length).toBe(1);
+    if (!epochPinnedOnRelay) {
+      expect(body.epoch_cert).toBe(oracle.cert);
+      epochPinnedOnRelay = true;
+    }
+    const tok = body.credits![0];
+    const nullifier = oracle.verifyCreditToken(tok);
+    expect(usedNullifiers.has(nullifier)).toBe(false);
+    usedNullifiers.add(nullifier);
+    spentTokens.push(tok);
+
+    // Strip credits fields and forward PoW to real in-process relay
+    await route.continue({
+      postData: JSON.stringify({ pow: body.pow }),
+    });
+  });
+
+  await page.goto(`${baseUrl}/`);
+  await expect(page.locator("#credits-section")).toBeVisible();
+  await expect(page.locator("#buy-credits-btn")).toBeVisible();
+  await expect(page.locator("#credits-balance-badge")).toHaveText(
+    "0 credits loaded"
+  );
+
+  // 1. Buy Plus (5 credits) -> poll confirms paid -> MUST NOT auto-mint
+  await page.click("#buy-credits-btn");
+  await expect(page.locator("#payment-modal")).toBeVisible();
+  await page.click("#payment-continue-btn");
+  await expect(page.locator("#payment-step-mint")).toBeVisible({
+    timeout: 10_000,
+  });
+  expect(mintCalls).toBe(0);
+  await expect(page.locator("#payment-mint-btn")).toBeVisible();
+
+  const modalOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > window.innerWidth
+  );
+  expect(modalOverflow).toBe(false);
+
+  // 2. Explicit click on #payment-mint-btn blinds, mints, unblinds, verifies, and downloads .ndcredits
+  const mintDlPromise = page.waitForEvent("download");
+  await page.click("#payment-mint-btn");
+  const mintDl = await mintDlPromise;
+  expect(mintDl.suggestedFilename()).toBe("nulldrop-credits-2027-01.ndcredits");
+  const mintedPath = join(workDir, "e2e-minted.ndcredits");
+  await mintDl.saveAs(mintedPath);
+  const mintedText = readFileSync(mintedPath, "utf8");
+  expect(mintedText).toContain("# NullDrop Quota Credits");
+  expect(mintedText).toContain(`# epoch_cert:2027-01:${oracle.cert}`);
+  expect(
+    mintedText
+      .split("\n")
+      .filter((l) => l.startsWith("ndc1.2027-01.")).length
+  ).toBe(5);
+  expect(mintCalls).toBe(1);
+
+  await expect(page.locator("#payment-modal")).toBeHidden();
+  await expect(page.locator("#credits-balance-badge")).toHaveText(
+    "5 credits (5 GiB available)"
+  );
+  await expect(page.locator("#download-remaining-credits-btn")).toBeVisible();
+  await expect(page.locator("#ttl-section")).toBeVisible();
+
+  // 3. Stage Drop 1 (2 KiB > 1024 free limit) -> upgrade banner stays hidden because credits cover it
+  const drop1Path = join(workDir, "credits-drop1.bin");
+  writeFileSync(drop1Path, Buffer.alloc(2048, 0x31));
+  await page.setInputFiles("#file-input", drop1Path);
+  await expect(page.locator("#send-upgrade-banner")).toBeHidden();
+  await expect(page.locator("#credits-cost-estimate")).toContainText(
+    "1 credit(s)"
+  );
+
+  await page.click("#send-btn");
+  await expect(page.locator("#upload-result")).toBeVisible({ timeout: 30_000 });
+  expect(spentTokens.length).toBe(1);
+
+  // Remaining credits stay intact on UI + persistent download CTA + beforeunload active
+  await expect(page.locator("#credits-balance-badge")).toHaveText(
+    "4 credits (4 GiB available)"
+  );
+  await expect(page.locator("#receipt-credits-banner")).toBeVisible();
+  await expect(page.locator("#receipt-credits-remaining")).toContainText(
+    "4 credits (4 GiB)"
+  );
+  await expect(page.locator("#download-remaining-credits-btn")).toContainText(
+    "4 GiB"
+  );
+  const unsavedBeforeDl = await page.evaluate(() => {
+    const ev = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(ev);
+    return ev.defaultPrevented;
+  });
+  expect(unsavedBeforeDl).toBe(true);
+
+  const remDlPromise = page.waitForEvent("download");
+  await page.click("#receipt-download-credits-btn");
+  const remDl = await remDlPromise;
+  const remPath = join(workDir, "e2e-remaining-4.ndcredits");
+  await remDl.saveAs(remPath);
+  const remText = readFileSync(remPath, "utf8");
+  expect(
+    remText.split("\n").filter((l) => l.startsWith("ndc1.2027-01.")).length
+  ).toBe(4);
+  expect(remText).not.toContain(spentTokens[0]);
+
+  const unsavedAfterDl = await page.evaluate(() => {
+    const ev = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(ev);
+    return ev.defaultPrevented;
+  });
+  expect(unsavedAfterDl).toBe(false);
+
+  // 4. Clear, reload remaining 4-credit passbook via #credits-file-input, and send Drop 2
+  await page.click("#send-another-btn");
+  await page.click("#credits-clear-btn");
+  await expect(page.locator("#credits-balance-badge")).toHaveText(
+    "0 credits loaded"
+  );
+  await page.setInputFiles("#credits-file-input", remPath);
+  await expect(page.locator("#credits-balance-badge")).toHaveText(
+    "4 credits (4 GiB available)"
+  );
+
+  const drop2Path = join(workDir, "credits-drop2.bin");
+  writeFileSync(drop2Path, Buffer.alloc(2048, 0x32));
+  await page.setInputFiles("#file-input", drop2Path);
+  await page.click("#send-btn");
+  await expect(page.locator("#upload-result")).toBeVisible({ timeout: 30_000 });
+  expect(spentTokens.length).toBe(2);
+  expect(spentTokens[1]).not.toBe(spentTokens[0]);
+  await expect(page.locator("#credits-balance-badge")).toHaveText(
+    "3 credits (3 GiB available)"
+  );
+
+  // Assert zero horizontal overflow at 320x568 and zero browser storage (Rule 7)
+  const finalCheck = await page.evaluate(async () => {
+    const overflow =
+      document.documentElement.scrollWidth > window.innerWidth;
+    const dbs =
+      typeof indexedDB !== "undefined" &&
+      typeof indexedDB.databases === "function"
+        ? await indexedDB.databases()
+        : [];
+    return {
+      overflow,
+      localStorageLen: window.localStorage.length,
+      sessionStorageLen: window.sessionStorage.length,
+      cookie: document.cookie,
+      indexedDbCount: dbs.length,
+    };
+  });
+  expect(finalCheck.overflow).toBe(false);
+  expect(finalCheck.localStorageLen).toBe(0);
+  expect(finalCheck.sessionStorageLen).toBe(0);
+  expect(finalCheck.cookie).toBe("");
+  expect(finalCheck.indexedDbCount).toBe(0);
+
+  await ctx.close();
+});
+
+test("v2.7.0 403 CREDIT_USED halts immediately without auto-skipping to another credit", async ({
+  browser,
+}) => {
+  const mkToken = (fill: number) =>
+    `ndc1.2027-01.${Buffer.alloc(64, fill).toString("base64url")}.${Buffer.alloc(256, fill + 1).toString("base64url")}`;
+  const tok1 = mkToken(0x11);
+  const tok2 = mkToken(0x22);
+  const fakeCert = `ndec1.${Buffer.from(JSON.stringify({ v: 1, kid: "2027-01" })).toString("base64url")}.${Buffer.alloc(64, 0x33).toString("base64url")}`;
+  const passbookText = `# NullDrop Quota Credits\n# epoch_cert:2027-01:${fakeCert}\n${tok1}\n${tok2}\n`;
+
+  const ctx = await browser.newContext({ locale: "en-US" });
+  const page = await ctx.newPage();
+
+  await page.route("**/v1/capabilities", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          require_license: false,
+          free_max_ttl_secs: 172800,
+          licensed_max_ttl_secs: 7776000,
+          max_drop_bytes: 104857600,
+          max_total_bytes: 10737418240,
+          max_batch_chunks: 16,
+          credits_enabled: true,
+          credit_unit_bytes: 1073741824,
+          max_credits_per_drop: 200,
+          credit_ttl_long_multiplier: 2,
+        },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  await page.route("**/v1/credits/epochs", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ data: { epochs: [] }, error: null, meta: {} }),
+    });
+  });
+
+  let dropPosts = 0;
+  await page.route("**/v1/drops", async (route) => {
+    if (route.request().method() !== "POST") {
+      await route.continue();
+      return;
+    }
+    dropPosts += 1;
+    const body = route.request().postDataJSON() as {
+      pow: { nonce: string; counter: number };
+      credits?: string[];
+    };
+    if (dropPosts === 1) {
+      expect(body.credits).toEqual([tok1]);
+      await route.fulfill({
+        status: 403,
+        contentType: "application/json",
+        body: JSON.stringify({
+          data: null,
+          error: { code: "CREDIT_USED", message: "credit already spent" },
+          meta: {},
+        }),
+      });
+      return;
+    }
+    expect(body.credits).toEqual([tok2]);
+    await route.continue({
+      postData: JSON.stringify({ pow: body.pow }),
+    });
+  });
+
+  await page.goto(`${baseUrl}/`);
+  await page.fill("#credits-paste-input", passbookText);
+  await expect(page.locator("#credits-balance-badge")).toHaveText(
+    "2 credits (2 GiB available)"
+  );
+
+  const samplePath = join(workDir, "credit-used-halt.bin");
+  writeFileSync(samplePath, Buffer.from("halt without probing"));
+  await page.setInputFiles("#file-input", samplePath);
+  await page.click("#send-btn");
+
+  // Halts immediately on 403 CREDIT_USED with privacy warning and NO automatic 2nd POST
+  await expect(page.locator("#credit-used-warning")).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(page.locator("#credit-used-warning")).toContainText("Tor");
+  expect(dropPosts).toBe(1);
+
+  // Explicit user opt-in removes tok1 and unlocks form (still no auto-retry on create);
+  // user then clicks #send-btn explicitly to upload with tok2
+  await page.click("#credit-used-skip-btn");
+  await expect(page.locator("#credit-used-warning")).toBeHidden();
+  await expect(page.locator("#credits-balance-badge")).toHaveText(
+    "1 credits (1 GiB available)"
+  );
+  expect(dropPosts).toBe(1);
+
+  await page.click("#send-btn");
+  await expect(page.locator("#upload-result")).toBeVisible({ timeout: 30_000 });
+  expect(dropPosts).toBe(2);
+  await expect(page.locator("#credits-balance-badge")).toHaveText(
+    "0 credits loaded"
+  );
+
+  await ctx.close();
+});
+
+test("v2.7.0 key-tagging mismatch between /buy/epochs and /v1/credits/epochs aborts mint", async ({
+  browser,
+}) => {
+  const oracle = createBlindCreditTestOracle("2027-01");
+  let mintCalled = 0;
+
+  const ctx = await browser.newContext({ locale: "en-US" });
+  const page = await ctx.newPage();
+  await page.addInitScript(() => {
+    window.open = () => null;
+  });
+
+  await page.route("**/v1/capabilities", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          require_license: false,
+          free_max_ttl_secs: 172800,
+          licensed_max_ttl_secs: 7776000,
+          max_drop_bytes: 1024,
+          max_total_bytes: 10737418240,
+          max_batch_chunks: 16,
+          payment_enabled: true,
+          payment_url: "/buy",
+          credits_enabled: true,
+          credit_unit_bytes: 1073741824,
+          max_credits_per_drop: 200,
+          credit_ttl_long_multiplier: 2,
+        },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  await page.route("**/v1/credits/epochs", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          epochs: [
+            {
+              kid: oracle.kid,
+              spki_sha256: "ff".repeat(32), // Deliberate mismatch with vending key
+              expires_at: "2027-04-01T00:00:00Z",
+            },
+          ],
+        },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  await page.route("**/buy/tiers", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          provider: "demo",
+          tiers: [
+            {
+              id: "plus",
+              label: "Plus",
+              price_cents: 100,
+              currency: "EUR",
+              credits: 5,
+              max_drop_bytes: 5402263552,
+              max_ttl_secs: 604800,
+              valid_days: 30,
+            },
+          ],
+        },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  await page.route("**/buy/epochs", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          epochs: [
+            {
+              kid: oracle.kid,
+              expires_at: "2027-04-01T00:00:00Z",
+              rsa_spki_b64: oracle.spkiB64,
+              spki_sha256: oracle.spkiSha256,
+              cert: oracle.cert,
+            },
+          ],
+        },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  await page.route("**/buy/checkout", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          invoice_id: "demo_inv_tag",
+          claim_secret: "SecretClaimTokenTagTest1234567890",
+          checkout_url: "/buy/demo-checkout/demo_inv_tag",
+        },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  await page.route("**/buy/orders/demo_inv_tag", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          invoice_id: "demo_inv_tag",
+          tier: "plus",
+          units: 5,
+          status: "paid",
+        },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  await page.route("**/buy/orders/demo_inv_tag/mint", async (route) => {
+    mintCalled += 1;
+    await route.abort();
+  });
+
+  await page.goto(`${baseUrl}/`);
+  await page.click("#buy-credits-btn");
+  await page.click("#payment-continue-btn");
+  await expect(page.locator("#payment-step-mint")).toBeVisible({
+    timeout: 10_000,
+  });
+  await page.click("#payment-mint-btn");
+
+  await expect(page.locator("#payment-modal-error")).toBeVisible({
+    timeout: 10_000,
+  });
+  await expect(page.locator("#payment-modal-error")).toContainText(
+    "key-tagging"
+  );
+  expect(mintCalled).toBe(0);
+
+  await ctx.close();
+});
+
+test("v2.7.0 ttl_multiplier=2 odd credits_attached split-epoch mid-stream attach spends exact 4 credits without over-burning", async ({
+  browser,
+}) => {
+  const mkTok = (kid: string, fill: number) =>
+    `ndc1.${kid}.${Buffer.alloc(64, fill).toString("base64url")}.${Buffer.alloc(256, fill + 1).toString("base64url")}`;
+  const mkCert = (kid: string) =>
+    `ndec1.${Buffer.from(JSON.stringify({ v: 1, kid })).toString("base64url")}.${Buffer.alloc(64, 0x55).toString("base64url")}`;
+
+  const tokA1 = mkTok("2027-01", 0x11);
+  const tokA2 = mkTok("2027-01", 0x12);
+  const tokB1 = mkTok("2027-02", 0x21);
+  const tokC1 = mkTok("2027-03", 0x31);
+  const passbook = [
+    "# NullDrop Quota Credits",
+    `# epoch_cert:2027-02:${mkCert("2027-02")}`,
+    `# epoch_cert:2027-03:${mkCert("2027-03")}`,
+    tokA1,
+    tokA2,
+    tokB1,
+    tokC1,
+    "",
+  ].join("\n");
+
+  const ctx = await browser.newContext({ locale: "en-US" });
+  const page = await ctx.newPage();
+
+  await page.route("**/v1/capabilities", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          require_license: false,
+          free_max_ttl_secs: 172800,
+          licensed_max_ttl_secs: 7776000,
+          max_drop_bytes: 1024,
+          max_total_bytes: 10737418240,
+          max_batch_chunks: 16,
+          credits_enabled: true,
+          credit_unit_bytes: 65536,
+          max_credits_per_drop: 200,
+          credit_ttl_long_multiplier: 2,
+        },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  await page.route("**/v1/credits/epochs", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          epochs: [
+            {
+              kid: "2027-01",
+              spki_sha256: "aa".repeat(32),
+              expires_at: "2027-04-01T00:00:00Z",
+            },
+          ],
+        },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  const attachBatches: string[][] = [];
+  let attachedCount = 0;
+
+  await page.route("**/v1/drops", async (route) => {
+    if (route.request().method() !== "POST") {
+      await route.continue();
+      return;
+    }
+    const body = route.request().postDataJSON() as {
+      pow: { nonce: string; counter: number };
+      ttl_secs?: number;
+      credits?: string[];
+    };
+    expect(body.ttl_secs).toBe(7776000);
+    expect(body.credits).toEqual([tokA1, tokA2]);
+    attachedCount = 2;
+    await route.continue({
+      postData: JSON.stringify({ pow: body.pow }),
+    });
+  });
+
+  await page.route("**/v1/drops/*/credits", async (route) => {
+    const body = route.request().postDataJSON() as {
+      credits: string[];
+      epoch_cert?: string;
+    };
+    attachBatches.push(body.credits);
+    attachedCount += body.credits.length;
+    // With ttl_multiplier = 2 and unit = 65536:
+    // 3 credits -> floor(3/2)=1 unit -> 70144 bytes; 4 credits -> 2 units -> 136192 bytes
+    const maxDropBytes = attachedCount >= 4 ? 136192 : 70144;
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          credits_attached: attachedCount,
+          max_drop_bytes: maxDropBytes,
+        },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  await page.goto(`${baseUrl}/`);
+  await page.fill("#credits-paste-input", passbook);
+  await expect(page.locator("#credits-balance-badge")).toHaveText(
+    "4 credits (4 GiB available)"
+  );
+
+  // Select 90-day retention (ttl_multiplier = 2) and stage a 72,000-byte file (wire > 70,144 -> 2 units = 4 credits)
+  await page.selectOption("#ttl-selector", "7776000");
+  const samplePath = join(workDir, "split-epoch-90d.bin");
+  writeFileSync(samplePath, Buffer.alloc(72_000, 0x7a));
+  await page.setInputFiles("#file-input", samplePath);
+  await expect(page.locator("#credits-cost-estimate")).toContainText(
+    "4 credit(s)"
+  );
+
+  await page.click("#send-btn");
+  await expect(page.locator("#upload-result")).toBeVisible({ timeout: 30_000 });
+
+  expect(attachBatches).toEqual([[tokB1], [tokC1]]);
+  expect(attachedCount).toBe(4);
+  await expect(page.locator("#credits-balance-badge")).toHaveText(
+    "0 credits loaded"
+  );
+
+  await ctx.close();
+});
+
+test("v2.7.0 unpinned epoch missing epoch_cert fails locally before PoW, and #buy-claim= redirect lands on Mint Credits Here", async ({
+  browser,
+}) => {
+  const oracle = createBlindCreditTestOracle("2027-01");
+  const uncertifiedTok = `ndc1.2027-05.${Buffer.alloc(64, 0x41).toString("base64url")}.${Buffer.alloc(256, 0x42).toString("base64url")}`;
+  let powCalls = 0;
+  let mintCalls = 0;
+
+  const ctx = await browser.newContext({
+    acceptDownloads: true,
+    locale: "en-US",
+  });
+  const page = await ctx.newPage();
+
+  await page.route("**/v1/capabilities", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          require_license: false,
+          free_max_ttl_secs: 172800,
+          licensed_max_ttl_secs: 7776000,
+          max_drop_bytes: 1024,
+          max_total_bytes: 10737418240,
+          max_batch_chunks: 16,
+          payment_enabled: true,
+          payment_url: "/buy",
+          credits_enabled: true,
+          credit_unit_bytes: 1073741824,
+          max_credits_per_drop: 200,
+          credit_ttl_long_multiplier: 2,
+        },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  await page.route("**/v1/credits/epochs", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ data: { epochs: [] }, error: null, meta: {} }),
+    });
+  });
+
+  await page.route("**/v1/pow/challenge", async (route) => {
+    powCalls += 1;
+    await route.continue();
+  });
+
+  await page.route("**/buy/tiers", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          provider: "demo",
+          tiers: [
+            {
+              id: "plus",
+              label: "Plus",
+              price_cents: 100,
+              currency: "EUR",
+              credits: 5,
+              max_drop_bytes: 5402263552,
+              max_ttl_secs: 604800,
+              valid_days: 30,
+            },
+          ],
+        },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  await page.route("**/buy/epochs", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          epochs: [
+            {
+              kid: oracle.kid,
+              expires_at: "2027-04-01T00:00:00Z",
+              rsa_spki_b64: oracle.spkiB64,
+              spki_sha256: oracle.spkiSha256,
+              cert: oracle.cert,
+            },
+          ],
+        },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  await page.route("**/buy/orders/demo_inv_redir", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          invoice_id: "demo_inv_redir",
+          tier: "plus",
+          units: 5,
+          status: "paid",
+        },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  await page.route("**/buy/orders/demo_inv_redir/mint", async (route) => {
+    mintCalls += 1;
+    const reqJson = route.request().postDataJSON() as {
+      kid: string;
+      blinded_messages: string[];
+    };
+    const blindSigs = reqJson.blinded_messages.map((m) => oracle.blindSign(m));
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          kid: oracle.kid,
+          epoch_cert: oracle.cert,
+          blind_signatures: blindSigs,
+        },
+        error: null,
+        meta: {},
+      }),
+    });
+  });
+
+  // 1. Unpinned epoch missing # epoch_cert: fails locally before PoW
+  await page.goto(`${baseUrl}/`);
+  await page.fill("#credits-paste-input", uncertifiedTok);
+  const samplePath = join(workDir, "missing-epoch-cert.bin");
+  writeFileSync(samplePath, Buffer.from("missing cert check"));
+  await page.setInputFiles("#file-input", samplePath);
+  await page.click("#send-btn");
+
+  await expect(page.locator("#send-error")).toBeVisible({ timeout: 10_000 });
+  await expect(page.locator("#send-error-code")).toHaveText("400");
+  expect(powCalls).toBe(0);
+
+  // 2. #buy-claim= redirect in credits_enabled mode lands on Mint Credits Here without auto-mint
+  await page.goto("about:blank");
+  await page.goto(
+    `${baseUrl}/#buy-claim=demo_inv_redir.SecretClaimRedirect123456`
+  );
+  expect(await page.evaluate(() => window.location.hash)).toBe("");
+  await expect(page.locator("#payment-step-mint")).toBeVisible({
+    timeout: 10_000,
+  });
+  await expect(page.locator("#payment-mint-redirect-note")).toBeVisible();
+  await expect(page.locator("#payment-mint-btn")).toHaveText(
+    "Mint Credits Here"
+  );
+  expect(mintCalls).toBe(0);
+
+  const dlPromise = page.waitForEvent("download");
+  await page.click("#payment-mint-btn");
+  const dl = await dlPromise;
+  expect(dl.suggestedFilename()).toBe("nulldrop-credits-2027-01.ndcredits");
+  expect(mintCalls).toBe(1);
+  await expect(page.locator("#credits-balance-badge")).toHaveText(
+    "5 credits (5 GiB available)"
+  );
 
   await ctx.close();
 });

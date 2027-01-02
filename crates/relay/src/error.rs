@@ -50,6 +50,12 @@ pub enum ApiError {
     LicenseExpired,
     LicenseNotYetValid,
     LicenseUsed,
+    EpochUnknown,
+    EpochCertInvalid(String),
+    CreditInvalid(String),
+    CreditExpired,
+    CreditUsed,
+    CreditLimitExceeded,
     DropNotFound,
     ChunkNotFound,
     DropNotReady(String),
@@ -71,12 +77,18 @@ impl ApiError {
             | Self::PowInvalid(_)
             | Self::PowExpired(_)
             | Self::AdminNoPrivkey
-            | Self::AdminInvalidConfig(_) => StatusCode::BAD_REQUEST,
+            | Self::AdminInvalidConfig(_)
+            | Self::EpochUnknown
+            | Self::CreditLimitExceeded => StatusCode::BAD_REQUEST,
             Self::LicenseRequired | Self::AdminAuthRequired => StatusCode::UNAUTHORIZED,
             Self::LicenseInvalid(_)
             | Self::LicenseExpired
             | Self::LicenseNotYetValid
             | Self::LicenseUsed
+            | Self::EpochCertInvalid(_)
+            | Self::CreditInvalid(_)
+            | Self::CreditExpired
+            | Self::CreditUsed
             | Self::AdminForbidden(_)
             | Self::AdminOriginMismatch => StatusCode::FORBIDDEN,
             Self::DropNotFound | Self::ChunkNotFound => StatusCode::NOT_FOUND,
@@ -107,6 +119,12 @@ impl ApiError {
             Self::LicenseExpired => "LICENSE_EXPIRED",
             Self::LicenseNotYetValid => "LICENSE_NOT_YET_VALID",
             Self::LicenseUsed => "LICENSE_USED",
+            Self::EpochUnknown => "EPOCH_UNKNOWN",
+            Self::EpochCertInvalid(_) => "EPOCH_CERT_INVALID",
+            Self::CreditInvalid(_) => "CREDIT_INVALID",
+            Self::CreditExpired => "CREDIT_EXPIRED",
+            Self::CreditUsed => "CREDIT_USED",
+            Self::CreditLimitExceeded => "CREDIT_LIMIT_EXCEEDED",
             Self::DropNotFound => "DROP_NOT_FOUND",
             Self::ChunkNotFound => "CHUNK_NOT_FOUND",
             Self::DropNotReady(_) => "DROP_NOT_READY",
@@ -127,6 +145,8 @@ impl ApiError {
             | Self::PowInvalid(m)
             | Self::PowExpired(m)
             | Self::LicenseInvalid(m)
+            | Self::EpochCertInvalid(m)
+            | Self::CreditInvalid(m)
             | Self::AdminInvalidConfig(m)
             | Self::AdminForbidden(m) => m.clone(),
             Self::AdminNoPrivkey => {
@@ -141,6 +161,12 @@ impl ApiError {
             Self::LicenseExpired => "license has expired".to_string(),
             Self::LicenseNotYetValid => "license is not yet valid".to_string(),
             Self::LicenseUsed => "license has already been used".to_string(),
+            Self::EpochUnknown => "epoch key is not pinned on this relay".to_string(),
+            Self::CreditExpired => "credit epoch has expired".to_string(),
+            Self::CreditUsed => "credit has already been spent".to_string(),
+            Self::CreditLimitExceeded => {
+                "attaching credits would exceed maximum licensed drop size".to_string()
+            }
             Self::DropNotFound => "drop not found".to_string(),
             Self::ChunkNotFound => "chunk not found".to_string(),
             Self::DropNotReady(m) => m.clone(),

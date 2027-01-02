@@ -244,6 +244,27 @@ export const es: Record<MessageKey, string> = {
   "error.license_used": "Este código de licencia ya ha sido utilizado.",
   "error.license_used_detail":
     "Cada licencia es de un solo uso. Solicita una nueva al operador.",
+  "error.credit_used": "Este crédito de cuota ya ha sido gastado.",
+  "error.credit_used_detail":
+    "Detenido sin saltar automáticamente para evitar correlación entre envíos. Abre un nuevo circuito Tor y retira el crédito gastado antes de reintentar.",
+  "error.credit_invalid": "El crédito de cuota no es válido o está mal formado.",
+  "error.credit_invalid_detail":
+    "Comprueba que el token ndc1. o la libreta .ndcredits no estén dañados.",
+  "error.credit_expired": "La época del crédito de cuota ha caducado.",
+  "error.credit_expired_detail":
+    "Los créditos son válidos durante 90 días desde el inicio de su mes de época.",
+  "error.credit_limit_exceeded": "El envío supera el límite máximo de tamaño por créditos del relé.",
+  "error.credit_limit_exceeded_detail":
+    "Elige un archivo más pequeño o divídelo en varios envíos.",
+  "error.epoch_unknown": "La clave de época del crédito no está fijada en este relé.",
+  "error.epoch_unknown_detail":
+    "Incluye la línea # epoch_cert:<kid>:<cert> de tu libreta .ndcredits.",
+  "error.epoch_cert_invalid": "El certificado de época no es válido o no es fiable.",
+  "error.epoch_cert_invalid_detail":
+    "El relé rechazó la firma o huella del certificado de época.",
+  "error.insufficient_credits": "No hay suficientes créditos de cuota cargados.",
+  "error.insufficient_credits_detail":
+    "Carga más .ndcredits o compra un paquete de créditos antes de subir.",
   "error.network": "Error de red. Comprueba tu conexión e inténtalo de nuevo.",
   "error.network_detail": "No se pudo contactar con el relé.",
   "error.relay": "Error del relé. Inténtalo de nuevo.",
@@ -309,4 +330,46 @@ export const es: Record<MessageKey, string> = {
   "payment.modal.error_checkout": "No se pudo iniciar el pago. Inténtalo de nuevo.",
   "payment.modal.error_expired": "Este pedido de pago ha caducado.",
   "payment.modal.error_poll": "No se pudo verificar el estado del pago. Inténtalo de nuevo.",
+  "payment.buy_credits_btn": "Comprar créditos",
+  "payment.modal.title_credits": "Comprar créditos de cuota con firma ciega",
+  "payment.modal.subtitle_credits":
+    "Sin cuenta ni correo electrónico. Cada crédito cubre 1 GiB (<= 30 días) o 0,5 GiB (31–90 días) y es criptográficamente desvinculable.",
+  "payment.modal.tier_meta_credits": "{credits} créditos · hasta {size}",
+  "payment.modal.mint_title": "Pago confirmado. Acuña tus créditos de cuota con firma ciega.",
+  "payment.modal.mint_redirect_note":
+    "Has vuelto desde el pago. Puedes volver a tu pestaña original o acuñar tus créditos directamente aquí.",
+  "payment.modal.mint_btn": "Pago confirmado — Acuñar y descargar libreta",
+  "payment.modal.mint_btn_redirect": "Acuñar créditos aquí",
+  "payment.modal.minting": "Cegando, acuñando y verificando créditos...",
+  "payment.modal.error_already_minted":
+    "Este pedido ya se acuñó en otra pestaña o sesión. Revisa tu archivo .ndcredits descargado o vuelve a la pestaña original.",
+  "payment.modal.error_mint":
+    "No se pudieron acuñar los créditos. Reintentar enviará exactamente la misma petición cegada de forma segura.",
+  "payment.modal.error_epoch_mismatch":
+    "Discrepancia de clave de época entre vending y relé (posible etiquetado de clave). Acuñación abortada.",
+
+  "send.credits.label": "Créditos de cuota (.ndcredits)",
+  "send.credits.buy_btn": "Comprar créditos",
+  "send.credits.balance": "{count} créditos ({gib} GiB disponibles)",
+  "send.credits.balance_empty": "0 créditos cargados",
+  "send.credits.load_file": "Cargar archivo .ndcredits",
+  "send.credits.open_inplace": "Vincular archivo local",
+  "send.credits.clear": "Limpiar",
+  "send.credits.download_remaining": "Descargar libreta restante de {gib} GiB (.ndcredits)",
+  "send.credits.save_inplace": "Guardar libreta en su lugar",
+  "send.credits.saved_inplace": "Guardado",
+  "send.credits.paste_placeholder": "Pega créditos ndc1. o libreta .ndcredits...",
+  "send.credits.parse_error": "Formato de crédito o libreta no válido.",
+  "send.credits.cost_estimate": "Coste estimado: {credits} crédito(s) ({gib} GiB × {mult}× retención)",
+  "send.credits.cost_insufficient":
+    "Créditos insuficientes: necesitas {required} ({gib} GiB × {mult}×), tienes {available}.",
+  "send.credits.unpinned_conflict":
+    "No se pueden combinar dos claves de época sin fijar en la creación inicial; acuña o carga créditos de la misma época, o fija una época primero.",
+  "send.credits.mutual_exclusion_license":
+    "Los créditos y los códigos de licencia de un solo uso son mutuamente excluyentes.",
+  "send.credits.receipt_remaining": "Saldo restante: {count} créditos ({gib} GiB)",
+  "send.credits.credit_used_title": "Subida detenida: crédito ya gastado (403 CREDIT_USED)",
+  "send.credits.credit_used_body":
+    "Detenido de inmediato sin probar otro crédito. Saltar automáticamente podría vincular este envío con uno anterior. Abre un circuito Tor nuevo antes de reintentar o retira el crédito gastado abajo.",
+  "send.credits.credit_used_skip_btn": "Retirar crédito gastado y continuar",
 };

@@ -13,6 +13,7 @@ axum               = { workspace = true }
 tokio              = { workspace = true }
 rusqlite           = { workspace = true }
 ring               = { workspace = true }
+blind-rsa-signatures = { workspace = true }
 ureq               = { workspace = true }
 serde              = { workspace = true }
 serde_json         = { workspace = true }

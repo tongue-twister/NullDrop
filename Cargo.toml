@@ -3,9 +3,9 @@ members = ["crates/crypto", "crates/relay", "crates/cli", "crates/license", "cra
 resolver = "2"
 
 [workspace.package]
-version = "2.6.3"
+version = "2.7.0"
 edition = "2021"
-rust-version = "1.75"
+rust-version = "1.88"
 license = "Apache-2.0"
 
 [workspace.dependencies]
@@ -36,4 +36,5 @@ qrcodegen          = "1.8"
 ctrlc              = "3"
 include_dir        = "0.7"
 ring               = "0.17"
+blind-rsa-signatures = { version = "0.19", default-features = false }
 nulldrop-license   = { path = "crates/license" }

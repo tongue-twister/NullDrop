@@ -5,6 +5,56 @@ All notable changes to NullDrop are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.7.0] - 2027-01-01
+
+### Added
+- **RFC 9474 Blind-Signed Fungible Quota Credits (`ndc1.`, Phase 25A & 25B):**
+  - Built on the `v2.6.3` PURB wire-size headroom fix so buyers can spend purchased
+    1 GiB quota credits across multiple independent drops with full A2 & A4
+    cryptographic unlinkability.
+  - **Vending Blind Signer (`crates/vending`):** Added monthly RSA-2048
+    (`e = 65537`, 90-day validity, 7-day pre-generation) epoch key management in
+    `{data_dir}/epochs/YYYY-MM.pem` (`0600`), Ed25519-signed `EpochKeyCert`
+    (`ndec1.`), `GET /buy/epochs`, and idempotent `POST /buy/orders/:invoice_id/mint`
+    using `blind-rsa-signatures 0.19` (`RSABSSA-SHA384-PSS-Randomized`;
+    human-approved addition to `docs/FORMAT.md §9`, workspace `rust-version = "1.88"`,
+    0 RustSec advisories).
+  - **Relay Credit Verifier & Pay-As-You-Stream (`crates/relay`):** Added strict
+    294 B SPKI → 270 B PKCS#1 RSA-2048 verification via existing `ring 0.17`
+    (zero new relay crates), SQLite `epoch_keys` pinning (`GET /v1/credits/epochs`,
+    `DELETE /admin/epochs/:kid`), `credits_*` capability fields in
+    `GET /v1/capabilities`, `credits`/`epoch_cert` support on `POST /v1/drops`
+    (`1` credit/GiB for `<= 30d`, `2` credits/GiB for `31–90d`), atomic
+    `POST /v1/drops/:id/credits` streaming attachment, `used_credits` nullifier
+    tracking (no `drop_db_key`), and ephemeral `drop_credit_acks` purged on
+    drop finalization or deletion.
+  - **Pure-TS Web Client (`web/`):** Added `web/src/blind_rsa.ts` implementing
+    `RSABSSA-SHA384-PSS-Randomized` (`BigInt` + WebCrypto `SHA-384` / `RSA-PSS`,
+    zero new npm packages), relay/vending epoch `spki_sha256` cross-check,
+    explicit-click minting (`#payment-step-mint`, `#buy-claim=` safe), in-memory
+    `.ndcredits` passbook (`file`, paste, optional Chromium File System Access
+    in-place save, zero browser storage per Rule 7), upfront balance check,
+    pay-as-you-stream GiB attachment, `beforeunload` unsaved-credits guard,
+    non-probing `403 CREDIT_USED` halt, and 7-language i18n parity
+    (`EN`/`ZH`/`HI`/`ES`/`FR`/`DE`/`HU`).
+  - **CLI Client (`crates/cli`):** Added pure-safe-Rust (`#![forbid(unsafe_code)]`,
+    `ring` + `sha2`) RFC 9474 blinding/unblinding (zero new CLI crates),
+    `nulldrop credits buy`, `nulldrop credits claim` (`--secret-stdin`),
+    `nulldrop credits balance` (offline), and `nulldrop send --credits` /
+    `--credits-file` with pay-as-you-stream GiB attachment, `0600` `.ndcredits`
+    wallet + `PendingMintState` + crash-safe `UploadState` `in_flight_credits`
+    resume, non-probing `403 CREDIT_USED` halt, and strict Rule 9 SOCKS5h Tor
+    routing across both relay and vending URLs.
+  - **Docs & Harness:** Updated `docs/FORMAT.md §9`, `docs/THREAT_MODEL.md §1.5`,
+    `docs/API.md`, and `docs/PAYMENTS.md`; added `harness/phase-25-blind-credits.md`.
+
+### Changed
+- **Monotonic Credit Pack Pricing (`crates/vending`):** Updated default packs to
+  monotonic per-credit pricing — `Plus` (5 credits / €1 / 7d), `Pro` (25 credits /
+  €3 / 30d), `Vault` (100 credits / €10 / 90d), and `Enterprise` (300 credits /
+  €30 / 90d) — eliminating multi-pack arbitrage while preserving €1/€3/€10/€30
+  tiers.
+
 ## [2.6.3] - 2027-01-01
 
 ### Fixed

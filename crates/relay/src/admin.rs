@@ -64,6 +64,10 @@ pub fn admin_router(state: AppState) -> Router<AppState> {
             "/drops/:db_key",
             delete(admin_delete_drop).fallback(method_not_allowed_fallback),
         )
+        .route(
+            "/epochs/:kid",
+            delete(admin_delete_epoch).fallback(method_not_allowed_fallback),
+        )
         .route_layer(middleware::from_fn_with_state(state, admin_auth_middleware))
 }
 
@@ -732,6 +736,32 @@ async fn admin_delete_drop(
         event = "admin_drop_delete",
         ts = now,
         log_id = %log_id,
+        status = 200u16
+    );
+    Ok(Envelope::ok(AdminDeleteResponse { deleted: true }).into_response())
+}
+
+async fn admin_delete_epoch(
+    State(state): State<AppState>,
+    AxumPath(kid): AxumPath<String>,
+) -> Result<Response, ApiError> {
+    let now = state.clock.now_secs();
+    crate::credits::parse_kid(&kid)
+        .map_err(|_| ApiError::BadRequest("invalid epoch kid (expected YYYY-MM)".to_string()))?;
+
+    let store = Arc::clone(&state.store);
+    let kid_for_db = kid.clone();
+    let deleted = tokio::task::spawn_blocking(move || store.delete_epoch_key(&kid_for_db))
+        .await
+        .map_err(|_| ApiError::Internal)??;
+    if !deleted {
+        return Err(ApiError::DropNotFound);
+    }
+
+    tracing::info!(
+        event = "admin_epoch_reset",
+        ts = now,
+        kid = %kid,
         status = 200u16
     );
     Ok(Envelope::ok(AdminDeleteResponse { deleted: true }).into_response())

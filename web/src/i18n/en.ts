@@ -247,6 +247,27 @@ export const en = {
   "error.license_used": "This license code has already been used.",
   "error.license_used_detail":
     "Each license is single-use. Request a new one from the operator.",
+  "error.credit_used": "Quota credit has already been spent.",
+  "error.credit_used_detail":
+    "Halted without auto-skipping to prevent cross-drop linkability. Get a fresh Tor circuit and remove the spent credit before retrying.",
+  "error.credit_invalid": "Quota credit is invalid or malformed.",
+  "error.credit_invalid_detail":
+    "Check that the ndc1. credit token or .ndcredits passbook was not corrupted.",
+  "error.credit_expired": "Quota credit epoch has expired.",
+  "error.credit_expired_detail":
+    "Credits are valid for 90 days from the start of their epoch month.",
+  "error.credit_limit_exceeded": "Drop exceeds the relay's maximum credit size limit.",
+  "error.credit_limit_exceeded_detail":
+    "Choose a smaller file or split into multiple drops.",
+  "error.epoch_unknown": "Credit epoch key is not pinned on this relay.",
+  "error.epoch_unknown_detail":
+    "Include the # epoch_cert:<kid>:<cert> line from your .ndcredits passbook.",
+  "error.epoch_cert_invalid": "Epoch certificate is invalid or untrusted.",
+  "error.epoch_cert_invalid_detail":
+    "The relay rejected the epoch certificate signature or key fingerprint.",
+  "error.insufficient_credits": "Not enough quota credits loaded.",
+  "error.insufficient_credits_detail":
+    "Load more .ndcredits or buy a credit pack before uploading.",
   "error.network": "Network error. Check your connection and try again.",
   "error.network_detail": "Could not reach the relay.",
   "error.relay": "Relay error. Try again.",
@@ -312,6 +333,54 @@ export const en = {
   "payment.modal.error_checkout": "Could not start checkout. Try again.",
   "payment.modal.error_expired": "This payment order has expired.",
   "payment.modal.error_poll": "Could not verify payment status. Try again.",
+  "payment.buy_credits_btn": "Buy credits",
+  "payment.modal.title_credits": "Buy blind-signed quota credits",
+  "payment.modal.subtitle_credits":
+    "No account or email required. Each credit covers 1 GiB (<= 30d retention) or 0.5 GiB (31–90d retention) and is cryptographically unlinkable.",
+  "payment.modal.tier_meta_credits": "{credits} credits · up to {size}",
+  "payment.modal.mint_title":
+    "Payment confirmed. Mint your blind-signed quota credits.",
+  "payment.modal.mint_redirect_note":
+    "Returned from checkout. You can return to your original tab or mint your credits directly here.",
+  "payment.modal.mint_btn": "Payment Confirmed — Mint & Download Passbook",
+  "payment.modal.mint_btn_redirect": "Mint Credits Here",
+  "payment.modal.minting": "Blinding, minting, and verifying credits...",
+  "payment.modal.error_already_minted":
+    "This order was already minted in another tab or session. Check your downloaded .ndcredits passbook or return to the original tab.",
+  "payment.modal.error_mint":
+    "Could not mint quota credits. Retry to send the exact same blinded request safely.",
+  "payment.modal.error_epoch_mismatch":
+    "Epoch key mismatch between vending and relay (possible key-tagging). Minting aborted.",
+
+  "send.credits.label": "Quota credits (.ndcredits)",
+  "send.credits.buy_btn": "Buy credits",
+  "send.credits.balance": "{count} credits ({gib} GiB available)",
+  "send.credits.balance_empty": "0 credits loaded",
+  "send.credits.load_file": "Load .ndcredits file",
+  "send.credits.open_inplace": "Link local file",
+  "send.credits.clear": "Clear",
+  "send.credits.download_remaining":
+    "Download Remaining {gib} GiB Passbook (.ndcredits)",
+  "send.credits.save_inplace": "Save passbook in place",
+  "send.credits.saved_inplace": "Saved",
+  "send.credits.paste_placeholder":
+    "Paste ndc1. credits or .ndcredits passbook...",
+  "send.credits.parse_error": "Invalid credit token or passbook format.",
+  "send.credits.cost_estimate":
+    "Estimated cost: {credits} credit(s) ({gib} GiB × {mult}× retention)",
+  "send.credits.cost_insufficient":
+    "Insufficient credits: need {required} ({gib} GiB × {mult}×), have {available}.",
+  "send.credits.unpinned_conflict":
+    "Cannot combine two unpinned epoch keys in initial drop creation; mint or load same-epoch credits, or pin an epoch first.",
+  "send.credits.mutual_exclusion_license":
+    "Credits and single-use license codes are mutually exclusive.",
+  "send.credits.receipt_remaining":
+    "Remaining balance: {count} credits ({gib} GiB)",
+  "send.credits.credit_used_title":
+    "Upload halted: credit already spent (403 CREDIT_USED)",
+  "send.credits.credit_used_body":
+    "Stopped immediately without trying another credit. Auto-skipping could link this drop to a previous drop on the relay. Open a fresh Tor circuit before retrying, or explicitly remove the spent credit below.",
+  "send.credits.credit_used_skip_btn": "Remove spent credit & continue",
 } as const;
 
 export type MessageKey = keyof typeof en;

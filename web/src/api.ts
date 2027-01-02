@@ -72,6 +72,10 @@ export interface Capabilities {
   admin_auth_required?: boolean;
   payment_enabled?: boolean;
   payment_url?: string;
+  credits_enabled?: boolean;
+  credit_unit_bytes?: number;
+  max_credits_per_drop?: number;
+  credit_ttl_long_multiplier?: number;
 }
 
 export const DEFAULT_CAPABILITIES: Capabilities = {
@@ -84,6 +88,10 @@ export const DEFAULT_CAPABILITIES: Capabilities = {
   admin_enabled: false,
   admin_auth_required: false,
   payment_enabled: false,
+  credits_enabled: false,
+  credit_unit_bytes: 1_073_741_824,
+  max_credits_per_drop: 0,
+  credit_ttl_long_multiplier: 2,
 };
 
 export interface PaymentTier {
@@ -91,6 +99,7 @@ export interface PaymentTier {
   label: string;
   price_cents: number;
   currency: string;
+  credits?: number;
   max_drop_bytes: number;
   max_ttl_secs: number;
   valid_days: number;
@@ -105,17 +114,52 @@ export interface PaymentCheckoutData {
   invoice_id: string;
   claim_secret: string;
   checkout_url: string;
-  tier: string;
-  amount_cents: number;
-  currency: string;
+  tier?: string;
+  amount_cents?: number;
+  currency?: string;
+  expires_at?: string;
 }
 
 export interface PaymentOrderData {
   invoice_id?: string;
   status: "pending" | "paid" | "expired";
   tier: string;
+  units?: number;
   license_blob?: string;
   expires_at?: string;
+}
+
+export interface VendingEpochItem {
+  kid: string;
+  expires_at: string;
+  rsa_spki_b64: string;
+  spki_sha256: string;
+  cert: string;
+}
+
+export interface VendingEpochsData {
+  epochs: VendingEpochItem[];
+}
+
+export interface RelayEpochItem {
+  kid: string;
+  spki_sha256: string;
+  expires_at: string;
+}
+
+export interface RelayCreditEpochsData {
+  epochs: RelayEpochItem[];
+}
+
+export interface MintCreditsData {
+  kid: string;
+  epoch_cert: string;
+  blind_signatures: string[];
+}
+
+export interface AttachCreditsData {
+  credits_attached: number;
+  max_drop_bytes: number;
 }
 
 export interface AdminLicenseConfig {
@@ -411,19 +455,32 @@ export class RelayClient {
     counter: number,
     onStatus?: RetryStatusCallback,
     signal?: AbortSignal,
-    opts?: { ttlSecs?: number; license?: string }
+    opts?: {
+      ttlSecs?: number;
+      license?: string;
+      credits?: string[];
+      epochCert?: string;
+    }
   ): Promise<CreateDropData> {
     const url = buildApiUrl(this.origin, "/v1/drops");
     const payload: {
       pow: { nonce: string; counter: number };
       ttl_secs?: number;
       license?: string;
+      credits?: string[];
+      epoch_cert?: string;
     } = { pow: { nonce, counter } };
     if (opts?.ttlSecs !== undefined) {
       payload.ttl_secs = opts.ttlSecs;
     }
     if (opts?.license) {
       payload.license = opts.license;
+    }
+    if (opts?.credits && opts.credits.length > 0) {
+      payload.credits = opts.credits;
+    }
+    if (opts?.epochCert) {
+      payload.epoch_cert = opts.epochCert;
     }
     const resp = await fetchWithRetry(
       url,
@@ -437,6 +494,61 @@ export class RelayClient {
     const env = (await resp.json()) as ApiEnvelope<CreateDropData>;
     if (!env.data) {
       throw new RelayHttpError(resp.status, "INTERNAL_ERROR", "Missing drop data");
+    }
+    return env.data;
+  }
+
+  public async getRelayCreditEpochs(): Promise<RelayCreditEpochsData> {
+    const url = buildApiUrl(this.origin, "/v1/credits/epochs");
+    const resp = await fetch(url, {
+      method: "GET",
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      cache: "no-store",
+    });
+    if (!resp.ok) throw await parseErrorResponse(resp);
+    const env = (await resp.json()) as ApiEnvelope<RelayCreditEpochsData>;
+    if (!env.data) {
+      throw new RelayHttpError(
+        resp.status,
+        "INTERNAL_ERROR",
+        "Missing relay credit epochs data"
+      );
+    }
+    return env.data;
+  }
+
+  public async attachDropCredits(
+    dropId: string,
+    credits: string[],
+    epochCert?: string,
+    onStatus?: RetryStatusCallback,
+    signal?: AbortSignal
+  ): Promise<AttachCreditsData> {
+    const url = buildApiUrl(
+      this.origin,
+      `/v1/drops/${encodeURIComponent(dropId)}/credits`
+    );
+    const payload: { credits: string[]; epoch_cert?: string } = { credits };
+    if (epochCert) {
+      payload.epoch_cert = epochCert;
+    }
+    const resp = await fetchWithRetry(
+      url,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+      { onStatus, signal }
+    );
+    const env = (await resp.json()) as ApiEnvelope<AttachCreditsData>;
+    if (!env.data) {
+      throw new RelayHttpError(
+        resp.status,
+        "INTERNAL_ERROR",
+        "Missing attach credits response"
+      );
     }
     return env.data;
   }
@@ -658,6 +770,68 @@ export class RelayClient {
     return env.data;
   }
 
+  public async getPaymentEpochs(paymentPath: string): Promise<VendingEpochsData> {
+    const base = this.normalizePaymentBasePath(paymentPath);
+    const url = buildApiUrl(this.origin, `${base}/epochs`);
+    let resp: Response;
+    try {
+      resp = await fetch(url, {
+        method: "GET",
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        cache: "no-store",
+      });
+    } catch {
+      throw new RelayHttpError(0, "NETWORK_ERROR", "Network error.");
+    }
+    if (!resp.ok) throw await parseErrorResponse(resp);
+    const env = (await resp.json()) as ApiEnvelope<VendingEpochsData>;
+    if (!env.data) {
+      throw new RelayHttpError(
+        resp.status,
+        "INTERNAL_ERROR",
+        "Missing epochs data"
+      );
+    }
+    return env.data;
+  }
+
+  public async mintPaymentCredits(
+    paymentPath: string,
+    invoiceId: string,
+    claimSecret: string,
+    kid: string,
+    blindedMessages: string[]
+  ): Promise<MintCreditsData> {
+    const base = this.normalizePaymentBasePath(paymentPath);
+    const url = buildApiUrl(
+      this.origin,
+      `${base}/orders/${encodeURIComponent(invoiceId)}/mint`
+    );
+    let resp: Response;
+    try {
+      resp = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${claimSecret}`,
+        },
+        body: JSON.stringify({ kid, blinded_messages: blindedMessages }),
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        cache: "no-store",
+      });
+    } catch {
+      throw new RelayHttpError(0, "NETWORK_ERROR", "Network error.");
+    }
+    if (!resp.ok) throw await parseErrorResponse(resp);
+    const env = (await resp.json()) as ApiEnvelope<MintCreditsData>;
+    if (!env.data) {
+      throw new RelayHttpError(resp.status, "INTERNAL_ERROR", "Missing mint data");
+    }
+    return env.data;
+  }
+
   private adminHeaders(adminToken: string | null, hasJsonBody = false): Record<string, string> {
     const headers: Record<string, string> = {};
     if (hasJsonBody) {
@@ -868,6 +1042,48 @@ export function mapErrorToUx(
         return {
           title: t("error.license_used"),
           detail: t("error.license_used_detail"),
+          code: statusCode,
+        };
+      case "CREDIT_USED":
+        return {
+          title: t("error.credit_used"),
+          detail: t("error.credit_used_detail"),
+          code: statusCode,
+        };
+      case "CREDIT_INVALID":
+        return {
+          title: t("error.credit_invalid"),
+          detail: t("error.credit_invalid_detail"),
+          code: statusCode,
+        };
+      case "CREDIT_EXPIRED":
+        return {
+          title: t("error.credit_expired"),
+          detail: t("error.credit_expired_detail"),
+          code: statusCode,
+        };
+      case "CREDIT_LIMIT_EXCEEDED":
+        return {
+          title: t("error.credit_limit_exceeded"),
+          detail: t("error.credit_limit_exceeded_detail"),
+          code: statusCode,
+        };
+      case "EPOCH_UNKNOWN":
+        return {
+          title: t("error.epoch_unknown"),
+          detail: t("error.epoch_unknown_detail"),
+          code: statusCode,
+        };
+      case "EPOCH_CERT_INVALID":
+        return {
+          title: t("error.epoch_cert_invalid"),
+          detail: t("error.epoch_cert_invalid_detail"),
+          code: statusCode,
+        };
+      case "INSUFFICIENT_CREDITS":
+        return {
+          title: t("error.insufficient_credits"),
+          detail: err.message || t("error.insufficient_credits_detail"),
           code: statusCode,
         };
       case "CHUNK_NOT_FOUND":

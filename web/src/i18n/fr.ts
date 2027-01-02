@@ -244,6 +244,27 @@ export const fr: Record<MessageKey, string> = {
   "error.license_used": "Ce code de licence a déjà été utilisé.",
   "error.license_used_detail":
     "Chaque licence est à usage unique. Demandez-en une nouvelle à l'opérateur.",
+  "error.credit_used": "Ce crédit de quota a déjà été dépensé.",
+  "error.credit_used_detail":
+    "Arrêt immédiat sans saut automatique pour éviter toute corrélation entre dépôts. Ouvrez un nouveau circuit Tor et retirez le crédit utilisé avant de réessayer.",
+  "error.credit_invalid": "Le crédit de quota est invalide ou mal formé.",
+  "error.credit_invalid_detail":
+    "Vérifiez que le jeton ndc1. ou le carnet .ndcredits n'est pas corrompu.",
+  "error.credit_expired": "L'époque du crédit de quota a expiré.",
+  "error.credit_expired_detail":
+    "Les crédits sont valables 90 jours à compter du début de leur mois d'époque.",
+  "error.credit_limit_exceeded": "Le dépôt dépasse la limite maximale de taille par crédits du relais.",
+  "error.credit_limit_exceeded_detail":
+    "Choisissez un fichier plus petit ou divisez-le en plusieurs dépôts.",
+  "error.epoch_unknown": "La clé d'époque du crédit n'est pas épinglée sur ce relais.",
+  "error.epoch_unknown_detail":
+    "Incluez la ligne # epoch_cert:<kid>:<cert> de votre carnet .ndcredits.",
+  "error.epoch_cert_invalid": "Le certificat d'époque est invalide ou non fiable.",
+  "error.epoch_cert_invalid_detail":
+    "Le relais a rejeté la signature ou l'empreinte du certificat d'époque.",
+  "error.insufficient_credits": "Crédits de quota insuffisants.",
+  "error.insufficient_credits_detail":
+    "Chargez davantage de .ndcredits ou achetez un pack de crédits avant d'envoyer.",
   "error.network": "Erreur réseau. Vérifiez votre connexion et réessayez.",
   "error.network_detail": "Impossible de joindre le relais.",
   "error.relay": "Erreur du relais. Réessayez.",
@@ -309,4 +330,46 @@ export const fr: Record<MessageKey, string> = {
   "payment.modal.error_checkout": "Impossible de lancer le paiement. Réessayez.",
   "payment.modal.error_expired": "Cette commande de paiement a expiré.",
   "payment.modal.error_poll": "Impossible de vérifier le statut du paiement. Réessayez.",
+  "payment.buy_credits_btn": "Acheter des crédits",
+  "payment.modal.title_credits": "Acheter des crédits de quota à signature aveugle",
+  "payment.modal.subtitle_credits":
+    "Sans compte ni e-mail. Chaque crédit couvre 1 GiB (<= 30 j) ou 0,5 GiB (31–90 j) et reste cryptographiquement non corrélable.",
+  "payment.modal.tier_meta_credits": "{credits} crédits · jusqu'à {size}",
+  "payment.modal.mint_title": "Paiement confirmé. Émettez vos crédits de quota à signature aveugle.",
+  "payment.modal.mint_redirect_note":
+    "De retour du paiement. Vous pouvez revenir à votre onglet initial ou émettre vos crédits directement ici.",
+  "payment.modal.mint_btn": "Paiement confirmé — Émettre et télécharger le carnet",
+  "payment.modal.mint_btn_redirect": "Émettre les crédits ici",
+  "payment.modal.minting": "Aveuglement, émission et vérification des crédits...",
+  "payment.modal.error_already_minted":
+    "Cette commande a déjà été émise dans un autre onglet ou une autre session. Vérifiez votre fichier .ndcredits téléchargé ou revenez à l'onglet initial.",
+  "payment.modal.error_mint":
+    "Impossible d'émettre les crédits. Réessayer renverra exactement la même requête aveugle en toute sécurité.",
+  "payment.modal.error_epoch_mismatch":
+    "Incohérence de clé d'époque entre le vendeur et le relais (marquage potentiel). Émission annulée.",
+
+  "send.credits.label": "Crédits de quota (.ndcredits)",
+  "send.credits.buy_btn": "Acheter des crédits",
+  "send.credits.balance": "{count} crédits ({gib} GiB disponibles)",
+  "send.credits.balance_empty": "0 crédit chargé",
+  "send.credits.load_file": "Charger un fichier .ndcredits",
+  "send.credits.open_inplace": "Lier un fichier local",
+  "send.credits.clear": "Effacer",
+  "send.credits.download_remaining": "Télécharger le carnet restant de {gib} GiB (.ndcredits)",
+  "send.credits.save_inplace": "Enregistrer le carnet sur place",
+  "send.credits.saved_inplace": "Enregistré",
+  "send.credits.paste_placeholder": "Collez des crédits ndc1. ou un carnet .ndcredits...",
+  "send.credits.parse_error": "Format de crédit ou de carnet invalide.",
+  "send.credits.cost_estimate": "Coût estimé : {credits} crédit(s) ({gib} GiB × {mult}× conservation)",
+  "send.credits.cost_insufficient":
+    "Crédits insuffisants : {required} requis ({gib} GiB × {mult}×), {available} disponibles.",
+  "send.credits.unpinned_conflict":
+    "Impossible de combiner deux clés d'époque non épinglées à la création ; émettez ou chargez des crédits d'une même époque, ou épinglez d'abord une époque.",
+  "send.credits.mutual_exclusion_license":
+    "Les crédits et les codes de licence à usage unique sont mutuellement exclusifs.",
+  "send.credits.receipt_remaining": "Solde restant : {count} crédits ({gib} GiB)",
+  "send.credits.credit_used_title": "Envoi arrêté : crédit déjà dépensé (403 CREDIT_USED)",
+  "send.credits.credit_used_body":
+    "Arrêt immédiat sans essayer un autre crédit. Un saut automatique pourrait corréler ce dépôt au précédent sur le relais. Ouvrez un nouveau circuit Tor avant de réessayer, ou retirez le crédit utilisé ci-dessous.",
+  "send.credits.credit_used_skip_btn": "Retirer le crédit utilisé et continuer",
 };

@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod config;
+pub mod epochs;
 pub mod handlers;
 pub mod provider;
 pub mod ratelimit;
@@ -21,6 +22,7 @@ use time::OffsetDateTime;
 use tokio::net::TcpListener;
 
 use crate::config::{ProviderKind, VendingConfig, VendingConfigError};
+use crate::epochs::{EpochError, EpochManager};
 use crate::handlers::{build_router, VendingState};
 use crate::provider::{BtcPayProvider, DemoProvider, PaymentProvider};
 use crate::ratelimit::VendingRateLimiter;
@@ -32,6 +34,8 @@ pub enum VendingError {
     Config(#[from] VendingConfigError),
     #[error("store error: {0}")]
     Store(#[from] StoreError),
+    #[error("epoch key error: {0}")]
+    Epoch(#[from] EpochError),
     #[error("network I/O error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -40,6 +44,8 @@ pub fn build_state(config: VendingConfig) -> Result<VendingState, VendingError> 
     config.validate()?;
     let privkey_der = Arc::new(config.load_privkey_der()?);
     let store = VendingStore::open(&config.data_dir)?;
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    let epochs = EpochManager::open(&config.data_dir, Arc::clone(&privkey_der), now)?;
 
     let provider: Arc<dyn PaymentProvider> = match config.provider {
         ProviderKind::Demo => Arc::new(DemoProvider),
@@ -56,6 +62,7 @@ pub fn build_state(config: VendingConfig) -> Result<VendingState, VendingError> 
         store,
         provider,
         privkey_der,
+        epochs,
         rate_limiter: VendingRateLimiter::new(),
     })
 }

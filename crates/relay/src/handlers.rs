@@ -3,6 +3,7 @@
 //! Logging allowlist: event type, log_id, byte count, timestamp, status code.
 //! Never log raw drop_id, db_key, peer IP, or chunk bytes.
 
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -22,12 +23,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::clock::{format_rfc3339, Clock};
 use crate::config::{LicenseRuntimeConfig, RelayConfig, MAX_CHUNK_BYTES};
+use crate::credits::{
+    exact_purb_wire_v2, max_credits_for_drop_cap, max_gib_for_drop_cap, parse_credit_token,
+    ttl_multiplier_for_secs, verify_credit_signature, verify_epoch_cert, ParsedCredit,
+    VerifiedCredit, VerifiedEpochKey, CREDIT_TTL_LONG_MULTIPLIER, CREDIT_UNIT_BYTES,
+    MAX_CREDITS_PER_REQUEST,
+};
 use crate::error::{ApiError, EmptyMeta, Envelope, ErrorBody};
 use crate::ids::parse_drop_id;
 use crate::ratelimit::{BucketKind, RateLimiter};
 use crate::store::{LicenseBurn, Store, SweepReport};
 
-const MAX_JSON_BODY_BYTES: usize = 4 * 1024;
+const MAX_CREDITS_BODY_BYTES: usize = 16 * 1024;
+const CREDITS_BODY_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const BODY_READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone)]
@@ -89,12 +97,20 @@ pub fn build_router_with_web(
             get(get_capabilities).fallback(method_not_allowed_fallback),
         )
         .route(
+            "/v1/credits/epochs",
+            get(get_credit_epochs).fallback(method_not_allowed_fallback),
+        )
+        .route(
             "/v1/pow/challenge",
             post(post_pow_challenge).fallback(method_not_allowed_fallback),
         )
         .route(
             "/v1/drops",
             post(post_drops).fallback(method_not_allowed_fallback),
+        )
+        .route(
+            "/v1/drops/:id/credits",
+            post(post_drop_credits).fallback(method_not_allowed_fallback),
         )
         .route(
             "/v1/drops/:id/chunks",
@@ -176,6 +192,35 @@ struct CapabilitiesResponse {
     payment_enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     payment_url: Option<String>,
+    credits_enabled: bool,
+    credit_unit_bytes: u64,
+    max_credits_per_drop: u32,
+    credit_ttl_long_multiplier: u32,
+}
+
+#[derive(Debug, Serialize)]
+struct RelayEpochKeyView {
+    kid: String,
+    spki_sha256: String,
+    expires_at: String,
+}
+
+#[derive(Debug, Serialize)]
+struct CreditEpochsResponse {
+    epochs: Vec<RelayEpochKeyView>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AttachCreditsRequest {
+    credits: Vec<String>,
+    #[serde(default)]
+    epoch_cert: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct AttachCreditsResponse {
+    credits_attached: u32,
+    max_drop_bytes: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -193,6 +238,10 @@ struct CreateDropRequest {
     ttl_secs: Option<u64>,
     #[serde(default)]
     license: Option<String>,
+    #[serde(default)]
+    credits: Option<Vec<String>>,
+    #[serde(default)]
+    epoch_cert: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -322,8 +371,169 @@ async fn get_capabilities(
         admin_auth_required,
         payment_enabled,
         payment_url,
+        credits_enabled: has_pubkey,
+        credit_unit_bytes: CREDIT_UNIT_BYTES,
+        max_credits_per_drop: max_credits_for_drop_cap(state.config.licensed_max_drop_bytes),
+        credit_ttl_long_multiplier: CREDIT_TTL_LONG_MULTIPLIER,
     })
     .into_response()
+}
+
+async fn get_credit_epochs(State(state): State<AppState>) -> Result<Response, ApiError> {
+    let store = Arc::clone(&state.store);
+    let rows = tokio::task::spawn_blocking(move || store.list_epoch_keys())
+        .await
+        .map_err(|_| ApiError::Internal)??;
+    let epochs = rows
+        .into_iter()
+        .map(|k| RelayEpochKeyView {
+            kid: k.kid,
+            spki_sha256: k.spki_sha256,
+            expires_at: format_rfc3339(k.expires_at).unwrap_or_default(),
+        })
+        .collect();
+    Ok(Envelope::ok(CreditEpochsResponse { epochs }).into_response())
+}
+
+/// Verify an optional `EpochKeyCert` and a batch of `ndc1.` credit tokens
+/// completely BEFORE any DB write (Rule 10).
+async fn verify_credits_batch(
+    state: &AppState,
+    credit_tokens: &[String],
+    epoch_cert: Option<&str>,
+    pubkey: [u8; 32],
+    now: i64,
+) -> Result<(Vec<VerifiedCredit>, Option<VerifiedEpochKey>), ApiError> {
+    if credit_tokens.is_empty() || credit_tokens.len() > MAX_CREDITS_PER_REQUEST {
+        return Err(ApiError::BadRequest(format!(
+            "credits must contain between 1 and {MAX_CREDITS_PER_REQUEST} tokens"
+        )));
+    }
+
+    let verified_cert = match epoch_cert {
+        Some(cert) => Some(verify_epoch_cert(cert, &pubkey, now)?),
+        None => None,
+    };
+
+    let mut parsed_list: Vec<ParsedCredit> = Vec::with_capacity(credit_tokens.len());
+    let mut needed_kids: HashSet<String> = HashSet::new();
+    for tok in credit_tokens {
+        let parsed = parse_credit_token(tok)?;
+        needed_kids.insert(parsed.kid.clone());
+        parsed_list.push(parsed);
+    }
+
+    // Resolve RSA PKCS#1 keys (read-only DB lookup for any kid not supplied by epoch_cert).
+    let mut key_map: HashMap<String, Vec<u8>> = HashMap::new();
+    if let Some(ref ek) = verified_cert {
+        key_map.insert(ek.kid.clone(), ek.pkcs1_der.clone());
+    }
+    let missing_kids: Vec<String> = needed_kids
+        .into_iter()
+        .filter(|k| !key_map.contains_key(k))
+        .collect();
+    if !missing_kids.is_empty() {
+        let store = Arc::clone(&state.store);
+        let fetched =
+            tokio::task::spawn_blocking(move || -> Result<HashMap<String, Vec<u8>>, ApiError> {
+                let mut m = HashMap::new();
+                for kid in missing_kids {
+                    if let Some(pinned) = store.get_epoch_key(&kid)? {
+                        m.insert(kid, pinned.pkcs1_der);
+                    }
+                }
+                Ok(m)
+            })
+            .await
+            .map_err(|_| ApiError::Internal)??;
+        key_map.extend(fetched);
+    }
+
+    // Verify ALL RSA-PSS-SHA384 signatures BEFORE any DB write, and reject in-batch duplicates.
+    let mut verified_credits: Vec<VerifiedCredit> = Vec::with_capacity(parsed_list.len());
+    let mut seen_nullifiers: HashSet<String> = HashSet::with_capacity(parsed_list.len());
+    for parsed in &parsed_list {
+        let Some(pkcs1_der) = key_map.get(&parsed.kid) else {
+            return Err(ApiError::EpochUnknown);
+        };
+        let verified = verify_credit_signature(parsed, pkcs1_der, now)?;
+        if !seen_nullifiers.insert(verified.nullifier.clone()) {
+            return Err(ApiError::BadRequest(
+                "duplicate credit token in request".to_string(),
+            ));
+        }
+        verified_credits.push(verified);
+    }
+
+    Ok((verified_credits, verified_cert))
+}
+
+async fn post_drop_credits(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
+    path: Result<Path<String>, PathRejection>,
+    body: Body,
+) -> Result<Response, ApiError> {
+    let now = state.clock.now_secs();
+    let peer_ip = extract_peer_ip(&headers, connect_info, state.config.trust_proxy);
+    if let Err(err) = state.rate_limiter.check(BucketKind::Credits, peer_ip, now) {
+        tracing::info!(event = "rate_limited", ts = now, status = 429u16);
+        return Err(err);
+    }
+
+    let Path(raw_id) =
+        path.map_err(|_| ApiError::BadRequest("invalid path parameter".to_string()))?;
+    let drop_key = parse_drop_id(&raw_id)?;
+
+    let raw = tokio::time::timeout(
+        CREDITS_BODY_READ_TIMEOUT,
+        axum::body::to_bytes(body, MAX_CREDITS_BODY_BYTES),
+    )
+    .await
+    .map_err(|_| ApiError::BadRequest("request body read timed out".to_string()))?
+    .map_err(|_| ApiError::BadRequest("request body exceeds 16 KiB limit".to_string()))?;
+
+    let req: AttachCreditsRequest = serde_json::from_slice(&raw)
+        .map_err(|_| ApiError::BadRequest("malformed JSON body".to_string()))?;
+
+    let cfg_pubkey = {
+        let lic_cfg = state
+            .license_config
+            .read()
+            .map_err(|_| ApiError::Internal)?;
+        lic_cfg.license_pubkey
+    };
+    let Some(pubkey) = cfg_pubkey else {
+        return Err(ApiError::CreditInvalid(
+            "relay has no license pubkey configured".to_string(),
+        ));
+    };
+
+    let (verified_credits, verified_cert) =
+        verify_credits_batch(&state, &req.credits, req.epoch_cert.as_deref(), pubkey, now).await?;
+
+    let log_id = drop_key.log_id.clone();
+    let store = Arc::clone(&state.store);
+    let outcome = tokio::task::spawn_blocking(move || {
+        store.attach_credits(&drop_key, &verified_credits, verified_cert.as_ref(), now)
+    })
+    .await
+    .map_err(|_| ApiError::Internal)??;
+
+    tracing::info!(
+        event = "drop_credits_attached",
+        log_id = %log_id,
+        bytes = outcome.max_drop_bytes,
+        ts = now,
+        status = 200u16
+    );
+
+    Ok(Envelope::ok(AttachCreditsResponse {
+        credits_attached: outcome.credits_attached,
+        max_drop_bytes: outcome.max_drop_bytes,
+    })
+    .into_response())
 }
 
 async fn post_pow_challenge(
@@ -371,9 +581,13 @@ async fn post_drops(
         return Err(err);
     }
 
-    let raw = axum::body::to_bytes(body, MAX_JSON_BODY_BYTES)
-        .await
-        .map_err(|_| ApiError::BadRequest("invalid request body".to_string()))?;
+    let raw = tokio::time::timeout(
+        CREDITS_BODY_READ_TIMEOUT,
+        axum::body::to_bytes(body, MAX_CREDITS_BODY_BYTES),
+    )
+    .await
+    .map_err(|_| ApiError::BadRequest("request body read timed out".to_string()))?
+    .map_err(|_| ApiError::BadRequest("invalid request body".to_string()))?;
     let req: CreateDropRequest = serde_json::from_slice(&raw).map_err(|err| {
         if err.is_syntax() || err.is_eof() {
             ApiError::BadRequest("malformed JSON body".to_string())
@@ -384,6 +598,12 @@ async fn post_drops(
 
     if req.ttl_secs == Some(0) {
         return Err(ApiError::BadRequest("ttl_secs must be >= 1".to_string()));
+    }
+
+    if req.license.is_some() && req.credits.is_some() {
+        return Err(ApiError::BadRequest(
+            "cannot mix license and credits in the same drop".to_string(),
+        ));
     }
 
     let (cfg_pubkey, cfg_require_license, cfg_licensed_max_ttl) = {
@@ -397,6 +617,90 @@ async fn post_drops(
             lic_cfg.licensed_max_ttl_secs,
         )
     };
+
+    if let Some(ref credit_tokens) = req.credits {
+        let Some(pubkey) = cfg_pubkey else {
+            return Err(ApiError::CreditInvalid(
+                "relay has no license pubkey configured".to_string(),
+            ));
+        };
+
+        let effective_ttl = req
+            .ttl_secs
+            .unwrap_or(state.config.unclaimed_ttl_secs)
+            .min(cfg_licensed_max_ttl);
+        let ttl_multiplier = ttl_multiplier_for_secs(effective_ttl);
+        if credit_tokens.len() < ttl_multiplier as usize {
+            return Err(ApiError::BadRequest(format!(
+                "requested retention requires at least {ttl_multiplier} credits"
+            )));
+        }
+
+        let (verified_credits, verified_cert) = verify_credits_batch(
+            &state,
+            credit_tokens,
+            req.epoch_cert.as_deref(),
+            pubkey,
+            now,
+        )
+        .await?;
+
+        let credits_count =
+            u32::try_from(verified_credits.len()).map_err(|_| ApiError::Internal)?;
+        let max_credits_for_ttl = max_gib_for_drop_cap(state.config.licensed_max_drop_bytes)
+            .saturating_mul(ttl_multiplier);
+        if credits_count > max_credits_for_ttl {
+            return Err(ApiError::CreditLimitExceeded);
+        }
+        let effective_gib = u64::from(credits_count / ttl_multiplier);
+        let effective_max_drop_bytes = exact_purb_wire_v2(
+            effective_gib
+                .checked_mul(CREDIT_UNIT_BYTES)
+                .ok_or(ApiError::CreditLimitExceeded)?,
+        );
+        if effective_max_drop_bytes > state.config.licensed_max_drop_bytes {
+            return Err(ApiError::CreditLimitExceeded);
+        }
+
+        let store = Arc::clone(&state.store);
+        let created = tokio::task::spawn_blocking(move || {
+            store.create_drop_with_credits(
+                &req.pow.nonce,
+                req.pow.counter,
+                now,
+                effective_max_drop_bytes,
+                effective_ttl,
+                ttl_multiplier,
+                &verified_credits,
+                verified_cert.as_ref(),
+            )
+        })
+        .await
+        .map_err(|_| ApiError::Internal)??;
+
+        tracing::info!(
+            event = "drop_created",
+            log_id = %created.log_id,
+            bytes = 0u64,
+            ts = now,
+            status = 200u16,
+            licensed = true
+        );
+
+        let upload_url = format!("/v1/drops/{}", created.raw_drop_id);
+        let expires_at_secs =
+            now.saturating_add(i64::try_from(effective_ttl).map_err(|_| ApiError::Internal)?);
+        let expires_at = format_rfc3339(expires_at_secs).ok_or(ApiError::Internal)?;
+        return Ok(Envelope::ok(CreateDropResponse {
+            drop_id: created.raw_drop_id,
+            upload_url,
+            expires_at,
+            max_batch_chunks: state.config.max_batch_chunks,
+            licensed: true,
+            tier: Some("credits".to_string()),
+        })
+        .into_response());
+    }
 
     let (effective_max_drop_bytes, effective_unclaimed_ttl, licensed, tier, license_burn) =
         if let Some(ref license_blob) = req.license {

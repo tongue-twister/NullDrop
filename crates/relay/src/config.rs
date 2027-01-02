@@ -22,6 +22,7 @@ pub const MAX_CHUNK_BYTES: usize = 65_592;
 pub const DEFAULT_POW_TTL_SECS: u64 = 120;
 pub const DEFAULT_LICENSED_MAX_TTL_SECS: u64 = 7_776_000; // 90 days
 pub const MAX_LICENSED_MAX_TTL_SECS: u64 = 31_536_000; // 365 days
+pub const DEFAULT_LICENSED_MAX_DROP_BYTES: u64 = 107_911_053_312; // exact v2 PURB wire for 100 GiB
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -56,6 +57,7 @@ pub struct RelayConfig {
     pub license_pubkey: Option<[u8; 32]>,
     pub require_license: bool,
     pub licensed_max_ttl_secs: u64,
+    pub licensed_max_drop_bytes: u64,
     pub payment_url: Option<String>,
 }
 
@@ -83,6 +85,7 @@ impl Default for RelayConfig {
             license_pubkey: None,
             require_license: false,
             licensed_max_ttl_secs: DEFAULT_LICENSED_MAX_TTL_SECS,
+            licensed_max_drop_bytes: DEFAULT_LICENSED_MAX_DROP_BYTES,
             payment_url: None,
         }
     }
@@ -172,6 +175,9 @@ impl RelayConfig {
         }
         if let Some(v) = parse_env_u64("NULLDROP_LICENSED_MAX_TTL_SECS")? {
             cfg.licensed_max_ttl_secs = v;
+        }
+        if let Some(v) = parse_env_u64("NULLDROP_LICENSED_MAX_DROP_BYTES")? {
+            cfg.licensed_max_drop_bytes = v;
         }
         if let Ok(v) = env::var("NULLDROP_PAYMENT_URL") {
             let trimmed = v.trim();
@@ -268,6 +274,11 @@ impl RelayConfig {
             return Err(ConfigError::Invalid(format!(
                 "NULLDROP_LICENSED_MAX_TTL_SECS must be between 1 and {MAX_LICENSED_MAX_TTL_SECS}"
             )));
+        }
+        if self.licensed_max_drop_bytes == 0 {
+            return Err(ConfigError::Invalid(
+                "NULLDROP_LICENSED_MAX_DROP_BYTES must be >= 1".to_string(),
+            ));
         }
         if let Ok(token) = env::var("NULLDROP_ADMIN_TOKEN") {
             if !token.is_empty() {
@@ -652,6 +663,9 @@ pub fn load_config_with_file(
             eprintln!("warning: NULLDROP_LICENSED_MAX_TTL_SECS env overrides relay.json");
         }
         cfg.licensed_max_ttl_secs = v;
+    }
+    if let Some(v) = parse_env_u64("NULLDROP_LICENSED_MAX_DROP_BYTES")? {
+        cfg.licensed_max_drop_bytes = v;
     }
     if let Ok(v) = env::var("NULLDROP_PAYMENT_URL") {
         let trimmed = v.trim();
