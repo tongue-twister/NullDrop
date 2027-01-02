@@ -5,6 +5,18 @@ All notable changes to NullDrop are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.8.1] - 2027-01-02
+
+*No new dependencies; `Cargo.lock` workspace version bump only.*
+
+### Added
+- **Post-mint Web UI success screen (`#payment-step-mint-done`):** after minting blind-signed quota credits, the payment modal now displays the loaded GiB quota summary (`"X.X GiB loaded and ready to use — no pasting needed."`), the backup passbook filename saved to Downloads with a drag-to-restore hint, a 1-click opt-in `"Remember quota in this browser"` toggle (synced bidirectionally with the Send bar checkbox, default OFF), a `"Download backup again"` action, and `"Start uploading →"` across all 7 languages (`en`, `zh`, `hi`, `es`, `fr`, `de`, `hu`).
+- **CLI post-mint wallet tip:** `nulldrop credits buy` and `nulldrop credits claim` now print a concise tip reminding users that `nulldrop send <file> --credits` auto-loads the wallet or that the `.ndcredits` file can be dragged onto the Web UI.
+- **Local same-origin dev preview script (`scripts/dev-payments.ps1`):** loopback-only Windows PowerShell 5.1 helper (`127.0.0.1:8085`) proxying `/buy*` to `vending serve` (`127.0.0.1:8090`) and `/*` to `relay serve` (`127.0.0.1:8080`) with automatic demo Ed25519 keygen and clean process shutdown.
+
+### Fixed
+- **Demo vending `Payment Settled` page:** blind-credit orders now display clear blind-credit minting instructions (`"Close this tab and switch back to your original NullDrop tab (or terminal) to mint your quota credits."`) instead of single-use license copy and a second-tab `Return to NullDrop` button.
+
 ## [2.8.0] - 2027-01-02
 
 *No new dependencies; removed unused `tracing-subscriber` edge from `nulldrop-vending` + internal workspace version bump only.*

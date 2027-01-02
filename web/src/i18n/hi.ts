@@ -326,6 +326,12 @@ export const hi: Record<MessageKey, string> = {
   "payment.modal.mint_btn": "भुगतान की पुष्टि — मिंट करें व पासबुक डाउनलोड करें",
   "payment.modal.mint_btn_redirect": "यहीं क्रेडिट मिंट करें",
   "payment.modal.minting": "ब्लाइंडिंग, मिंटिंग और क्रेडिट सत्यापन जारी है...",
+  "payment.modal.mint_done_title":
+    "{gib} लोड हो गया और उपयोग के लिए तैयार है — पेस्ट करने की ज़रूरत नहीं।",
+  "payment.modal.mint_done_hint":
+    "बैकअप पासबुक ({filename}) आपके Downloads फ़ोल्डर में सहेजी गई है। किसी अन्य ब्राउज़र या डिवाइस पर कोटा बहाल करने के लिए इसे कभी भी NullDrop पर ड्रैग करें।",
+  "payment.modal.mint_done_close": "अपलोड शुरू करें →",
+  "payment.modal.mint_done_redownload": "बैकअप फिर से डाउनलोड करें",
   "payment.modal.error_already_minted":
     "यह ऑर्डर किसी अन्य टैब या सत्र में पहले ही मिंट हो चुका है। अपनी डाउनलोड की गई .ndcredits पासबुक देखें या मूल टैब पर जाएँ।",
   "payment.modal.error_mint":

@@ -341,6 +341,12 @@ export const fr: Record<MessageKey, string> = {
   "payment.modal.mint_btn": "Paiement confirmé — Émettre et télécharger le carnet",
   "payment.modal.mint_btn_redirect": "Émettre les crédits ici",
   "payment.modal.minting": "Aveuglement, émission et vérification des crédits...",
+  "payment.modal.mint_done_title":
+    "{gib} chargés et prêts à l'emploi — rien à coller.",
+  "payment.modal.mint_done_hint":
+    "Un carnet de sauvegarde ({filename}) a été enregistré dans votre dossier Téléchargements. Glissez-le sur NullDrop à tout moment pour restaurer votre quota sur un autre navigateur ou appareil.",
+  "payment.modal.mint_done_close": "Commencer l'envoi →",
+  "payment.modal.mint_done_redownload": "Retélécharger la sauvegarde",
   "payment.modal.error_already_minted":
     "Cette commande a déjà été émise dans un autre onglet ou une autre session. Vérifiez votre fichier .ndcredits téléchargé ou revenez à l'onglet initial.",
   "payment.modal.error_mint":

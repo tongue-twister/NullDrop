@@ -341,6 +341,12 @@ export const de: Record<MessageKey, string> = {
   "payment.modal.mint_btn": "Zahlung bestätigt — Prägen & Passbook herunterladen",
   "payment.modal.mint_btn_redirect": "Credits hier prägen",
   "payment.modal.minting": "Credits werden verblendet, geprägt und geprüft...",
+  "payment.modal.mint_done_title":
+    "{gib} geladen und einsatzbereit — kein Einfügen nötig.",
+  "payment.modal.mint_done_hint":
+    "Ein Backup-Passbook ({filename}) wurde im Ordner Downloads gespeichert. Ziehe es jederzeit auf NullDrop, um das Kontingent in einem anderen Browser oder Gerät wiederherzustellen.",
+  "payment.modal.mint_done_close": "Upload starten →",
+  "payment.modal.mint_done_redownload": "Backup erneut herunterladen",
   "payment.modal.error_already_minted":
     "Dieser Auftrag wurde bereits in einem anderen Tab oder einer anderen Sitzung geprägt. Prüfe dein heruntergeladenes .ndcredits-Passbook oder kehre zum ursprünglichen Tab zurück.",
   "payment.modal.error_mint":

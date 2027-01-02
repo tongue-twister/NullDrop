@@ -346,6 +346,12 @@ export const hu: Record<MessageKey, string> = {
   "payment.modal.mint_btn": "Fizetés megerősítve — Kivonatolás és füzet letöltése",
   "payment.modal.mint_btn_redirect": "Kreditek kivonatolása itt",
   "payment.modal.minting": "Kreditek vakítása, aláírása és ellenőrzése...",
+  "payment.modal.mint_done_title":
+    "{gib} betöltve és használatra kész — nincs szükség beillesztésre.",
+  "payment.modal.mint_done_hint":
+    "A biztonsági mentés ({filename}) a Letöltések mappába került. Húzd bármikor a NullDrop ablakra a kvóta visszaállításához másik böngészőben vagy eszközön.",
+  "payment.modal.mint_done_close": "Feltöltés indítása →",
+  "payment.modal.mint_done_redownload": "Mentés letöltése újra",
   "payment.modal.error_already_minted":
     "Ezt a megbízást már kivonatolták egy másik fülön vagy munkamenetben. Ellenőrizd a letöltött .ndcredits füzetedet vagy térj vissza az eredeti fülre.",
   "payment.modal.error_mint":

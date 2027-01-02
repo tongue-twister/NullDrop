@@ -1855,6 +1855,9 @@ fn emit_buy_claim_output(
         println!(
             "Wallet balance: {gib_30d:.2} GiB ({active} credits, <=30d) / {gib_90d:.2} GiB (31-90d)"
         );
+        println!(
+            "Tip: 'nulldrop send <file> --credits' auto-loads this wallet, or drag-and-drop the file onto the Web UI."
+        );
     }
     Ok(())
 }

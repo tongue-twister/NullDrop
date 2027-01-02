@@ -2825,6 +2825,18 @@ function initSendView(
   const paymentMintCancelBtn = document.getElementById(
     "payment-mint-cancel-btn"
   ) as HTMLButtonElement | null;
+  const paymentStepMintDone = document.getElementById("payment-step-mint-done");
+  const paymentMintDoneTitle = document.getElementById("payment-mint-done-title");
+  const paymentMintDoneHint = document.getElementById("payment-mint-done-hint");
+  const paymentMintRememberCheckbox = document.getElementById(
+    "payment-mint-remember-checkbox"
+  ) as HTMLInputElement | null;
+  const paymentMintDoneCloseBtn = document.getElementById(
+    "payment-mint-done-close-btn"
+  ) as HTMLButtonElement | null;
+  const paymentMintRedownloadBtn = document.getElementById(
+    "payment-mint-redownload-btn"
+  ) as HTMLButtonElement | null;
   const paymentStepReady = document.getElementById("payment-step-ready");
   const paymentLicenseOutput = document.getElementById(
     "payment-license-output"
@@ -2865,6 +2877,8 @@ function initSendView(
   let creditUsedTokensPendingRemoval: string[] = [];
   let creditUsedResumeState: PausedUploadState | null = null;
   let lastUploadUsedCredits = false;
+  let lastMintedFilename = "nulldrop-credits.ndcredits";
+  let lastMintedGib = "";
   let isFormLocked = false;
 
   const zeroizePendingMintBatch = () => {
@@ -2899,7 +2913,9 @@ function initSendView(
     hide(paymentModalError);
   };
 
-  const setPaymentStep = (step: "tiers" | "pending" | "mint" | "ready") => {
+  const setPaymentStep = (
+    step: "tiers" | "pending" | "mint" | "mint-done" | "ready"
+  ) => {
     if (paymentStepTiers) {
       if (step === "tiers") show(paymentStepTiers);
       else hide(paymentStepTiers);
@@ -2911,6 +2927,10 @@ function initSendView(
     if (paymentStepMint) {
       if (step === "mint") show(paymentStepMint);
       else hide(paymentStepMint);
+    }
+    if (paymentStepMintDone) {
+      if (step === "mint-done") show(paymentStepMintDone);
+      else hide(paymentStepMintDone);
     }
     if (paymentStepReady) {
       if (step === "ready") show(paymentStepReady);
@@ -3598,6 +3618,9 @@ function initSendView(
 
   if (creditsRememberCheckbox) {
     creditsRememberCheckbox.addEventListener("change", () => {
+      if (paymentMintRememberCheckbox) {
+        paymentMintRememberCheckbox.checked = creditsRememberCheckbox.checked;
+      }
       if (creditsRememberCheckbox.checked) {
         saveRememberedCredits(walletCredits, walletEpochCerts);
         if (walletCredits.length > 0) {
@@ -3606,6 +3629,36 @@ function initSendView(
       } else {
         clearRememberedCredits();
       }
+    });
+  }
+
+  if (paymentMintRememberCheckbox) {
+    paymentMintRememberCheckbox.addEventListener("change", () => {
+      const checked = paymentMintRememberCheckbox.checked;
+      if (creditsRememberCheckbox) {
+        creditsRememberCheckbox.checked = checked;
+      }
+      if (checked) {
+        saveRememberedCredits(walletCredits, walletEpochCerts);
+        if (walletCredits.length > 0) {
+          hasUnsavedCredits = false;
+        }
+      } else {
+        clearRememberedCredits();
+      }
+    });
+  }
+
+  if (paymentMintDoneCloseBtn) {
+    paymentMintDoneCloseBtn.addEventListener("click", () => {
+      closePaymentModal();
+    });
+  }
+
+  if (paymentMintRedownloadBtn) {
+    paymentMintRedownloadBtn.addEventListener("click", () => {
+      triggerPassbookDownload(lastMintedFilename);
+      refreshCreditsUi();
     });
   }
 
@@ -3703,16 +3756,44 @@ function initSendView(
           );
         }
 
+        const mintedFilename = `nulldrop-credits-${mintRes.kid}.ndcredits`;
+        const unitBytes =
+          currentCapabilities.credit_unit_bytes ?? CREDIT_UNIT_BYTES;
+        lastMintedFilename = mintedFilename;
+        lastMintedGib = formatCreditsAsGib(freshTokens.length, unitBytes);
+
         mergeIntoWallet(
           freshTokens,
           { [mintRes.kid]: mintRes.epoch_cert },
           true
         );
-        triggerPassbookDownload(`nulldrop-credits-${mintRes.kid}.ndcredits`);
+        triggerPassbookDownload(mintedFilename);
         refreshCreditsUi();
         zeroizePendingMintBatch();
         paidMintOrder = null;
-        closePaymentModal();
+        if (paymentMintStatus) {
+          paymentMintStatus.textContent = "";
+          hide(paymentMintStatus);
+        }
+        if (paymentMintDoneTitle) {
+          paymentMintDoneTitle.textContent = t("payment.modal.mint_done_title", {
+            gib: lastMintedGib,
+          });
+        }
+        if (paymentMintDoneHint) {
+          paymentMintDoneHint.textContent = t("payment.modal.mint_done_hint", {
+            filename: lastMintedFilename,
+          });
+        }
+        if (paymentMintRememberCheckbox) {
+          paymentMintRememberCheckbox.checked = Boolean(
+            creditsRememberCheckbox?.checked
+          );
+        }
+        setPaymentStep("mint-done");
+        if (paymentMintDoneCloseBtn) {
+          paymentMintDoneCloseBtn.focus();
+        }
       } catch (err) {
         if (paymentMintStatus) {
           hide(paymentMintStatus);

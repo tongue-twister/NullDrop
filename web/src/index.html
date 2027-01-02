@@ -1531,7 +1531,7 @@
           >
         </p>
         <p class="app-footer__meta">
-          <span>NullDrop v2.8.0</span>
+          <span>NullDrop v2.8.1</span>
           <span>Apache-2.0</span>
           <a
             href="/assets/fonts/OFL-IBMPlexSans.txt"
@@ -1683,6 +1683,47 @@
               data-i18n="payment.modal.cancel"
             >
               Cancel
+            </button>
+          </div>
+        </div>
+
+        <div id="payment-step-mint-done" class="payment-step hidden">
+          <div class="payment-mint-done__banner">
+            <p
+              id="payment-mint-done-title"
+              class="payment-mint-done__title"
+              role="status"
+            ></p>
+            <p
+              id="payment-mint-done-hint"
+              class="payment-mint-done__hint"
+            ></p>
+          </div>
+          <label
+            class="checkbox-row credits-remember-row"
+            for="payment-mint-remember-checkbox"
+          >
+            <input id="payment-mint-remember-checkbox" type="checkbox" />
+            <span data-i18n="send.credits.remember"
+              >Remember quota in this browser</span
+            >
+          </label>
+          <div class="payment-modal__actions">
+            <button
+              id="payment-mint-done-close-btn"
+              type="button"
+              class="btn btn--primary"
+              data-i18n="payment.modal.mint_done_close"
+            >
+              Start uploading →
+            </button>
+            <button
+              id="payment-mint-redownload-btn"
+              type="button"
+              class="btn btn--ghost"
+              data-i18n="payment.modal.mint_done_redownload"
+            >
+              Download backup again
             </button>
           </div>
         </div>

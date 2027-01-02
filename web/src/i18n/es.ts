@@ -341,6 +341,12 @@ export const es: Record<MessageKey, string> = {
   "payment.modal.mint_btn": "Pago confirmado — Acuñar y descargar libreta",
   "payment.modal.mint_btn_redirect": "Acuñar créditos aquí",
   "payment.modal.minting": "Cegando, acuñando y verificando créditos...",
+  "payment.modal.mint_done_title":
+    "{gib} cargados y listos para usar — sin necesidad de pegar nada.",
+  "payment.modal.mint_done_hint":
+    "Se guardó una copia de seguridad ({filename}) en tu carpeta de Descargas. Arrástrala sobre NullDrop cuando quieras para restaurar la cuota en otro navegador o dispositivo.",
+  "payment.modal.mint_done_close": "Empezar a subir →",
+  "payment.modal.mint_done_redownload": "Descargar copia de nuevo",
   "payment.modal.error_already_minted":
     "Este pedido ya se acuñó en otra pestaña o sesión. Revisa tu archivo .ndcredits descargado o vuelve a la pestaña original.",
   "payment.modal.error_mint":

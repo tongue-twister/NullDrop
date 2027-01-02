@@ -1862,6 +1862,31 @@ a:hover {
   flex-wrap: wrap;
 }
 
+.payment-mint-done__banner {
+  padding: 12px 14px;
+  border: 1px solid var(--ok);
+  border-left: 3px solid var(--ok);
+  border-radius: var(--radius);
+  background: var(--ok-tint);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.payment-mint-done__title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ok);
+}
+
+.payment-mint-done__hint {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink);
+  word-break: break-word;
+}
+
 /* Blind quota credits & .ndcredits passbook (v2.7.0, Paper Manifest) */
 .credits-section {
   display: flex;

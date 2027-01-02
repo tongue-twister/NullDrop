@@ -345,6 +345,12 @@ export const en = {
   "payment.modal.mint_btn": "Payment Confirmed — Mint & Download Passbook",
   "payment.modal.mint_btn_redirect": "Mint Credits Here",
   "payment.modal.minting": "Blinding, minting, and verifying credits...",
+  "payment.modal.mint_done_title":
+    "{gib} loaded and ready to use — no pasting needed.",
+  "payment.modal.mint_done_hint":
+    "A backup passbook ({filename}) was saved to your Downloads folder. Drag it onto NullDrop anytime to restore quota on another browser or device.",
+  "payment.modal.mint_done_close": "Start uploading →",
+  "payment.modal.mint_done_redownload": "Download backup again",
   "payment.modal.error_already_minted":
     "This order was already minted in another tab or session. Check your downloaded .ndcredits passbook or return to the original tab.",
   "payment.modal.error_mint":

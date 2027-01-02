@@ -314,6 +314,11 @@ export const zh: Record<MessageKey, string> = {
   "payment.modal.mint_btn": "支付已确认 — 铸造并下载存折",
   "payment.modal.mint_btn_redirect": "在此处铸造凭证",
   "payment.modal.minting": "正在盲化、铸造并验证凭证...",
+  "payment.modal.mint_done_title": "已加载 {gib}，立即可用 — 无需手动粘贴。",
+  "payment.modal.mint_done_hint":
+    "备份存折（{filename}）已保存到您的下载文件夹。随时将其拖入 NullDrop 即可在其他浏览器或设备上恢复配额。",
+  "payment.modal.mint_done_close": "开始上传 →",
+  "payment.modal.mint_done_redownload": "再次下载备份",
   "payment.modal.error_already_minted":
     "此订单已在其他标签页或会话中铸造。请查看已下载的 .ndcredits 存折或返回原标签页。",
   "payment.modal.error_mint":

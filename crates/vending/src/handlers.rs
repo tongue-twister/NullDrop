@@ -1440,23 +1440,22 @@ async fn post_demo_settle(
                 .ok()
                 .flatten();
             let back_url = html_escape(&state.config.public_url);
-            let license_section = match blob {
+            let content = match blob {
                 Some(b) => {
                     let escaped = html_escape(b.as_str());
                     format!(
-                        "<label class=\"license-label\" for=\"minted-license\">Single-use license code</label>\
-                         <textarea id=\"minted-license\" class=\"license-textarea\" readonly rows=\"4\">{escaped}</textarea>"
+                        "<h1 class=\"page-title\">Payment Settled</h1>\
+                         <p class=\"notice notice--ok\">Your single-use Ed25519 license is ready. Paste it into NullDrop before uploading.</p>\
+                         <label class=\"license-label\" for=\"minted-license\">Single-use license code</label>\
+                         <textarea id=\"minted-license\" class=\"license-textarea\" readonly rows=\"4\">{escaped}</textarea>\
+                         <div class=\"actions-row\"><a class=\"btn btn--ghost\" href=\"{back_url}\">Return to NullDrop</a></div>"
                     )
                 }
-                None => "<p class=\"page-subtitle\">Return to NullDrop to claim your license.</p>"
+                None => "<h1 class=\"page-title\">Payment Settled</h1>\
+                         <p class=\"notice notice--ok\">Payment confirmed! Your quota credits are ready to mint.</p>\
+                         <p class=\"page-subtitle\">Close this tab and switch back to your original NullDrop tab (or terminal) to mint your quota credits.</p>"
                     .to_string(),
             };
-            let content = format!(
-                "<h1 class=\"page-title\">Payment Settled</h1>\
-                 <p class=\"notice notice--ok\">Your single-use Ed25519 license is ready. Paste it into NullDrop before uploading.</p>\
-                 {license_section}\
-                 <div class=\"actions-row\"><a class=\"btn btn--ghost\" href=\"{back_url}\">Return to NullDrop</a></div>"
-            );
             render_manifest_page(
                 "NullDrop — Payment Settled",
                 &state.config.public_url,

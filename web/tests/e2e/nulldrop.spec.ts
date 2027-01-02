@@ -2418,6 +2418,29 @@ test("v2.7.0 blind credits: explicit-click mint, .ndcredits passbook, multi-drop
   ).toBe(5);
   expect(mintCalls).toBe(1);
 
+  // Post-mint success screen appears inside the modal with loaded GiB, backup filename hint, and opt-in checkbox sync
+  await expect(page.locator("#payment-step-mint-done")).toBeVisible();
+  await expect(page.locator("#payment-mint-done-title")).toContainText("5.0 GiB");
+  await expect(page.locator("#payment-mint-done-hint")).toContainText(
+    "nulldrop-credits-2027-01.ndcredits"
+  );
+  await expect(page.locator("#payment-mint-remember-checkbox")).not.toBeChecked();
+  const mintDoneOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > window.innerWidth
+  );
+  expect(mintDoneOverflow).toBe(false);
+
+  // Test bidirectional sync of #payment-mint-remember-checkbox <-> #credits-remember-checkbox, then uncheck to preserve zero-storage default
+  await page.check("#payment-mint-remember-checkbox");
+  await expect(page.locator("#credits-remember-checkbox")).toBeChecked();
+  expect(await page.evaluate(() => Object.keys(window.localStorage))).toEqual([
+    "nulldrop_passbook_v1",
+  ]);
+  await page.uncheck("#payment-mint-remember-checkbox");
+  await expect(page.locator("#credits-remember-checkbox")).not.toBeChecked();
+  expect(await page.evaluate(() => window.localStorage.length)).toBe(0);
+
+  await page.click("#payment-mint-done-close-btn");
   await expect(page.locator("#payment-modal")).toBeHidden();
   await expect(page.locator("#credits-balance-badge")).toHaveText(
     "5.0 GiB available"
@@ -3108,6 +3131,10 @@ test("v2.7.0 unpinned epoch missing epoch_cert fails locally before PoW, and #bu
   const dl = await dlPromise;
   expect(dl.suggestedFilename()).toBe("nulldrop-credits-2027-01.ndcredits");
   expect(mintCalls).toBe(1);
+  await expect(page.locator("#payment-step-mint-done")).toBeVisible();
+  await expect(page.locator("#payment-mint-done-title")).toContainText("5.0 GiB");
+  await page.click("#payment-mint-done-close-btn");
+  await expect(page.locator("#payment-modal")).toBeHidden();
   await expect(page.locator("#credits-balance-badge")).toHaveText(
     "5.0 GiB available"
   );
